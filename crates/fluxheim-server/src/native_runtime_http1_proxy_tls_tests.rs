@@ -23,6 +23,10 @@ fn temporary_localhost_certificate() -> TemporaryCertificate {
 
     use rcgen::{CertificateParams, KeyPair};
 
+    #[cfg(unix)]
+    let temp =
+        tempfile::tempdir_in(std::env::current_dir().unwrap().canonicalize().unwrap()).unwrap();
+    #[cfg(not(unix))]
     let temp = tempfile::tempdir().unwrap();
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec!["localhost".to_owned()])

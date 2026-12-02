@@ -30,16 +30,10 @@ pub(crate) fn read_bounded_secret(path: &Path, maximum: u64) -> io::Result<Secre
 }
 
 fn open_admitted_file(path: &Path, maximum: u64, confidential: bool) -> io::Result<(File, usize)> {
-    #[cfg(windows)]
     let file = if confidential {
         fluxheim_config::fs_trust::open_confidential_file(path)?
     } else {
         fluxheim_config::fs_trust::open_regular_file(path)?
-    };
-    #[cfg(not(windows))]
-    let file = {
-        let _ = confidential;
-        File::open(path)?
     };
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -91,7 +85,7 @@ mod tests {
 
     #[test]
     fn bounded_tls_input_rejects_oversized_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let path = directory.path().join("oversized.pem");
         std::fs::write(&path, [0_u8; 9]).unwrap();
 
@@ -102,13 +96,31 @@ mod tests {
 
     #[test]
     fn bounded_tls_input_reads_exact_admitted_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let path = directory.path().join("input.pem");
         let mut file = File::create(&path).unwrap();
         file.write_all(b"certificate").unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
 
         assert_eq!(read_bounded_file(&path, 32).unwrap(), b"certificate");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn public_chain_and_private_key_have_distinct_open_policies() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
+        let path = directory.path().join("input.pem");
+        std::fs::write(&path, b"fixture").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_bounded_file(&path, 8).unwrap(), b"fixture");
+        assert_eq!(
+            read_bounded_secret(&path, 8).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(read_bounded_secret(&path, 8).is_ok());
     }
 
     #[test]

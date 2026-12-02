@@ -4,16 +4,21 @@ use rcgen::{
     RevokedCertParams, SerialNumber, date_time_ymd,
 };
 
-#[cfg(feature = "tls-rustls-backend")]
+pub(crate) fn tls_test_directory() -> std::io::Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    return tempfile::tempdir_in(std::env::current_dir()?.canonicalize()?);
+    #[cfg(not(unix))]
+    tempfile::tempdir()
+}
+
 pub(crate) struct StaticCertificateFileFixture {
     _directory: tempfile::TempDir,
     pub cert_path: std::path::PathBuf,
     pub key_path: std::path::PathBuf,
 }
 
-#[cfg(feature = "tls-rustls-backend")]
 pub(crate) fn static_certificate_file_fixture() -> std::io::Result<StaticCertificateFileFixture> {
-    let directory = tempfile::tempdir()?;
+    let directory = tls_test_directory()?;
     let cert_path = directory.path().join("localhost-cert.pem");
     let key_path = directory.path().join("localhost-key.pem");
     write_private_test_file(
@@ -31,12 +36,23 @@ pub(crate) fn static_certificate_file_fixture() -> std::io::Result<StaticCertifi
     })
 }
 
-#[cfg(feature = "tls-rustls-backend")]
-fn write_private_test_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private_test_file(
+    path: &std::path::Path,
+    contents: &[u8],
+) -> std::io::Result<()> {
     #[cfg(windows)]
     let mut file = fluxheim_config::fs_trust::create_confidential_file(path)?;
-    #[cfg(not(windows))]
-    let mut file = std::fs::File::create(path)?;
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(path)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let mut file = std::fs::File::create_new(path)?;
     std::io::Write::write_all(&mut file, contents)
 }
 

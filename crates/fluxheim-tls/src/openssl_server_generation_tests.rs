@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::thread;
@@ -9,7 +8,7 @@ use super::*;
 
 #[test]
 fn retained_connection_blocks_third_generation_until_lease_is_released() {
-    let (config, selector, certificate) = openssl_sni_test_config();
+    let (config, selector, certificate, _fixture) = openssl_sni_test_config();
     let store = OpenSslDownstreamCertificateStore::new(&selector, &config.tls, None).unwrap();
     let acceptor = build_openssl_downstream_acceptor(&config.tls, &certificate).unwrap();
     let mut retained_ssl = Ssl::new(acceptor.context()).unwrap();
@@ -35,7 +34,7 @@ fn retained_connection_blocks_third_generation_until_lease_is_released() {
 
 #[test]
 fn bounded_reload_retry_completes_after_drained_generation_is_released() {
-    let (config, selector, certificate) = openssl_sni_test_config();
+    let (config, selector, certificate, _fixture) = openssl_sni_test_config();
     let store =
         Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &config.tls, None).unwrap());
     let acceptor = build_openssl_downstream_acceptor(&config.tls, &certificate).unwrap();
@@ -63,7 +62,7 @@ fn bounded_reload_retry_completes_after_drained_generation_is_released() {
 
 #[test]
 fn bounded_reload_wakes_every_connection_in_drained_generation() {
-    let (config, selector, certificate) = openssl_sni_test_config();
+    let (config, selector, certificate, _fixture) = openssl_sni_test_config();
     let store =
         Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &config.tls, None).unwrap());
     let acceptor = build_openssl_downstream_acceptor(&config.tls, &certificate).unwrap();
@@ -107,7 +106,7 @@ fn bounded_reload_wakes_every_connection_in_drained_generation() {
 
 #[test]
 fn concurrent_reload_generation_construction_is_serialized() {
-    let (config, selector, certificate) = openssl_sni_test_config();
+    let (config, selector, certificate, _fixture) = openssl_sni_test_config();
     let store =
         Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &config.tls, None).unwrap());
     let acceptor = build_openssl_downstream_acceptor(&config.tls, &certificate).unwrap();
@@ -155,10 +154,12 @@ fn openssl_sni_test_config() -> (
     fluxheim_config::Config,
     DownstreamCertificateSelector,
     StaticCertificateConfig,
+    crate::test_certificates::StaticCertificateFileFixture,
 ) {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
     let certificate = StaticCertificateConfig {
-        cert_path: PathBuf::from("../../tests/fixtures/tls/localhost-cert.pem"),
-        key_path: PathBuf::from("../../tests/fixtures/tls/localhost-key.pem"),
+        cert_path: fixture.cert_path.clone(),
+        key_path: fixture.key_path.clone(),
     };
     let config = fluxheim_config::Config {
         tls: TlsConfig {
@@ -169,7 +170,7 @@ fn openssl_sni_test_config() -> (
         ..fluxheim_config::Config::default()
     };
     let selector = DownstreamCertificateSelector::from_config(&config).unwrap();
-    (config, selector, certificate)
+    (config, selector, certificate, fixture)
 }
 
 fn poll_connection_drain_once(ssl: &openssl::ssl::SslRef) -> Poll<()> {

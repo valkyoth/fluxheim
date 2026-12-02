@@ -28,7 +28,7 @@ fn write_pair(directory: &Path) -> (StaticCertificateConfig, Vec<u8>) {
 }
 
 #[test]
-fn unix_reload_currently_accepts_linked_replacement_rejected_by_config() {
+fn unix_reload_rejects_linked_replacement_and_keeps_serving_previous_identity() {
     for parent_link in [false, true] {
         let temp = private_directory();
         let root = temp.path().canonicalize().unwrap();
@@ -66,7 +66,22 @@ fn unix_reload_currently_accepts_linked_replacement_rejected_by_config() {
             config.tls.validate().is_err(),
             "configuration must reject links"
         );
-        // documented contract: reload reopens paths without the configuration trust checks.
+        assert!(resolver.reload().is_err());
+        assert_eq!(
+            resolver.resolve_static_certificate(None).unwrap().cert[0].as_ref(),
+            first_der
+        );
+        if parent_link {
+            std::fs::remove_file(root.join("active")).unwrap();
+            std::fs::rename(root.join("replacement"), root.join("active")).unwrap();
+        } else {
+            for (active, new) in [
+                (&pair.cert_path, &replacement.cert_path),
+                (&pair.key_path, &replacement.key_path),
+            ] {
+                std::fs::rename(new, active).unwrap();
+            }
+        }
         resolver.reload().unwrap();
         assert_eq!(
             resolver.resolve_static_certificate(None).unwrap().cert[0].as_ref(),
@@ -76,7 +91,7 @@ fn unix_reload_currently_accepts_linked_replacement_rejected_by_config() {
 }
 
 #[test]
-fn unix_reload_currently_accepts_group_writable_parent_drift() {
+fn unix_reload_rejects_group_writable_parent_until_repaired() {
     let temp = private_directory();
     let root = temp.path().canonicalize().unwrap();
     let (pair, _) = write_pair(&root.join("active"));
@@ -95,6 +110,8 @@ fn unix_reload_currently_accepts_group_writable_parent_drift() {
     .unwrap();
     std::fs::set_permissions(root.join("active"), std::fs::Permissions::from_mode(0o770)).unwrap();
     assert!(config.tls.validate().is_err());
+    assert!(resolver.reload().is_err());
+    std::fs::set_permissions(root.join("active"), std::fs::Permissions::from_mode(0o700)).unwrap();
     resolver.reload().unwrap();
 }
 

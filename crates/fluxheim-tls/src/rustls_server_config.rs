@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn client_auth_ca_certificate_count_is_bounded() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let ca_path = directory.path().join("ca.pem");
         let certificate = std::fs::read("../../tests/fixtures/tls/localhost-cert.pem").unwrap();
         let mut file = std::fs::File::create(&ca_path).unwrap();
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn client_auth_crl_rejects_revoked_certificate() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::revoked_client_certificate_fixture();
         let ca_path = directory.path().join("client-ca.pem");
         let crl_path = directory.path().join("client.crl.pem");
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn client_auth_crl_rejects_malformed_input() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::revoked_client_certificate_fixture();
         let ca_path = directory.path().join("client-ca.pem");
         let crl_path = directory.path().join("client.crl.pem");
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn client_auth_crl_count_is_bounded() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::revoked_client_certificate_fixture();
         let ca_path = directory.path().join("client-ca.pem");
         let crl_path = directory.path().join("client-crls.pem");
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn client_auth_crl_bundle_verifies_hierarchical_client_chain() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::hierarchical_client_certificate_fixture();
         let ca_path = directory.path().join("root-ca.pem");
         let crl_path = directory.path().join("client-crls.pem");
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn client_auth_crl_rejects_expired_revocation_list() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::revoked_client_certificate_fixture();
         let ca_path = directory.path().join("client-ca.pem");
         let crl_path = directory.path().join("expired-client.crl.pem");

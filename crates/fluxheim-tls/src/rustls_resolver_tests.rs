@@ -47,7 +47,7 @@ fn managed_certificate_is_pending_when_either_file_is_missing()
 
 #[test]
 fn certificate_chain_count_is_bounded() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("chain.pem");
     let certificate = std::fs::read("../../tests/fixtures/tls/localhost-cert.pem").unwrap();
     let mut file = std::fs::File::create(&cert_path).unwrap();

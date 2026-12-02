@@ -39,7 +39,7 @@ fn tls12_only_allowlist_disables_tls13_defaults() {
 
 #[test]
 fn certificate_chain_count_is_bounded() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("chain.pem");
     let certificate = std::fs::read("../../tests/fixtures/tls/localhost-cert.pem").unwrap();
     let mut chain = Vec::new();
@@ -59,7 +59,7 @@ fn certificate_chain_count_is_bounded() {
 
 #[test]
 fn client_auth_ca_certificate_count_is_bounded() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let ca_path = directory.path().join("ca.pem");
     let certificate = std::fs::read("../../tests/fixtures/tls/localhost-cert.pem").unwrap();
     let mut file = std::fs::File::create(&ca_path).unwrap();
@@ -100,7 +100,7 @@ fn client_auth_crl_bundle_accepts_hierarchical_client_chain_handshake() {
 
 #[test]
 fn client_auth_crl_count_is_bounded() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let fixture = crate::test_certificates::revoked_client_certificate_fixture();
     let ca_path = directory.path().join("client-ca.pem");
     let crl_path = directory.path().join("client-crls.pem");
@@ -140,11 +140,15 @@ fn sni_client_auth_policy_and_session_cache_are_globally_bounded() {
 
 #[test]
 fn sni_store_reload_rejects_mismatched_certificate_key_without_replacing_context() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("certificate.pem");
     let key_path = directory.path().join("private-key.pem");
     std::fs::copy("../../tests/fixtures/tls/localhost-cert.pem", &cert_path).unwrap();
-    std::fs::copy("../../tests/fixtures/tls/localhost-key.pem", &key_path).unwrap();
+    crate::test_certificates::write_private_test_file(
+        &key_path,
+        include_bytes!("../../../tests/fixtures/tls/localhost-key.pem"),
+    )
+    .unwrap();
     let certificate = StaticCertificateConfig {
         cert_path: cert_path.clone(),
         key_path: key_path.clone(),
@@ -194,9 +198,10 @@ fn sni_store_reload_rejects_mismatched_certificate_key_without_replacing_context
 
 #[test]
 fn sni_store_switches_the_complete_connection_context() {
+    let server = crate::test_certificates::static_certificate_file_fixture().unwrap();
     let certificate = StaticCertificateConfig {
-        cert_path: PathBuf::from("../../tests/fixtures/tls/localhost-cert.pem"),
-        key_path: PathBuf::from("../../tests/fixtures/tls/localhost-key.pem"),
+        cert_path: server.cert_path,
+        key_path: server.key_path,
     };
     let config = fluxheim_config::Config {
         tls: TlsConfig {
@@ -237,9 +242,10 @@ fn tls12_only_allowlist_rejects_tls13_handshake() {
 }
 
 fn handshake_succeeds(cipher_suites: Vec<TlsCipherSuite>, client_protocol: SslVersion) -> bool {
+    let server = crate::test_certificates::static_certificate_file_fixture().unwrap();
     let certificate = StaticCertificateConfig {
-        cert_path: PathBuf::from("../../tests/fixtures/tls/localhost-cert.pem"),
-        key_path: PathBuf::from("../../tests/fixtures/tls/localhost-key.pem"),
+        cert_path: server.cert_path,
+        key_path: server.key_path,
     };
     let tls = TlsConfig {
         enabled: true,
@@ -302,7 +308,7 @@ enum ClientAuthCrl {
 }
 
 fn client_auth_handshake_succeeds(crl: ClientAuthCrl) -> bool {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let fixture = crate::test_certificates::revoked_client_certificate_fixture();
     let ca_path = directory.path().join("client-ca.pem");
     let crl_path = directory.path().join("client.crl.pem");
@@ -312,9 +318,10 @@ fn client_auth_handshake_succeeds(crl: ClientAuthCrl) -> bool {
         ClientAuthCrl::Expired => &fixture.expired_crl_pem,
     };
     std::fs::write(&crl_path, crl_pem).unwrap();
+    let server = crate::test_certificates::static_certificate_file_fixture().unwrap();
     let certificate = StaticCertificateConfig {
-        cert_path: PathBuf::from("../../tests/fixtures/tls/localhost-cert.pem"),
-        key_path: PathBuf::from("../../tests/fixtures/tls/localhost-key.pem"),
+        cert_path: server.cert_path,
+        key_path: server.key_path,
     };
     let tls = TlsConfig {
         enabled: true,
@@ -354,7 +361,7 @@ fn client_auth_handshake_succeeds(crl: ClientAuthCrl) -> bool {
 }
 
 fn hierarchical_client_auth_handshake_succeeds(complete_crl_bundle: bool) -> bool {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
     let fixture = crate::test_certificates::hierarchical_client_certificate_fixture();
     let ca_path = directory.path().join("root-ca.pem");
     let crl_path = directory.path().join("client-crls.pem");
@@ -368,9 +375,10 @@ fn hierarchical_client_auth_handshake_succeeds(complete_crl_bundle: bool) -> boo
         },
     )
     .unwrap();
+    let server = crate::test_certificates::static_certificate_file_fixture().unwrap();
     let certificate = StaticCertificateConfig {
-        cert_path: PathBuf::from("../../tests/fixtures/tls/localhost-cert.pem"),
-        key_path: PathBuf::from("../../tests/fixtures/tls/localhost-key.pem"),
+        cert_path: server.cert_path,
+        key_path: server.key_path,
     };
     let tls = TlsConfig {
         enabled: true,

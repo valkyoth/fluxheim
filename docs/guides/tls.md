@@ -236,15 +236,14 @@ TLS connections are not renegotiated by a reload. Verify a new connection's
 public certificate after activation. A changed certificate pathname or TLS
 policy can require a process upgrade rather than certificate-only reload.
 
-**Current limitation:** Unix downstream TLS reads do not currently enforce configuration
-path trust at open time. Tests show that certificate reload follows replaced
-leaf and parent symlinks and accepts a parent made group-writable, even though
-fresh configuration validation rejects those paths. Windows uses distinct
-handle-based trust checks; these Unix observations are not Windows results.
-the local follow-up must fix the shared downstream reader used by rustls and OpenSSL.
-Until then, keep the whole directory tree operator-controlled and stable; do
-not rotate using symlinks or allow another account to modify the tree. This
-warning does not close the defect or establish safety against concurrent swaps.
+Both backends check the files they actually open, at startup and when loading
+replacements. On Unix, use real directories and regular files owned by a
+trusted identity, with no group or other write access anywhere in the path.
+Private keys must have no group or other permissions (use `0600`, or `0400`
+for a read-only key). A public certificate, client CA bundle or CRL can be
+`0644`. Install replacement files by rename, not by switching a symlink.
+Windows enforces the corresponding regular-file and confidential-key ACL
+policies on opened handles. Repair rejected material before retrying reload.
 
 ## Backend And Deployment Boundaries
 
