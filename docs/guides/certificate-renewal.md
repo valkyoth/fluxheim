@@ -733,6 +733,14 @@ companion. Private `:Z` relabeling can deny access to the already running
 gateway. Prepare ownership once for their common service UID; do not recursively
 chown live state as part of each renewal.
 
+For the mounts below, set `tls.acme.storage` to `"/fh-state/acme"` in the
+shared configuration. Point the issuer's EAB `key_id_file` at
+`/fh-actalis-eab-kid` and its `hmac_key_file` at `/fh-actalis-eab-hmac-key`. These are container
+paths: the existing host state and secret files do not move. Update any
+explicit certificate/key paths into the same state tree as well. The
+[trusted mount layout](tls.md#replace-server-certificates-safely) matters
+on overlay-root runtimes.
+
 ```bash
 podman run --rm --ulimit core=0:0 \
   --name fluxheim_acme_due \
@@ -741,9 +749,9 @@ podman run --rm --ulimit core=0:0 \
   -v /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z \
   -v /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z \
   -v /srv/infra/fluxheim/run:/run/fluxheim:z \
-  -v /srv/infra/fluxheim/state:/var/lib/fluxheim:z \
-  -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z \
-  -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z \
+  -v /srv/infra/fluxheim/state:/fh-state:z \
+  -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z \
+  -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z \
   "${FLUXHEIM_RENEWAL_IMAGE:?Set a tested renewal image}" \
   --config /etc/fluxheim/fluxheim.toml \
   renew
@@ -757,9 +765,9 @@ podman run --rm --ulimit core=0:0 \
   --entrypoint /usr/local/bin/fluxheim-acme \
   -v /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z \
   -v /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z \
-  -v /srv/infra/fluxheim/state:/var/lib/fluxheim:z \
-  -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z \
-  -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z \
+  -v /srv/infra/fluxheim/state:/fh-state:z \
+  -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z \
+  -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z \
   "${FLUXHEIM_RENEWAL_IMAGE:?Set a tested renewal image}" \
   --config /etc/fluxheim/fluxheim.toml \
   status
@@ -801,9 +809,9 @@ services:
       - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
       - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
-      - /srv/infra/fluxheim/state:/var/lib/fluxheim:z
-      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z
-      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z
+      - /srv/infra/fluxheim/state:/fh-state:z
+      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
+      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z
 
   fluxheim-acme:
     ulimits:
@@ -821,9 +829,9 @@ services:
       - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
       - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
-      - /srv/infra/fluxheim/state:/var/lib/fluxheim:z
-      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z
-      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z
+      - /srv/infra/fluxheim/state:/fh-state:z
+      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
+      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z
 ```
 
 Run it on demand with:

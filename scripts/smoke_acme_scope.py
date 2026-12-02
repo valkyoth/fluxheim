@@ -50,7 +50,7 @@ default_vhost = "scope"
 enabled = true
 [tls.acme]
 enabled = true
-storage = "/var/lib/fluxheim/acme"
+storage = "/fh-acme"
 contact_email = "test@example.test"
 default_issuer = "{issuer}"
 automation = "{'background' if held or released else 'external'}"
@@ -63,7 +63,7 @@ name = "{issuer}"
 directory_url = "https://localhost:14000/dir"
 terms_of_service_agreed = true
 terms_of_service_url = "https://localhost:14000/terms"
-ca_bundle_file = "/etc/fluxheim/ca.pem"
+ca_bundle_file = "/fh-control/ca.pem"
 [[vhosts]]
 name = "scope"
 hosts = ["scope.example.test"]
@@ -198,9 +198,9 @@ class Smoke:
                 for source in ("frontend.py", "ca.pem", "server.pem", "server.key"):
                     cmd += self.mount(source, "/fixture/" + source)
             else:
-                cmd += ["-v", f"{self.control_volume}:/etc/fluxheim:ro",
-                        "-v", f"{self.volume}:/var/lib/fluxheim/acme"]
-                args = ["--config", "/etc/fluxheim/" + config, *args]
+                cmd += ["-v", f"{self.control_volume}:/fh-control:ro",
+                        "-v", f"{self.volume}:/fh-acme"]
+                args = ["--config", "/fh-control/" + config, *args]
         if entry:
             cmd += ["--entrypoint", entry]
         command([*cmd, image, *args])
@@ -293,7 +293,7 @@ def qualify(smoke, full, php, legacy):
         return
     gateway = smoke.launch("gateway", full, [], config="server.toml", wait=False)
     stat = command([smoke.runtime, "exec", gateway, "stat", "-c", "%a:%u",
-                    "/etc/fluxheim/server.toml", "/etc/fluxheim/ca.pem"], check=False)
+                    "/fh-control/server.toml", "/fh-control/ca.pem"], check=False)
     if stat.returncode:
         logs = command([smoke.runtime, "logs", gateway])
         raise RuntimeError("gateway did not start: " + logs.stdout + logs.stderr)
@@ -345,7 +345,7 @@ def qualify(smoke, full, php, legacy):
                               entry="/usr/local/bin/fluxheim-acme", config="off.toml")
     if code or "acme attempted: 0" not in logs or order_count():
         raise AssertionError("disabled renewal did not remain off")
-    certificate_dir = "/var/lib/fluxheim/acme/certificates/" + segment
+    certificate_dir = "/fh-acme/certificates/" + segment
     for index, (image, entry, args) in enumerate((
         (full, "/usr/local/bin/fluxheim-acme", ["renew", "--no-reload"]),
         (php, "/usr/local/bin/fluxheim", ["acme-renew", "--force-renew"]),
@@ -422,7 +422,7 @@ def qualify(smoke, full, php, legacy):
     incident = smoke.launch("incident", full, [], config="server.toml", wait=False)
     exe = "/usr/local/bin/fluxheim-acme"
     def incident_cmd(config, *args):
-        return command([smoke.runtime, "exec", incident, exe, "--config", "/etc/fluxheim/" + config, *args])
+        return command([smoke.runtime, "exec", incident, exe, "--config", "/fh-control/" + config, *args])
     incident_cmd("renew.toml", "renew", "--force-renew", "--no-reload")
     command([smoke.runtime, "stop", incident])
     incident = smoke.launch("incident-active", full, [], config="server.toml", wait=False)

@@ -119,3 +119,62 @@ fn linux_unknown_acl_model_does_not_fall_back_to_mode_checks() {
         ErrorKind::Unsupported
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated overlay-root container with the ACL smoke mounts"]
+fn overlay_inputs_fail_closed_but_direct_private_mounts_work() {
+    use std::os::fd::AsFd as _;
+    let root = File::open("/").unwrap();
+    assert_eq!(
+        rustix::fs::fstatfs(&root).unwrap().f_type,
+        libc::OVERLAYFS_SUPER_MAGIC as _
+    );
+    assert_eq!(
+        super::acl::check(root.as_fd(), true, false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    // The smoke uses a disposable, writable image layer and no host secrets.
+    let path = Path::new("/fh-overlay-leaf");
+    let leaf = File::open(path).unwrap();
+    assert_eq!(leaf.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        super::acl::check_root(root.as_fd(), 1234, 0)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        rustix::fs::fstatfs(&leaf).unwrap().f_type,
+        libc::OVERLAYFS_SUPER_MAGIC as _
+    );
+    for confidential in [false, true] {
+        assert_eq!(
+            super::acl::check(leaf.as_fd(), false, confidential)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+    }
+    for read in [open_regular_file, open_confidential_file] {
+        assert_eq!(read(path).unwrap_err().kind(), ErrorKind::Unsupported);
+        for dir in ["/fh-private", "/etc/fh-nested"] {
+            let file = tempfile::NamedTempFile::new_in(dir).unwrap();
+            if dir == "/fh-private" {
+                read(file.path()).unwrap();
+                std::fs::set_permissions(file.path(), Permissions::from_mode(0o666)).unwrap();
+                assert_eq!(
+                    read(file.path()).unwrap_err().kind(),
+                    ErrorKind::PermissionDenied
+                );
+            } else {
+                assert_eq!(
+                    read(file.path()).unwrap_err().kind(),
+                    ErrorKind::Unsupported
+                );
+            }
+        }
+    }
+}

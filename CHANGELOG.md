@@ -23,7 +23,9 @@ behavior when the change improves security or project direction.
   and [upstream TLS](docs/guides/upstream-tls.md#files-reloads-and-current-limits).
   Check extended ACLs as well as modes. Unknown filesystem ACL models are
   rejected; in particular, stage TLS material locally instead of reading it
-  directly from NFS or SMB on Unix.
+  directly from NFS or SMB on Unix. Linux also rejects image-layer OverlayFS
+  inputs. On overlay-root containers use a directly mounted private directory
+  such as `/fh-tls` and update configured paths before rollout.
 
 - ACME account deactivation now requires a confirmed issuer response before
   removing credentials. Use [account-reconcile](docs/guides/acme-accounts.md#account-incident-commands)

@@ -39,3 +39,22 @@ Unix control socket and does not request a real certificate.
   using a private key mounted read-only.
 - These are checks on the opened objects, not attestations of file history.
   Windows continues to use its separate handle/ACL implementation.
+
+## Linux overlay boundary
+
+The earlier container result did not qualify the backing layers. Protected
+files and their directories may no longer reside on OverlayFS. An overlay
+namespace root can lead directly to a separate qualified mount; it does not
+qualify any overlay child. The container regression checks both trusted read
+APIs against a mode-private overlay file, a qualified top-level tmpfs, and a
+tmpfs hidden behind an overlay ancestor. It also checks that changing the
+accepted file's mode to `0666` makes both readers reject it.
+
+On rootless Podman the non-root gateway also served verified HTTPS from a
+read-only mount with a `0400` key. The packaged ACME checks issued and served
+certificates using HTTP-01 and TLS-ALPN-01. Both FIPS evidence images generated
+their synthetic keys at runtime on a private anonymous volume and completed
+their verified downstream-to-upstream TLS exchange.
+
+Run `bash scripts/smoke_linux_overlay_acl.sh podman` (or `docker`) with a
+kernel OverlayFS engine on Linux.

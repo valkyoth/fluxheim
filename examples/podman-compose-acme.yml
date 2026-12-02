@@ -5,6 +5,8 @@ networks:
     external: true
 
 services:
+  # In the shared TOML set tls.acme.storage to "/fh-state/acme" and set
+  # the EAB file paths to /fh-actalis-eab-kid and /fh-actalis-eab-hmac-key.
   fluxheim:
     ulimits:
       core:
@@ -24,14 +26,14 @@ services:
       - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
       - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
-      - /srv/infra/fluxheim/state:/var/lib/fluxheim:z
+      - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/cache:/var/cache/fluxheim:Z
       - /srv/infra/fluxheim/logs:/var/log/fluxheim:Z
       - /srv/infra/fluxheim/html:/srv/fluxheim:ro,Z
       - /srv/sites/example/public:/srv/sites/example/public:ro,Z
       # Shared labeling, private service-user permissions; provision ownership once.
-      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z
-      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z
+      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
+      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z
     networks:
       - gateway_net
 
@@ -56,8 +58,8 @@ services:
       - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
       - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
-      - /srv/infra/fluxheim/state:/var/lib/fluxheim:z
-      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/run/secrets/actalis-eab-kid:ro,z
-      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/run/secrets/actalis-eab-hmac-key:ro,z
+      - /srv/infra/fluxheim/state:/fh-state:z
+      - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
+      - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z
     networks:
       - gateway_net

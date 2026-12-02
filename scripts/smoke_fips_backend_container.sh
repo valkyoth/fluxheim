@@ -2,10 +2,10 @@
 set -eu
 
 evidence_root="/opt/fluxheim-evidence"
-run_root="$evidence_root/run"
-ca_certificate="$evidence_root/tls/ca.pem"
-certificate="$evidence_root/tls/server-cert.pem"
-private_key="$evidence_root/tls/server-key.pem"
+run_root="/fh-evidence"
+ca_certificate="$run_root/ca.pem"
+certificate="$run_root/server-cert.pem"
+private_key="$run_root/server-key.pem"
 config="$run_root/fluxheim.toml"
 invalid_config="$run_root/non-fips.toml"
 origin_log="$run_root/origin.log"
@@ -66,7 +66,8 @@ fail() {
 }
 
 umask 077
-rm -f "$run_root"/*
+[ "$(stat -c '%u:%a' "$run_root")" = "$(id -u):700" ] || fail "private evidence volume is required"
+/usr/local/bin/generate-fips-evidence-tls
 
 expected_fluxheim_hash="$(sed -n 's/  target\/release\/fluxheim$//p' "$evidence_root/build/binaries.sha256")"
 expected_tester_hash="$(sed -n 's/  target\/release\/fluxheim-config-tester$//p' "$evidence_root/build/binaries.sha256")"

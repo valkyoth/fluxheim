@@ -55,9 +55,7 @@ FROM ${UBI_IMAGE}
 
 RUN microdnf install -y ca-certificates openssl \
     && microdnf clean all \
-    && install -d -m 0700 -o 65532 -g 65532 \
-        /opt/fluxheim-evidence/run \
-        /opt/fluxheim-evidence/tls
+    && install -d -m 0700 -o 65532 -g 65532 /fh-evidence
 
 COPY --from=builder /usr/src/fluxheim/target/release/fluxheim /usr/local/bin/fluxheim
 COPY --from=builder /usr/src/fluxheim/target/release/fluxheim-config-tester /usr/local/bin/fluxheim-config-tester
@@ -65,13 +63,8 @@ COPY --from=builder /usr/src/fluxheim/evidence /opt/fluxheim-evidence/build
 COPY scripts/generate_fips_evidence_tls.sh /usr/local/bin/generate-fips-evidence-tls
 COPY scripts/smoke_fips_backend_container.sh /usr/local/bin/smoke-fips-backend-container
 
-RUN chown -R 65532:65532 /opt/fluxheim-evidence \
-    && chmod 0755 /usr/local/bin/generate-fips-evidence-tls \
-    && /usr/local/bin/generate-fips-evidence-tls \
-    && rm -f /usr/local/bin/generate-fips-evidence-tls \
-    && chmod 0755 /usr/local/bin/fluxheim /usr/local/bin/fluxheim-config-tester \
-        /usr/local/bin/smoke-fips-backend-container \
-    && chown -R 65532:65532 /opt/fluxheim-evidence
+RUN chmod 0755 /usr/local/bin/generate-fips-evidence-tls /usr/local/bin/fluxheim \
+        /usr/local/bin/fluxheim-config-tester /usr/local/bin/smoke-fips-backend-container
 
 USER 65532:65532
 ENV FLUXHEIM_FIPS_BACKEND=openssl

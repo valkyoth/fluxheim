@@ -19,7 +19,7 @@ name = "healthy-issuer"
 directory_url = "https://localhost:14000/dir"
 terms_of_service_agreed = true
 terms_of_service_url = "https://localhost:14000/terms"
-ca_bundle_file = "/etc/fluxheim/ca.pem"
+ca_bundle_file = "/fh-control/ca.pem"
 [[vhosts]]
 name = "healthy"
 hosts = ["healthy.example.test"]
@@ -58,7 +58,7 @@ def qualify_backoff(smoke, image, frontend, port, tls, cert_dir, original, comma
             with peer.makefile("rb") as stream:
                 if not stream.readline(256).startswith(b"HTTP/1.1 "):
                     raise AssertionError("established TLS connection did not survive issuer failures")
-    healthy_dir = "/var/lib/fluxheim/acme/certificates/healthy-" + hashlib.sha256(b"healthy").hexdigest()[:16]
+    healthy_dir = "/fh-acme/certificates/healthy-" + hashlib.sha256(b"healthy").hexdigest()[:16]
     if read_leaf(cert_dir) != original or "BEGIN CERTIFICATE" not in read_leaf(healthy_dir):
         raise AssertionError("failed target lost its certificate or blocked healthy issuance")
     until(lambda: len(attempts()) >= 3 and

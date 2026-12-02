@@ -41,8 +41,8 @@ class AcmeDeploymentDocumentationTests(unittest.TestCase):
 
     def test_shared_mounts_keep_shared_labels_without_live_chown(self):
         expected = {"/etc/fluxheim/fluxheim.toml", "/etc/fluxheim/conf.d",
-                    "/run/fluxheim", "/var/lib/fluxheim",
-                    "/run/secrets/actalis-eab-kid", "/run/secrets/actalis-eab-hmac-key"}
+                    "/run/fluxheim", "/fh-state",
+                    "/fh-actalis-eab-kid", "/fh-actalis-eab-hmac-key"}
         for document in self.compose_documents():
             services = document["services"]
             gateway = {entry.split(":")[1]: entry for entry in services["fluxheim"]["volumes"]}
@@ -54,7 +54,7 @@ class AcmeDeploymentDocumentationTests(unittest.TestCase):
                 self.assertIn("z", modes)
                 self.assertNotIn("Z", modes)
                 self.assertNotIn("U", modes)
-                self.assertEqual("ro" in modes, target not in {"/run/fluxheim", "/var/lib/fluxheim"})
+                self.assertEqual("ro" in modes, target not in {"/run/fluxheim", "/fh-state"})
 
     def test_each_systemd_service_gets_its_own_credentials(self):
         guide = GUIDE.read_text().split("## Packaged Actalis Credentials\n", 1)[1].split("\n## ", 1)[0]
@@ -142,9 +142,9 @@ class AcmeSmokeTests(unittest.TestCase):
         with patch.object(smoke, "command") as run:
             instance.launch("gateway", "candidate", [], config="server.toml", wait=False)
         args = run.call_args.args[0]
-        self.assertIn(instance.control_volume + ":/etc/fluxheim:ro", args)
+        self.assertIn(instance.control_volume + ":/fh-control:ro", args)
         self.assertIn("65532:65532", args)
-        self.assertEqual(args[-2:], ["--config", "/etc/fluxheim/server.toml"])
+        self.assertEqual(args[-2:], ["--config", "/fh-control/server.toml"])
         self.assertFalse(any(arg.startswith("/fixture-input/") for arg in args))
 
     def test_cleanup_attempts_both_owned_volumes_after_container_failure(self):

@@ -249,7 +249,7 @@ An octal mode alone does not establish trust. The check includes the opened
 root directory, each ancestor, and the final file. On macOS, use local APFS
 or HFS with no extended **allow** entries; deny-only ACLs are fine. Use
 `ls -lde` on each directory and file to inspect them. On Linux, supported
-filesystems are ext2/3/4, Btrfs, XFS, tmpfs, and kernel OverlayFS with working
+filesystems are ext2/3/4, Btrfs, XFS and tmpfs with working
 POSIX ACL inspection. Use `getfacl` to check for default directory ACLs,
 non-owner write grants (even masked ones), or any extended ACL on a private
 key. All are rejected. An unrecognized filesystem, such as NFS, SMB, or
@@ -258,6 +258,23 @@ a private directory on a supported filesystem rather than changing system
 directory permissions or removing shared ACLs.
 Removing a grant prevents future access; it does not undo earlier access.
 Replace material from a trusted source and rotate a key that may have been read.
+
+**Linux containers:** OverlayFS is not a trusted source for a certificate,
+key or other protected input. Its local ACL may not reflect access to its
+backing layers, even on a read-only mount. See the [kernel permission
+model](https://docs.kernel.org/filesystems/overlayfs.html#permission-model).
+On an overlay-root container, mount a private directory from a supported
+filesystem **directly under `/`**, for example
+`-v /srv/fluxheim/tls:/fh-tls:ro`. Point `cert_path` at
+`/fh-tls/server.pem` and `key_path` at `/fh-tls/server-key.pem`.
+A private top-level tmpfs provisioned by a trusted initializer also works.
+Use mode `0700` for the private directory and `0600` or `0400` for its key,
+owned by the mapped service user. The host source must be protected too.
+A bind mount below an image-layer directory (for example `/etc/site/tls`)
+is not sufficient. The namespace root must be owned by root or the service;
+every subsequent directory and the file itself must pass the filesystem,
+owner, mode and ACL checks. Apply this layout to admin tokens, ACME state
+and other inputs using the trusted file reader, not just listener keys.
 
 ## Backend And Deployment Boundaries
 

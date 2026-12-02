@@ -176,6 +176,9 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
     if stat_has_insecure_owner_or_write_permissions(&root, uid, root.st_uid) {
         return Err(denied());
     }
+    #[cfg(target_os = "linux")]
+    acl::check_root(directory.as_fd(), root.st_uid, uid)?;
+    #[cfg(not(target_os = "linux"))]
     acl::check(directory.as_fd(), true, false)?;
     let mut depth = 0;
     for component in parent.components() {

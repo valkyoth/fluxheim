@@ -3,8 +3,7 @@ use std::os::fd::BorrowedFd;
 
 #[cfg(target_os = "linux")]
 pub(super) fn check(fd: BorrowedFd<'_>, directory: bool, confidential: bool) -> io::Result<()> {
-    use rustix::fs::{fgetxattr, fgetxattr_query, fstatfs};
-    use rustix::io::Errno;
+    use rustix::fs::fstatfs;
 
     // POSIX ACL xattrs are not evidence of the absence of NFSv4/SMB ACLs.
     // Only use this interpretation on known kernel POSIX-mode filesystems.
@@ -14,7 +13,6 @@ pub(super) fn check(fd: BorrowedFd<'_>, directory: bool, confidential: bool) -> 
         libc::BTRFS_SUPER_MAGIC,
         libc::XFS_SUPER_MAGIC,
         libc::TMPFS_MAGIC,
-        libc::OVERLAYFS_SUPER_MAGIC,
     ]
     .iter()
     .any(|&v| kind == v as _)
@@ -24,6 +22,28 @@ pub(super) fn check(fd: BorrowedFd<'_>, directory: bool, confidential: bool) -> 
             "unqualified filesystem ACL semantics",
         ));
     }
+
+    check_posix_xattrs(fd, directory, confidential)
+}
+
+// Only called for the pinned namespace root. A direct child on a qualified
+// mount can be opened from here; check() still rejects every overlay child.
+// Never derive a trusted UID from an overlay backing layer.
+#[cfg(target_os = "linux")]
+pub(super) fn check_root(fd: BorrowedFd<'_>, owner: u32, service: u32) -> io::Result<()> {
+    if rustix::fs::fstatfs(fd)?.f_type == libc::OVERLAYFS_SUPER_MAGIC as _ {
+        if owner != 0 && owner != service {
+            return Err(denied());
+        }
+        return check_posix_xattrs(fd, true, false);
+    }
+    check(fd, true, false)
+}
+
+#[cfg(target_os = "linux")]
+fn check_posix_xattrs(fd: BorrowedFd<'_>, directory: bool, confidential: bool) -> io::Result<()> {
+    use rustix::fs::{fgetxattr, fgetxattr_query};
+    use rustix::io::Errno;
 
     if directory {
         match fgetxattr_query(fd, "system.posix_acl_default") {

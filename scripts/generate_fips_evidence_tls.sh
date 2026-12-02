@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-tls_root="/opt/fluxheim-evidence/tls"
+tls_root="/fh-evidence"
 ca_key="$tls_root/ca-key.pem"
 ca_certificate="$tls_root/ca.pem"
 server_request="$tls_root/server.csr"

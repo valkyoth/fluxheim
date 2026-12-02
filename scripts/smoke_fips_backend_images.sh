@@ -31,6 +31,8 @@ case "$version" in
 esac
 openssl_image="fluxheim-fips-openssl-evidence:${version}"
 rustls_image="fluxheim-fips-rustls-evidence:${version}"
+# An anonymous volume inherits the image directory's owner/mode and is
+# removed with the container. Both rootless Podman and Docker support it.
 
 build_openssl() {
     echo "fips image evidence: building OpenSSL backend"
@@ -40,7 +42,7 @@ build_openssl() {
                 --file containers/fips/Containerfile.openssl \
                 --tag "localhost/${openssl_image}" \
                 .
-            podman run --rm "localhost/${openssl_image}"
+            podman run --rm --volume /fh-evidence "localhost/${openssl_image}"
             podman image inspect \
                 --format 'fips image evidence: OpenSSL image={{.Id}} digest={{.Digest}}' \
                 "localhost/${openssl_image}"
@@ -50,7 +52,7 @@ build_openssl() {
                 --file containers/fips/Containerfile.openssl \
                 --tag "$openssl_image" \
                 .
-            docker run --rm "$openssl_image"
+            docker run --rm --volume /fh-evidence "$openssl_image"
             docker image inspect \
                 --format 'fips image evidence: OpenSSL image={{.Id}} digests={{json .RepoDigests}}' \
                 "$openssl_image"
@@ -66,7 +68,7 @@ build_rustls() {
                 --file containers/fips/Containerfile.rustls \
                 --tag "localhost/${rustls_image}" \
                 .
-            podman run --rm "localhost/${rustls_image}"
+            podman run --rm --volume /fh-evidence "localhost/${rustls_image}"
             podman image inspect \
                 --format 'fips image evidence: rustls image={{.Id}} digest={{.Digest}}' \
                 "localhost/${rustls_image}"
@@ -76,7 +78,7 @@ build_rustls() {
                 --file containers/fips/Containerfile.rustls \
                 --tag "$rustls_image" \
                 .
-            docker run --rm "$rustls_image"
+            docker run --rm --volume /fh-evidence "$rustls_image"
             docker image inspect \
                 --format 'fips image evidence: rustls image={{.Id}} digests={{json .RepoDigests}}' \
                 "$rustls_image"

@@ -106,8 +106,8 @@ def test_mode(root, bins, suffix, mode, paused):
     before = None
     for order in (1, 2):
         settings.write_text(config(configuration, mode, order)
-            .replace("/var/lib/fluxheim/acme/" + mode, storage.as_posix())
-            .replace("/etc/fluxheim/ca.pem", (root / "ca.pem").as_posix())
+            .replace("/fh-acme/" + mode, storage.as_posix())
+            .replace("/fh-control/ca.pem", (root / "ca.pem").as_posix())
             .replace('scope.example.test', 'localhost')
             .replace("0.0.0.0:", "127.0.0.1:")
             .replace('["127.0.0.1:5443"]', '["127.0.0.1:5443", "[::1]:5443"]')

@@ -6,7 +6,7 @@ import time
 
 def qualify_cleanup(smoke, image, frontend, port, segment, cert_dir, phase, command):
     gateway = smoke.launch("cleanup-" + phase, image, [], config="server.toml", wait=False)
-    active = "/var/lib/fluxheim/acme/http-01/" + segment + "/.fluxheim-order/active"
+    active = "/fh-acme/http-01/" + segment + "/.fluxheim-order/active"
     def run(*args):
         return command([smoke.runtime, *args])
 

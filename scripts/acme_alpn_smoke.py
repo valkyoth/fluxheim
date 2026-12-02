@@ -11,7 +11,7 @@ def config(configuration, mode, run):
     return (configuration(renewal=False, issuer=f"alpn-{mode}-{run}", released=True)
             .replace('automation = "background"', f'automation = "{mode}"')
             .replace("[tls.acme]\n", '[tls.acme]\nchallenge = "tls-alpn-01"\n')
-            .replace('storage = "/var/lib/fluxheim/acme"', f'storage = "/var/lib/fluxheim/acme/{mode}"'))
+            .replace('storage = "/fh-acme"', f'storage = "/fh-acme/{mode}"'))
 
 
 def qualify(smoke, image, port, segment, command):
@@ -19,7 +19,7 @@ def qualify(smoke, image, port, segment, command):
     for mode in MODES:
         primary = f"alpn-{mode}-1.toml"
         server = smoke.launch("alpn-" + mode, image, [], config=primary, wait=False)
-        root = "/var/lib/fluxheim/acme/" + mode
+        root = "/fh-acme/" + mode
         pem = root + "/certificates/" + segment + "/fullchain.pem"
         previous = None
         for run in (1, 2):
@@ -33,7 +33,7 @@ def qualify(smoke, image, port, segment, command):
                                           config=conf, entry=exe)
                 if code or "challenges=1" not in logs:
                     raise AssertionError(f"TLS-ALPN {mode} order {run}: {logs}")
-                command([smoke.runtime, "exec", server, exe, "--config", "/etc/fluxheim/" + conf, "reload"])
+                command([smoke.runtime, "exec", server, exe, "--config", "/fh-control/" + conf, "reload"])
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
                 result = command([smoke.runtime, "exec", server, "cat", pem], check=False)

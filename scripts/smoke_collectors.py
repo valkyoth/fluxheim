@@ -191,7 +191,10 @@ def main():
             stack.backend("collector", ["--config=/etc/collector.json"],
                           stack.mount("collector.json") + stack.runtime_mount("logs") +
                           stack.runtime_mount("collected", writable=True), owner=True)
-            server_mounts = sum((stack.mount(name, "/fixture/" + name)
+            # Keep TLS input ancestors off the container image layer without
+            # exposing the host control directory to any container.
+            server_mounts = ["--tmpfs", "/fixture:rw,nosuid,nodev,noexec,mode=0755,size=1m"]
+            server_mounts += sum((stack.mount(name, "/fixture/" + name)
                                  for name in ("fluxheim.toml", "cert.pem", "key.pem", "index.php")), [])
             server_mounts += sum((stack.runtime_mount(name, writable=True) for name in ("logs", "cache", "state")), [])
             stack.start("fluxheim", image, ["--config", "/fixture/fluxheim.toml"],

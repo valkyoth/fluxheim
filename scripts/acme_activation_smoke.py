@@ -26,7 +26,7 @@ def companion_matrix(smoke, image, gateway, port, directory, initial, command):
         return command([smoke.runtime, "exec", gateway, *args], check=check)
 
     def companion(*args, check=True):
-        return execute("/usr/local/bin/fluxheim-acme", "--config", "/etc/fluxheim/served.toml",
+        return execute("/usr/local/bin/fluxheim-acme", "--config", "/fh-control/served.toml",
                        *args, check=check)
 
     pem = directory + "/fullchain.pem"
@@ -81,7 +81,7 @@ def companion_matrix(smoke, image, gateway, port, directory, initial, command):
     backup = directory + "/saved-chain.pem"
     execute("mv", pem, backup)
     try:
-        execute("cp", "/etc/fluxheim/ca.pem", pem)
+        execute("cp", "/fh-control/ca.pem", pem)
         if not companion("reload", check=False).returncode:
             raise AssertionError("invalid replacement pair was acknowledged")
         assert_served(port, current)
