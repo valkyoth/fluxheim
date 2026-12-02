@@ -132,6 +132,32 @@ async fn native_proxy_forwards_to_mtls_upstream_with_client_certificate() {
         );
         std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(target_os = "macos")]
+    for (path, permission) in [
+        (&fixture.ca_path, "everyone allow write"),
+        (&fixture.client_key_path, "everyone allow read"),
+    ] {
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .args(["+a", permission])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            NativeHttp1Proxy::from_proxy_config(&proxy_config, DownstreamHttp1Policy::default())
+                .is_err()
+        );
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let native =
         NativeHttp1Proxy::from_proxy_config(&proxy_config, DownstreamHttp1Policy::default())
             .unwrap()

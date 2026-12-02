@@ -127,8 +127,10 @@ name = "fluxheim-config"
 version = "1.9.0"
 dependencies = [
  "dunce",
+ "fluxheim-macos-security",
  "fluxheim-protocol",
  "fluxheim-windows-security",
+ "libc",
  "log",
  "regex",
  "rustix",
@@ -157,6 +159,14 @@ version = "1.9.0"
 dependencies = [
  "fluxheim-config",
  "fluxheim-protocol",
+]
+
+[[package]]
+name = "fluxheim-macos-security"
+version = "1.9.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

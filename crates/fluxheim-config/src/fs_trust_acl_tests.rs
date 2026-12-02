@@ -1,0 +1,121 @@
+use super::{open_confidential_file, open_regular_file};
+use std::fs::{File, Permissions};
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    let path = temp.path().join("material");
+    File::create(&path).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    assert!(open_confidential_file(&path).is_ok());
+    (temp, path)
+}
+
+#[cfg(target_os = "macos")]
+fn chmod(path: &Path, args: &[&str]) {
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_grants_override_safe_modes_on_leaf_and_ancestors() {
+    let (temp, path) = fixture();
+    chmod(&path, &["+a", "everyone allow read"]);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        open_confidential_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    chmod(&path, &["-N"]);
+    assert!(open_confidential_file(&path).is_ok());
+    chmod(temp.path(), &["+a", "everyone deny delete"]);
+    assert!(open_regular_file(&path).is_ok());
+    chmod(temp.path(), &["+a", "everyone allow add_file"]);
+    assert_eq!(
+        open_regular_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    chmod(temp.path(), &["-N"]);
+    assert!(open_regular_file(&path).is_ok());
+    chmod(&path, &["+a", "everyone allow writesecurity"]);
+    assert_eq!(
+        open_regular_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn set_acl(path: &Path, attr: &str, grant: u16, mask: u16) {
+    use rustix::fs::{XattrFlags, fsetxattr};
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    // Use a mapped principal so the fixture also works in a user namespace.
+    for (tag, perms, id) in [
+        (1u16, 7u16, u32::MAX),
+        (2, grant, rustix::process::geteuid().as_raw()),
+        (4, 0, u32::MAX),
+        (16, mask, u32::MAX),
+        (32, 0, u32::MAX),
+    ] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(perms.to_le_bytes());
+        acl.extend(id.to_le_bytes());
+    }
+    fsetxattr(File::open(path).unwrap(), attr, &acl, XattrFlags::empty()).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_acl_on_any_component_is_checked_even_when_mode_masks_the_grant() {
+    use rustix::fs::fremovexattr;
+    const ACCESS: &str = "system.posix_acl_access";
+    const DEFAULT: &str = "system.posix_acl_default";
+    let (temp, path) = fixture();
+    set_acl(&path, ACCESS, 4, 0);
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        open_confidential_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert!(open_regular_file(&path).is_ok());
+    fremovexattr(File::open(&path).unwrap(), ACCESS).unwrap();
+    assert!(open_confidential_file(&path).is_ok());
+    set_acl(temp.path(), ACCESS, 7, 5);
+    assert_eq!(
+        open_regular_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    set_acl(temp.path(), ACCESS, 1, 1);
+    assert!(open_regular_file(&path).is_ok());
+    set_acl(temp.path(), DEFAULT, 7, 7);
+    assert_eq!(
+        open_regular_file(&path).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    fremovexattr(File::open(temp.path()).unwrap(), DEFAULT).unwrap();
+    assert!(open_confidential_file(&path).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_unknown_acl_model_does_not_fall_back_to_mode_checks() {
+    use std::os::fd::AsFd as _;
+    let fd = File::open("/proc/self/status").unwrap();
+    assert_eq!(
+        super::acl::check(fd.as_fd(), false, false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+}

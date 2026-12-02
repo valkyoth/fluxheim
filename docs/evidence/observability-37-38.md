@@ -25,3 +25,17 @@ To repeat the live checks locally, build `fluxheim` with `proxy`, `web`,
 `--backend openssl` for the OpenSSL binary), then
 `python3 scripts/smoke_upstream_tls_examples.py`. The reload case uses the
 Unix control socket and does not request a real certificate.
+
+## Descriptor ACL follow-up
+
+- On native macOS, the filesystem tests checked a private key with mode
+  `0600` and an additional read grant, a directory with a write grant, and a
+  deny-only ACL. The live reload test for each backend checked a fresh TLS
+  handshake after ACL rejection and again after repair. The upstream mTLS
+  tests checked CA and client-key ACL rejection before serving a valid request.
+- On Linux, filesystem regressions checked masked grants, default directory
+  ACLs, repaired paths, and refusal of an unqualified filesystem. The full
+  locked workspace passed. A rootless kernel OverlayFS container served HTTPS
+  using a private key mounted read-only.
+- These are checks on the opened objects, not attestations of file history.
+  Windows continues to use its separate handle/ACL implementation.

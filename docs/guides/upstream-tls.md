@@ -197,6 +197,8 @@ the entire path free of group or other write access. A public CA or client
 certificate may be `0644`; use `0600` or `0400` for the private client key.
 The same file rules apply to HTTP and TCP stream upstreams with either TLS
 backend. A refused file prevents construction of the new connector.
+The [filesystem and ACL rules for server TLS](tls.md#replace-server-certificates-safely)
+also apply to each directory and file used by an upstream connector.
 
 ## TLS Option Reference
 

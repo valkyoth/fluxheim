@@ -28,6 +28,7 @@ members = [
     "crates/fluxheim-web",
     "crates/fluxheim-php-fpm",
     "crates/fluxheim-load-balancer",
+    "crates/fluxheim-macos-security",
     "crates/fluxheim-wasm",
     "crates/fluxheim-windows-security",
 ]

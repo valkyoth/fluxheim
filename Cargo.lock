@@ -1228,9 +1228,11 @@ version = "1.9.0"
 dependencies = [
  "dunce",
  "fluxheim-common",
+ "fluxheim-macos-security",
  "fluxheim-protocol",
  "fluxheim-wasm",
  "fluxheim-windows-security",
+ "libc",
  "log",
  "proptest",
  "regex",
@@ -1299,6 +1301,14 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "zeroize",
+]
+
+[[package]]
+name = "fluxheim-macos-security"
+version = "1.9.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

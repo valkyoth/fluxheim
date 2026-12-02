@@ -23,7 +23,7 @@ use tokio_rustls::TlsConnector;
 #[tokio::test]
 async fn rustls_server_config_builder_drives_native_http1_listener() {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec!["localhost".to_owned()])
         .unwrap()

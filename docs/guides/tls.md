@@ -245,6 +245,20 @@ for a read-only key). A public certificate, client CA bundle or CRL can be
 Windows enforces the corresponding regular-file and confidential-key ACL
 policies on opened handles. Repair rejected material before retrying reload.
 
+An octal mode alone does not establish trust. The check includes the opened
+root directory, each ancestor, and the final file. On macOS, use local APFS
+or HFS with no extended **allow** entries; deny-only ACLs are fine. Use
+`ls -lde` on each directory and file to inspect them. On Linux, supported
+filesystems are ext2/3/4, Btrfs, XFS, tmpfs, and kernel OverlayFS with working
+POSIX ACL inspection. Use `getfacl` to check for default directory ACLs,
+non-owner write grants (even masked ones), or any extended ACL on a private
+key. All are rejected. An unrecognized filesystem, such as NFS, SMB, or
+FUSE, fails closed even when its mode looks safe. Stage trusted material in
+a private directory on a supported filesystem rather than changing system
+directory permissions or removing shared ACLs.
+Removing a grant prevents future access; it does not undo earlier access.
+Replace material from a trusted source and rotate a key that may have been read.
+
 ## Backend And Deployment Boundaries
 
 The binary must include the chosen backend. Standard rustls builds use Ring;

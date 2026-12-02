@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -194,6 +195,13 @@ directory_url = "https://127.0.0.1:1/directory"
                 assert reload_response().startswith(b"error:")
                 assert get(port) == ("http/1.1", default)
                 key.chmod(0o600)
+                if sys.platform == "darwin":
+                    subprocess.run(["/bin/chmod", "+a", "everyone allow read", key],
+                                   check=True, timeout=5)
+                    assert key.stat().st_mode & 0o777 == 0o600
+                    assert reload_response().startswith(b"error:")
+                    assert get(port) == ("http/1.1", default)
+                    subprocess.run(["/bin/chmod", "-N", key], check=True, timeout=5)
                 assert reload_response() == b"ok\n"
                 assert get(port) == ("http/1.1", replacement)
 

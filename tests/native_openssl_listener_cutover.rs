@@ -19,7 +19,7 @@ use tokio_openssl::SslStream;
 
 #[tokio::test]
 async fn openssl_acceptor_builder_drives_native_http1_listener() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec!["localhost".to_owned()])
         .unwrap()

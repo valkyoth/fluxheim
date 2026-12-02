@@ -4,6 +4,14 @@ use std::path::Path;
 #[cfg(unix)]
 const MAX_PERMISSION_INSPECTION_DEPTH: usize = 256;
 
+#[cfg(unix)]
+#[path = "fs_trust_acl.rs"]
+mod acl;
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "fs_trust_acl_tests.rs"]
+mod acl_tests;
+
 #[cfg(windows)]
 #[path = "fs_trust_windows.rs"]
 mod windows;
@@ -148,6 +156,7 @@ pub fn open_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
 #[cfg(unix)]
 fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, fstat, open, openat};
+    use std::os::fd::AsFd as _;
     use std::path::Component;
 
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected file path");
@@ -167,6 +176,7 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
     if stat_has_insecure_owner_or_write_permissions(&root, uid, root.st_uid) {
         return Err(denied());
     }
+    acl::check(directory.as_fd(), true, false)?;
     let mut depth = 0;
     for component in parent.components() {
         let name = match component {
@@ -180,6 +190,7 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
         if stat_has_insecure_owner_or_write_permissions(&fstat(&directory)?, uid, root.st_uid) {
             return Err(denied());
         }
+        acl::check(directory.as_fd(), true, false)?;
     }
     let descriptor = openat(&directory, leaf, flags, Mode::empty()).map_err(|error| {
         if error == rustix::io::Errno::LOOP {
@@ -208,6 +219,7 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
             },
         ));
     }
+    acl::check(file.as_fd(), false, confidential)?;
     Ok(file)
 }
 
