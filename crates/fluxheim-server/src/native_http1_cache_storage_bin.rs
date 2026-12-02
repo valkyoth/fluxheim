@@ -42,6 +42,8 @@ pub(super) struct NativeStorageBinIndexFlush {
 struct NativeStorageBinIndexTask {
     #[cfg(test)]
     soft_checkpoints: AtomicUsize,
+    #[cfg(test)]
+    suspend_periodic: Mutex<bool>,
     layout: StorageBinLayoutPlan,
     state: Arc<Mutex<NativeDiskCacheState>>,
     dirty: AtomicBool,
@@ -55,8 +57,6 @@ struct NativeStorageBinIndexTask {
 #[derive(Debug, Default)]
 struct Publication {
     closed: bool,
-    #[cfg(test)]
-    suspend_periodic: bool,
     // True only after a successful, synced empty publication. A failed rename
     // or directory sync has an uncertain outcome and must invalidate this hint.
     empty: bool,
@@ -76,6 +76,8 @@ impl NativeStorageBinIndexFlush {
         let task = Arc::new(NativeStorageBinIndexTask {
             #[cfg(test)]
             soft_checkpoints: AtomicUsize::new(0),
+            #[cfg(test)]
+            suspend_periodic: Mutex::default(),
             layout: storage_bin.layout.clone(),
             state: Arc::clone(state),
             dirty: AtomicBool::new(false),
@@ -163,10 +165,6 @@ impl NativeStorageBinIndexTask {
             fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::StorageBinFlushPoisoned);
         });
         if publication.closed {
-            return;
-        }
-        #[cfg(test)]
-        if !force && publication.suspend_periodic {
             return;
         }
         if force {
@@ -258,6 +256,14 @@ fn native_storage_bin_index_flush_worker(
             tasks
         };
         for task in tasks {
+            // Hold the test-only guard across the tick so suspending a fixture
+            // waits for in-flight work and future ticks never take its flush lock.
+            #[cfg(test)]
+            let suspended = task.suspend_periodic.lock().unwrap();
+            #[cfg(test)]
+            if *suspended {
+                continue;
+            }
             task.flush(false);
         }
     }
@@ -506,14 +512,9 @@ impl NativeDiskCache {
 
     #[cfg(test)]
     pub(super) fn suspend_periodic_checkpoint_for_test(&self) {
-        self.index_flush
-            .as_ref()
-            .unwrap()
-            .task
-            .flush_lock
-            .lock()
-            .unwrap()
-            .suspend_periodic = true;
+        if let Some(flush) = &self.index_flush {
+            *flush.task.suspend_periodic.lock().unwrap() = true;
+        }
     }
 
     #[cfg(test)]

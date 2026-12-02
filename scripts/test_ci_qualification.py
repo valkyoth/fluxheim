@@ -32,7 +32,7 @@ class QualificationTests(unittest.TestCase):
                      "scripts/portable_release_plan.py", "scripts/smoke_windows_archive_profiles.ps1",
                      "scripts/test_native_archives.py", "scripts/generate-sbom.sh",
                      ".github/workflows/ci.yml", "scripts/ci_qualification.py",
-                     "scripts/create_release_archives.py"):
+                     "scripts/create_release_archives.py", "scripts/ci_linux_worktree.sh"):
             with self.subTest(path=path):
                 self.assertTrue(policy.release_paths_changed([path]))
 
@@ -91,6 +91,18 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.load((policy.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.jobs = self.workflow["jobs"]
+
+    def test_linux_tls_jobs_use_private_worktree_and_upload_its_report(self):
+        private = "/fluxheim-ci/source"
+        for name in ("checks", "acme-operation-scope", "linux-native-archives"):
+            job = self.jobs[name]
+            self.assertEqual(job["defaults"]["run"]["working-directory"], private)
+            checkout, setup = job["steps"][:2]
+            self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+            self.assertEqual(setup["working-directory"], "${{ github.workspace }}")
+            self.assertEqual(setup["run"], "bash scripts/ci_linux_worktree.sh")
+        upload = self.jobs["linux-native-archives"]["steps"][-1]
+        self.assertEqual(upload["with"]["path"], private + "/native-archives.json")
 
     def test_manual_full_run_and_complete_git_history(self):
         self.assertIn("workflow_dispatch", self.workflow["on"])

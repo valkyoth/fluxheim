@@ -390,6 +390,7 @@ fn soft_purge_retains_stale_body_deadlines_and_validators_on_restart() {
             }
             let cache = Arc::new(NativeDiskCache::from_config(&config).unwrap());
             let scope = &format!("soft-purge-{}", directory.path().display());
+            cache.suspend_periodic_checkpoint_for_test();
             register_native_disk_cache_purge_handle(Arc::from(scope.as_str()), None, &cache);
             let mut entry = disk_cache_entry(b"retained-body");
             entry.headers.push(("etag".into(), "\"v1\"".into()));
@@ -416,6 +417,7 @@ fn soft_purge_does_not_make_mandatory_revalidation_eligible_for_stale_reuse() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         let (_directory, cache, scope) = fixture(backend);
         let mut entry = disk_cache_entry(b"requires-validation");
+        cache.suspend_periodic_checkpoint_for_test();
         entry.stale_if_error_until = Some(Instant::now() + Duration::from_secs(120));
         entry.stale_reuse_forbidden = true;
         store(&cache, &scope, "private", &entry);
@@ -436,6 +438,7 @@ fn bin_soft_purge_checkpoints_once_per_group_even_with_colliding_stripes() {
         }
         let cache = Arc::new(NativeDiskCache::from_config(&config).unwrap());
         let scope = format!("group-soft-{}", directory.path().display());
+        cache.suspend_periodic_checkpoint_for_test();
         register_native_disk_cache_purge_handle(Arc::from(scope.as_str()), None, &cache);
         let mut keys = vec!["first".to_owned()];
         let stripe = super::super::native_http1_cache_state::native_disk_cache_mutation_lock_stripe;
@@ -474,6 +477,8 @@ fn bin_soft_purge_checkpoint_error_leaves_the_old_location_and_accounting() {
     let _fixture = BIN_SOFT_FIXTURES.lock().unwrap();
     let (directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
     let (_other_dir, other, other_scope) = fixture(CacheDiskBackend::StorageBin);
+    cache.suspend_periodic_checkpoint_for_test();
+    other.suspend_periodic_checkpoint_for_test();
     store(&other, &other_scope, "asset", &disk_cache_entry(b"fresh"));
     store(&cache, &scope, "asset", &disk_cache_entry(b"old"));
     store(&cache, &scope, "second", &disk_cache_entry(b"other"));
@@ -512,6 +517,7 @@ fn bin_soft_purge_checkpoint_error_leaves_the_old_location_and_accounting() {
 fn full_bin_soft_purge_preserves_fresh_entry_until_a_retry_can_commit() {
     let _fixture = BIN_SOFT_FIXTURES.lock().unwrap();
     let (_directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
+    cache.suspend_periodic_checkpoint_for_test();
     store(&cache, &scope, "asset", &disk_cache_entry(b"original"));
     let record = cache.with_state(|state| state.objects["asset"].clone());
     let mut reserved = Vec::new();

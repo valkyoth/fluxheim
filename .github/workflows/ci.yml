@@ -37,8 +37,14 @@ jobs:
     name: Packaged ACME renewal and server feature parity
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: /fluxheim-ci/source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create private Linux test worktree
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci_linux_worktree.sh
       - name: Test operation scopes without workspace feature unification
         run: |
           cargo test --locked -p fluxheim-config --features acme acme_scope
@@ -142,10 +148,16 @@ jobs:
     needs: qualification-scope
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: /fluxheim-ci/source
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create private Linux test worktree
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci_linux_worktree.sh
 
       - name: Install Rust toolchain
         run: rustup show
@@ -480,10 +492,16 @@ jobs:
     if: needs.qualification-scope.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: /fluxheim-ci/source
     env:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create private Linux test worktree
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci_linux_worktree.sh
       - name: Build and exercise every extracted profile
         run: |
           version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | sed -n '1p')"
@@ -496,7 +514,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-archives-linux-x86_64
-          path: native-archives.json
+          path: /fluxheim-ci/source/native-archives.json
           if-no-files-found: error
           retention-days: 14
 
