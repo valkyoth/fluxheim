@@ -2,10 +2,10 @@ use fluxheim_common::path_safety::safe_forward_path;
 use fluxheim_protocol::{Http1RequestTarget, http1_request_target, route_strip_prefix_suffix};
 
 use crate::NativeHttp1Request;
-use crate::native_http1_route_matcher::NativeHttp1RouteMatcher;
+use crate::native_http1_route_matcher::{MAX_CAPTURE_RENDER_BYTES as LIMIT, RouteCaptures};
 
 pub(crate) struct NativeRouteRewritePolicy<'a> {
-    matcher: &'a NativeHttp1RouteMatcher,
+    captures: &'a RouteCaptures<'a>,
     strip_prefix: Option<&'a str>,
     rewrite_prefix: Option<&'a str>,
     rewrite_template: Option<&'a str>,
@@ -13,13 +13,13 @@ pub(crate) struct NativeRouteRewritePolicy<'a> {
 
 impl<'a> NativeRouteRewritePolicy<'a> {
     pub(crate) const fn new(
-        matcher: &'a NativeHttp1RouteMatcher,
+        captures: &'a RouteCaptures<'a>,
         strip_prefix: Option<&'a str>,
         rewrite_prefix: Option<&'a str>,
         rewrite_template: Option<&'a str>,
     ) -> Self {
         Self {
-            matcher,
+            captures,
             strip_prefix,
             rewrite_prefix,
             rewrite_template,
@@ -48,7 +48,7 @@ pub(crate) fn rewrite_route_request(
     query: Option<&str>,
 ) -> Option<NativeHttp1Request> {
     if let Some(template) = policy.rewrite_template {
-        let rewritten_path = route_rewrite_template_path(path, policy.matcher, template)?;
+        let rewritten_path = route_rewrite_template_path(policy.captures, template)?;
         if !safe_forward_path(&rewritten_path) {
             return None;
         }
@@ -80,22 +80,26 @@ pub(crate) fn rewrite_route_request(
     Some(request)
 }
 
-fn route_rewrite_template_path(
-    path: &str,
-    matcher: &NativeHttp1RouteMatcher,
-    template: &str,
-) -> Option<String> {
+fn route_rewrite_template_path(captures: &RouteCaptures<'_>, template: &str) -> Option<String> {
+    if template.len() > LIMIT {
+        return None;
+    }
     let mut rewritten = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
+        if open > LIMIT - rewritten.len() {
+            return None;
+        }
         rewritten.push_str(&rest[..open]);
         let after_open = &rest[open + 1..];
         let close = after_open.find('}')?;
         let variable = &after_open[..close];
-        if let Some(value) = matcher.capture_value(path, variable) {
-            append_route_regex_capture_value(&mut rewritten, value);
-        }
+        let value = captures.variable(variable)?;
+        append_route_regex_capture_value(&mut rewritten, value, LIMIT)?;
         rest = &after_open[close + 1..];
+    }
+    if rest.len() > LIMIT - rewritten.len() {
+        return None;
     }
     rewritten.push_str(rest);
     if rewritten.contains('{') || rewritten.contains('}') {
@@ -104,17 +108,28 @@ fn route_rewrite_template_path(
     Some(rewritten)
 }
 
-fn append_route_regex_capture_value(rewritten: &mut String, value: &str) {
+fn append_route_regex_capture_value(
+    rewritten: &mut String,
+    value: &str,
+    limit: usize,
+) -> Option<()> {
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            if rewritten.len() == limit {
+                return None;
+            }
             rewritten.push(char::from(byte));
         } else {
             static HEX: &[u8; 16] = b"0123456789ABCDEF";
+            if limit - rewritten.len() < 3 {
+                return None;
+            }
             rewritten.push('%');
             rewritten.push(char::from(HEX[usize::from(byte >> 4)]));
             rewritten.push(char::from(HEX[usize::from(byte & 0x0f)]));
         }
     }
+    Some(())
 }
 
 fn join_route_rewrite_prefix(rewrite_prefix: &str, suffix: &str) -> Option<String> {

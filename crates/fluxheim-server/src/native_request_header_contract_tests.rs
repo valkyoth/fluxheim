@@ -38,7 +38,7 @@ fn populated_tls_cipher_and_organization_are_not_resolved_by_native_templates() 
         "{http.user-agent}",
     ] {
         assert_eq!(
-            render_native_request_header_template(value, &request, None),
+            render_native_request_header_template(value, &request, None).unwrap(),
             ""
         );
     }
@@ -47,11 +47,12 @@ fn populated_tls_cipher_and_organization_are_not_resolved_by_native_templates() 
             "{tls.version}:{tls.client_cert_serial}",
             &request,
             None
-        ),
+        )
+        .unwrap(),
         "TLSv1.3:1234"
     );
     assert_eq!(
-        render_native_request_header_template("{tls.client_cert_sha256}", &request, None),
+        render_native_request_header_template("{tls.client_cert_sha256}", &request, None).unwrap(),
         "ab".repeat(32)
     );
 }
@@ -70,7 +71,7 @@ fn same_header_template_reads_after_removal_not_original_request() {
 #[test]
 fn diagnostic_template_is_a_header_read_not_independent_identity() {
     assert_eq!(
-        render_native_request_header_template("{request_id}", &request(), None),
+        render_native_request_header_template("{request_id}", &request(), None).unwrap(),
         "inbound-diagnostic"
     );
 }
@@ -95,7 +96,7 @@ fn privacy_strips_known_identity_fields_but_is_not_a_custom_header_anonymizer() 
             Some("application-value")
         );
         assert_eq!(
-            render_native_request_header_template("{remote_addr}", &request, None),
+            render_native_request_header_template("{remote_addr}", &request, None).unwrap(),
             ""
         );
     }

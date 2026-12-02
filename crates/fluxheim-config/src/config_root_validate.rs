@@ -62,6 +62,12 @@ impl Config {
         self.tracing.validate()?;
         self.logging.validate()?;
         self.headers.validate()?;
+        crate::config_route::validate_capture_headers(
+            "headers.request",
+            &self.headers.request.effective_set(),
+            &self.headers.request.append,
+            None,
+        )?;
         self.tls.validate()?;
         self.validate_tls_listeners()?;
         self.proxy.validate()?;

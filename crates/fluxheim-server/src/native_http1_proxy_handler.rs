@@ -46,10 +46,18 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         &'a self,
         mut request: NativeHttp1Request,
         prebuffered: Vec<u8>,
-        stream: NativeHttp1ConnectionStream,
+        mut stream: NativeHttp1ConnectionStream,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
         Box::pin(async move {
-            self.request_headers.apply(&mut request, None);
+            if !self.request_headers.apply(&mut request, None) {
+                return crate::native_http1_route_action::write_takeover_rejection(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    b"bad request\n",
+                )
+                .await;
+            }
             #[cfg(feature = "load-balancer")]
             if self.load_balancer.is_some() {
                 return self
@@ -140,7 +148,10 @@ impl NativeHttp1Proxy {
             .compression
             .as_ref()
             .map(|_| request.metadata_snapshot());
-        self.request_headers.apply(&mut request, None);
+        if !self.request_headers.apply(&mut request, None) {
+            return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                .close_connection();
+        }
         #[cfg(feature = "load-balancer")]
         if self.load_balancer.is_some() {
             return self

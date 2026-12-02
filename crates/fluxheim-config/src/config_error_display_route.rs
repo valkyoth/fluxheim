@@ -94,7 +94,7 @@ pub(super) fn format_route_error(
         ),
         ConfigError::InvalidRouteRewriteTemplate { vhost, route } => write!(
             formatter,
-            "vhost {vhost:?} route {route:?} rewrite_template must be an absolute path template attached to path_regex and cannot be combined with strip_prefix or rewrite_prefix"
+            "vhost {vhost:?} route {route:?} rewrite_template must be an absolute path template attached to path_regex, reference only existing captures at positions 0 through 15, and cannot be combined with strip_prefix or rewrite_prefix"
         ),
         ConfigError::InvalidRouteAction { vhost, route } => write!(
             formatter,

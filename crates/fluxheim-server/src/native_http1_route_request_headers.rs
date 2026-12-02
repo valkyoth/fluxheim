@@ -8,6 +8,7 @@ use fluxheim_headers::{ForwardedProto, build_forwarded_header, effective_client_
 use crate::NativeHttp1Request;
 #[cfg(not(feature = "privacy-mode"))]
 use crate::ProxyProtocolTrustedSource;
+use crate::native_http1_route_matcher::{MAX_CAPTURE_RENDER_BYTES, RouteCaptures};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct NativeRouteRequestHeaderPolicy {
@@ -28,11 +29,6 @@ pub(crate) struct NativeRouteRequestHeaderPolicy {
     unset: Vec<String>,
     set: Vec<(String, String)>,
     append: Vec<(String, String)>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct NativeRequestHeaderTemplateContext {
-    route_regex_captures: Vec<(String, String)>,
 }
 
 impl NativeRouteRequestHeaderPolicy {
@@ -95,12 +91,12 @@ impl NativeRouteRequestHeaderPolicy {
     pub(crate) fn apply(
         &self,
         request: &mut NativeHttp1Request,
-        context: Option<&NativeRequestHeaderTemplateContext>,
-    ) {
+        context: Option<&RouteCaptures<'_>>,
+    ) -> bool {
         if !self.enabled {
             #[cfg(feature = "privacy-mode")]
             strip_spoofable_client_ip_headers(request);
-            return;
+            return true;
         }
         #[cfg(not(feature = "privacy-mode"))]
         self.apply_forwarded_headers(request);
@@ -113,19 +109,24 @@ impl NativeRouteRequestHeaderPolicy {
             request
                 .headers
                 .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
-            let value = render_native_request_header_template(value, request, context);
+            let Some(value) = render_native_request_header_template(value, request, context) else {
+                return false;
+            };
             if !value.is_empty() {
                 request.headers.push((name.clone(), value));
             }
         }
         for (name, value) in &self.append {
-            let value = render_native_request_header_template(value, request, context);
+            let Some(value) = render_native_request_header_template(value, request, context) else {
+                return false;
+            };
             if !value.is_empty() {
                 request.headers.push((name.clone(), value));
             }
         }
         #[cfg(feature = "privacy-mode")]
         strip_spoofable_client_ip_headers(request);
+        true
     }
 
     #[cfg(not(feature = "privacy-mode"))]
@@ -238,20 +239,6 @@ impl NativeRouteRequestHeaderPolicy {
     }
 }
 
-impl NativeRequestHeaderTemplateContext {
-    pub(crate) fn from_captures(route_regex_captures: Vec<(String, String)>) -> Self {
-        Self {
-            route_regex_captures,
-        }
-    }
-
-    fn variable(&self, variable: &str) -> Option<&str> {
-        self.route_regex_captures
-            .iter()
-            .find_map(|(name, value)| (name == variable).then_some(value.as_str()))
-    }
-}
-
 pub(crate) fn default_native_request_header_policy() -> NativeRouteRequestHeaderPolicy {
     NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig::default())
 }
@@ -317,37 +304,53 @@ fn replace_request_header(
 fn render_native_request_header_template(
     value: &str,
     request: &NativeHttp1Request,
-    context: Option<&NativeRequestHeaderTemplateContext>,
-) -> String {
+    context: Option<&RouteCaptures<'_>>,
+) -> Option<String> {
+    let limit = if value.contains("{route.regex.") {
+        MAX_CAPTURE_RENDER_BYTES
+    } else {
+        usize::MAX
+    };
+    if value.len() > limit {
+        return None;
+    }
     let mut rendered = String::with_capacity(value.len());
     let mut rest = value;
 
     while let Some(open) = rest.find('{') {
+        if open > limit - rendered.len() {
+            return None;
+        }
         rendered.push_str(&rest[..open]);
         let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('}') else {
-            rendered.push_str(&rest[open..]);
-            return rendered;
-        };
+        let close = after_open.find('}')?;
         let variable = &after_open[..close];
-        if let Some(value) = native_request_header_template_variable(variable, request, context) {
+        if variable.starts_with("route.regex.") {
+            let capture = context?.variable(variable)?;
+            if capture.len() > limit - rendered.len() || capture.chars().any(char::is_control) {
+                return None;
+            }
+            rendered.push_str(capture);
+        } else if let Some(value) = native_request_header_template_variable(variable, request) {
+            if value.len() > limit - rendered.len() {
+                return None;
+            }
             rendered.extend(value.chars().filter(|character| !character.is_control()));
         }
         rest = &after_open[close + 1..];
     }
 
+    if rest.len() > limit - rendered.len() {
+        return None;
+    }
     rendered.push_str(rest);
-    rendered
+    Some(rendered)
 }
 
 fn native_request_header_template_variable(
     variable: &str,
     request: &NativeHttp1Request,
-    context: Option<&NativeRequestHeaderTemplateContext>,
 ) -> Option<String> {
-    if let Some(value) = context.and_then(|context| context.variable(variable)) {
-        return Some(value.to_owned());
-    }
     match variable {
         "host" => request_header_value(request, "host").map(str::to_owned),
         "scheme" => Some(

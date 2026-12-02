@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Regex route rewrites and request headers now require valid, nonempty
+  captures instead of silently substituting an empty string. Configurations
+  using optional captures may need separate routes for each path shape.
+  See [Required Captures](docs/guides/routing.md#required-captures).
+
 - Downstream certificate reloads and HTTP/stream upstream TLS connectors now
   verify the opened files and their directory chain. Before upgrading on Unix,
   replace symlink-based rotations with regular files and make private keys

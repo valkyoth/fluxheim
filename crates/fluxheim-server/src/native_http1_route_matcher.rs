@@ -1,5 +1,21 @@
-const MAX_ROUTE_REGEX_CAPTURE_VALUES: usize = 16;
+use fluxheim_config::MAX_ROUTE_REGEX_CAPTURE_VALUES;
+
 const MAX_ROUTE_REGEX_CAPTURE_VALUE_BYTES: usize = 256;
+pub(crate) const MAX_CAPTURE_RENDER_BYTES: usize = 8192;
+
+#[derive(Default)]
+pub(crate) struct RouteCaptures<'a>(Vec<(Option<&'a str>, Option<&'a str>)>);
+
+impl RouteCaptures<'_> {
+    pub(crate) fn variable(&self, variable: &str) -> Option<&str> {
+        let key = variable.strip_prefix("route.regex.")?;
+        if key.bytes().all(|b| b.is_ascii_digit()) {
+            self.0.get(key.parse::<usize>().ok()?)?.1
+        } else {
+            self.0.iter().find(|(name, _)| *name == Some(key))?.1
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum NativeHttp1RouteMatcher {
@@ -46,27 +62,6 @@ impl NativeRegexRouteMatcher {
     fn is_match(&self, path: &str) -> bool {
         self.regex.is_match(path)
     }
-
-    fn capture_value<'a>(&'a self, path: &'a str, variable: &str) -> Option<&'a str> {
-        let key = variable.strip_prefix("route.regex.")?;
-        let captures = self.regex.captures(path)?;
-        let value = if key.bytes().all(|byte| byte.is_ascii_digit()) {
-            let index = key.parse::<usize>().ok()?;
-            if index >= MAX_ROUTE_REGEX_CAPTURE_VALUES {
-                return None;
-            }
-            captures.get(index)?.as_str()
-        } else {
-            let index = self
-                .regex
-                .capture_names()
-                .enumerate()
-                .take(MAX_ROUTE_REGEX_CAPTURE_VALUES)
-                .find_map(|(index, name)| (name == Some(key)).then_some(index))?;
-            captures.get(index)?.as_str()
-        };
-        (value.len() <= MAX_ROUTE_REGEX_CAPTURE_VALUE_BYTES).then_some(value)
-    }
 }
 
 impl NativeHttp1RouteMatcher {
@@ -86,31 +81,26 @@ impl NativeHttp1RouteMatcher {
         }
     }
 
-    pub(crate) fn capture_value<'a>(&'a self, path: &'a str, capture: &str) -> Option<&'a str> {
-        match self {
-            Self::Regex(regex) => regex.capture_value(path, capture),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn header_captures(&self, path: &str) -> Vec<(String, String)> {
+    pub(crate) fn captures<'a>(&'a self, path: &'a str) -> RouteCaptures<'a> {
         let Self::Regex(regex) = self else {
-            return Vec::new();
+            return RouteCaptures::default();
         };
         let Some(captures) = regex.regex.captures(path) else {
-            return Vec::new();
+            return RouteCaptures::default();
         };
-        let mut values = Vec::new();
-        for index in 1..captures.len() {
-            if let Some(value) = captures.get(index) {
-                values.push((format!("route.regex.{index}"), value.as_str().to_owned()));
-            }
-        }
-        for name in regex.regex.capture_names().flatten() {
-            if let Some(value) = captures.name(name) {
-                values.push((format!("route.regex.{name}"), value.as_str().to_owned()));
-            }
-        }
-        values
+        RouteCaptures(
+            regex
+                .regex
+                .capture_names()
+                .take(MAX_ROUTE_REGEX_CAPTURE_VALUES)
+                .enumerate()
+                .map(|(index, name)| {
+                    let value = captures.get(index).map(|m| m.as_str()).filter(|s| {
+                        !s.is_empty() && s.len() <= MAX_ROUTE_REGEX_CAPTURE_VALUE_BYTES
+                    });
+                    (name, value)
+                })
+                .collect(),
+        )
     }
 }

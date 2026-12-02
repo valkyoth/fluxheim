@@ -14,7 +14,6 @@ use crate::native_http1_route_grpc::native_grpc_rejection_response;
 use crate::native_http1_route_limits::NativeRateLimitDecision;
 use crate::native_http1_route_proxy::{NativeHttp1RouteProxy, NativeHttp1RouteProxyRoute};
 use crate::native_http1_route_redirect::https_redirect_response;
-use crate::native_http1_route_request_headers::NativeRequestHeaderTemplateContext;
 use crate::native_http1_route_rewrite::{
     NativeRouteRewritePolicy, request_path_and_query, rewrite_route_request,
 };
@@ -204,8 +203,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 if let Some(response) = native_grpc_rejection_response(&route.grpc, &request) {
                     return response;
                 }
+                let captures = route.matcher.captures(&path);
                 let rewrite_policy = NativeRouteRewritePolicy::new(
-                    &route.matcher,
+                    &captures,
                     route.strip_prefix.as_deref(),
                     route.rewrite_prefix.as_deref(),
                     route.rewrite_template.as_deref(),
@@ -230,13 +230,11 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     )
                     .close_connection();
                 }
-                let header_context = NativeRequestHeaderTemplateContext::from_captures(
-                    route.matcher.header_captures(&path),
-                );
                 self.apply_traceparent(&mut request);
-                route
-                    .request_headers
-                    .apply(&mut request, Some(&header_context));
+                if !route.request_headers.apply(&mut request, Some(&captures)) {
+                    return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                        .close_connection();
+                }
                 #[cfg(feature = "wasm")]
                 let wasm_response_context = NativeWasmHeaderContext::from_path(&path);
                 #[cfg(feature = "wasm")]
@@ -564,8 +562,9 @@ impl NativeHttp1RouteProxy {
         }
         drop(concurrency_permits);
         if let Some(route) = selected_route {
+            let captures = route.matcher.captures(&path);
             let rewrite_policy = NativeRouteRewritePolicy::new(
-                &route.matcher,
+                &captures,
                 route.strip_prefix.as_deref(),
                 route.rewrite_prefix.as_deref(),
                 route.rewrite_template.as_deref(),
@@ -596,12 +595,10 @@ impl NativeHttp1RouteProxy {
                 )
                 .await;
             }
-            let header_context = NativeRequestHeaderTemplateContext::from_captures(
-                route.matcher.header_captures(&path),
-            );
-            route
-                .request_headers
-                .apply(&mut request, Some(&header_context));
+            if !route.request_headers.apply(&mut request, Some(&captures)) {
+                return write_takeover_rejection(&mut stream, 400, "Bad Request", b"bad request\n")
+                    .await;
+            }
             return route
                 .handle_connection_takeover(request, prebuffered, stream)
                 .await;

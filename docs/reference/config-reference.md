@@ -3930,14 +3930,12 @@ routes require explicit global opt-in with
 `server.regex_enabled = true`; configs that use `path_regex` without that flag
 are rejected. Regex patterns use Rust's bounded `regex` engine and are checked
 at config load time. See the [routing guide](../guides/routing.md) for tested
-examples and **Current limitation:**, the open capture-handling inconsistency.
-Rewrite lookup supports `{route.regex.0}` for the full match, numbered positions
-1 through 15 and named captures within those positions, each up to 256 bytes.
-Missing, optional-unmatched or oversized values currently disappear from a
-rewrite rather than rejecting it. Header capture collection omits `.0` and
-does not enforce those per-capture bounds before copying groups. Use required,
-explicitly bounded groups and verify the origin path; do not assume a universal
-capture bound. Captures are not operational metric labels.
+examples. A rewrite or route request header can reference the whole match
+(`{route.regex.0}`), groups 1 through 15, and names at those positions.
+Unknown references fail configuration validation. Referenced values must
+contain 1 through 256 bytes; unmatched, empty or oversized values cause
+HTTP 400 before dispatch. The rendered path or header using captures is
+limited to 8192 bytes. Captures are not operational metric labels.
 A route must define exactly one matcher: `path_exact`, `path_prefix`,
 `path_regex`, or `fallback = true`, and one action: `redirect`, `proxy`, `web`,
 or `php`. Regex routes may also set `rewrite_template` to build a new upstream

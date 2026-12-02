@@ -211,27 +211,23 @@ result is checked for path safety. Capturing an arbitrary slash-containing
 suffix with `.*` is not equivalent to a prefix rewrite: encoded separators can
 be rejected. Prefer prefix stripping for multi-segment suffixes.
 
-### Current Capture Limitation
+### Required Captures
 
-**Current limitation:** Rewrite lookup permits indices
-0 through 15 (`0` is the whole match) and named groups within those positions,
-with a 256-byte value cap. However, unavailable values are currently omitted
-silently, including a misspelled name, an unmatched optional group or an
-oversized capture. `/internal/{route.regex.id}` can become `/internal/` and
-reach a different backend resource instead of failing closed. Configuration
-checks variable syntax, not whether the referenced group exists.
+Rewrites and route request headers use the same captures from the original
+matched path. `{route.regex.0}` is the whole match. Positions 1 through 15
+are capturing groups; a name such as `{route.regex.id}` refers to the same
+value as its numbered group. Each referenced value must be nonempty and at
+most 256 **bytes**, not characters. Unused groups need not meet this limit.
+A rewritten path or request-header value using captures can be at most 8192
+bytes after substitution; percent encoding counts toward the path limit.
 
-Header capture collection is inconsistent: it omits the whole-match `.0` and
-does not apply the rewrite collector's 16-position/256-byte limits before
-copying groups. Overall request and regex limits still exist, but do not assume
-the documented rewrite cap is also a per-header-capture bound.
-
-Until corrected, use required, explicitly bounded ASCII groups within the
-first 15 group positions, verify names and test the actual origin path. Avoid
-optional or arbitrary-size captures for resource/authorization selection. The
-example follows these restrictions; they are not a substitute for fixing the
-implementation. [Contract tests](../../crates/fluxheim-server/src/native_http1_route_proxy_tests/regex_contract.rs)
-record current behavior so the correction can replace these assertions.
+**Migrating:** Unknown names, unavailable positions, and capture references
+outside a regex route are configuration errors in rewrites and request
+headers. A matched route returns HTTP 400 without contacting the origin when
+a required group did not participate, was empty, or exceeded the limit.
+It does not try the fallback route. If a segment is optional, configure two
+routes: one for requests containing the segment and one with a literal target
+for requests without it. Do not rely on empty substitution.
 
 ## Return A Redirect
 
@@ -316,7 +312,7 @@ configuration and transport requirements.
 | 404 for an asset | Check the rewritten filename and static root; matched actions do not fall through |
 | 413 on one endpoint | Check the selected route body override before raising the global limit |
 | 502 from proxy | Investigate origin reachability, TLS identity and application behavior, not route order alone |
-| Unexpected shortened origin path | Check the documented limitation; missing captures are not currently rejected |
+| HTTP 400 on a regex route | Verify that each referenced group matched 1 to 256 bytes and the rendered path is safe; see [Required Captures](#required-captures) |
 
 The live harness qualifies plaintext HTTP/1.1 routing on Linux. Native
 macOS/Windows, HTTP/2, CORS, PHP and security-policy integration have their own

@@ -10,6 +10,7 @@ use crate::config::{
 
 #[path = "config_route_validation.rs"]
 mod config_route_validation;
+pub(crate) use config_route_validation::validate_capture_headers;
 pub use config_route_validation::{
     validate_route_methods, validate_route_path, validate_route_regex,
     validate_route_rewrite_prefix_path, validate_route_rewrite_template_path,
@@ -147,18 +148,24 @@ impl RouteConfig {
                 }
             })?;
         }
-        if let Some(pattern) = &self.path_regex {
+        let regex = if let Some(pattern) = &self.path_regex {
             if !regex_enabled {
                 return Err(ConfigError::RouteRegexDisabled {
                     vhost: vhost.to_owned(),
                     route: self.name.clone(),
                 });
             }
-            validate_route_regex(pattern).map_err(|_| ConfigError::InvalidRouteRegex {
-                vhost: vhost.to_owned(),
-                route: self.name.clone(),
-            })?;
-        }
+            Some(
+                config_route_validation::compile_route_regex(pattern).map_err(|_| {
+                    ConfigError::InvalidRouteRegex {
+                        vhost: vhost.to_owned(),
+                        route: self.name.clone(),
+                    }
+                })?,
+            )
+        } else {
+            None
+        };
         validate_route_methods(vhost, &self.name, &self.methods)?;
         if let Some(path) = &self.strip_prefix {
             validate_route_path("vhosts.routes.strip_prefix", path, true).map_err(|_| {
@@ -202,6 +209,7 @@ impl RouteConfig {
                 }
             })?;
             if self.path_regex.is_none()
+                || config_route_validation::unknown_capture(template, regex.as_ref()).is_some()
                 || self.strip_prefix.is_some()
                 || self.rewrite_prefix.is_some()
             {
@@ -355,6 +363,11 @@ impl RouteConfig {
                 section: "headers",
                 source: Box::new(source),
             })?;
-        Ok(())
+        validate_capture_headers(
+            "vhosts.routes.headers.request",
+            &self.headers.request.effective_set(),
+            &self.headers.request.append,
+            regex.as_ref(),
+        )
     }
 }

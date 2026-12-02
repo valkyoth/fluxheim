@@ -90,6 +90,10 @@ pub fn validate_route_rewrite_template_path(value: &str) -> Result<(), ConfigErr
 }
 
 pub fn validate_route_regex(value: &str) -> Result<(), ConfigError> {
+    compile_route_regex(value).map(drop)
+}
+
+pub(super) fn compile_route_regex(value: &str) -> Result<regex::Regex, ConfigError> {
     if value.is_empty()
         || value.len() > MAX_ROUTE_REGEX_BYTES
         || value.contains('\0')
@@ -107,7 +111,54 @@ pub fn validate_route_regex(value: &str) -> Result<(), ConfigError> {
         .map_err(|_| ConfigError::InvalidRouteRegex {
             vhost: String::new(),
             route: String::new(),
-        })?;
+        })
+}
+
+pub(crate) fn unknown_capture<'a>(
+    template: &'a str,
+    regex: Option<&regex::Regex>,
+) -> Option<&'a str> {
+    template
+        .split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}'))
+        .map(|(variable, _)| variable)
+        .filter_map(|v| v.strip_prefix("route.regex."))
+        .find(|key| {
+            !regex.is_some_and(|re| {
+                re.capture_names()
+                    .take(crate::MAX_ROUTE_REGEX_CAPTURE_VALUES)
+                    .enumerate()
+                    .any(|(i, name)| {
+                        if key.bytes().all(|b| b.is_ascii_digit()) {
+                            key.parse::<usize>() == Ok(i)
+                        } else {
+                            name == Some(*key)
+                        }
+                    })
+            })
+        })
+}
+
+pub(crate) fn validate_capture_headers(
+    field: &'static str,
+    set: &std::collections::BTreeMap<String, String>,
+    append: &std::collections::BTreeMap<String, crate::HeaderValues>,
+    regex: Option<&regex::Regex>,
+) -> Result<(), ConfigError> {
+    for (name, value) in set.iter().map(|(k, v)| (k, v.as_str())).chain(
+        append
+            .iter()
+            .flat_map(|(k, vs)| vs.iter().map(move |v| (k, v))),
+    ) {
+        if let Some(key) = unknown_capture(value, regex) {
+            return Err(ConfigError::InvalidHeaderTemplate {
+                field,
+                name: name.clone(),
+                variable: format!("route.regex.{key}"),
+            });
+        }
+    }
     Ok(())
 }
 

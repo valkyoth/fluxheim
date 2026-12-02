@@ -158,6 +158,12 @@ impl VhostConfig {
                 section: "headers",
                 source: Box::new(source),
             })?;
+        crate::config_route::validate_capture_headers(
+            "vhosts.headers.request",
+            &self.headers.request.effective_set(),
+            &self.headers.request.append,
+            None,
+        )?;
         self.php
             .validate("vhosts.php")
             .map_err(|source| ConfigError::VhostSection {

@@ -175,7 +175,7 @@ x-diagnostic-id = "{request_id}"
 | `{tls.client_cert_serial}` | Listener-provided client certificate serial when available. Not a unique authorization principal by itself. |
 | `{tls.cipher}` | Accepted but currently unresolved even with populated TLS cipher context. |
 | `{tls.client_cert_organization}` | Accepted but currently unresolved even with populated organization context. |
-| `{route.regex.<name>}` / `{route.regex.<number>}` | Selected route's captured values when supplied by its match context. Existing missing/oversized capture bounds remain tracked in the documented limitation; see [routing](routing.md). |
+| `{route.regex.<name>}` / `{route.regex.<number>}` | Use in a regex route's request-header policy. Position 0 is the whole match; positions 1 through 15 and their names access groups. A required capture must match 1 to 256 bytes or the request is rejected. See [Required Captures](routing.md#required-captures). |
 
 The recipe maps `/items/alpha?q=one` to `/internal/alpha?q=one`; `{path}` sees
 `/internal/alpha`, `{query}` sees `q=one`, and `{route.regex.id}` sees `alpha`.

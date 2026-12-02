@@ -36,5 +36,15 @@ fn routing_guide_template_validates_and_rejects_ambiguous_policies() {
     let mut invalid = config.clone();
     invalid.vhosts[0].routes[0].rewrite_template = Some("/x/{route.regex.id}".into());
     assert!(invalid.validate().is_err());
+    for level in 0..3 {
+        let mut invalid = config.clone();
+        let headers = match level {
+            0 => &mut invalid.headers.request.add,
+            1 => &mut invalid.vhosts[0].headers.request.add,
+            _ => &mut invalid.vhosts[0].routes[0].headers.request.add,
+        };
+        headers.insert("x-product".into(), "{route.regex.id}".into());
+        assert!(invalid.validate().is_err());
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

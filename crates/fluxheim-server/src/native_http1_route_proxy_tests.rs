@@ -50,6 +50,8 @@ mod header_defaults_tests;
 mod header_policy_tests;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]
 mod php_fpm_tests;
+#[path = "native_http1_route_proxy_tests/protocol_request.rs"]
+mod protocol_request;
 #[path = "native_http1_route_proxy_tests/rate_concurrency.rs"]
 mod rate_concurrency_tests;
 #[path = "native_http1_route_proxy_tests/regex_contract.rs"]
