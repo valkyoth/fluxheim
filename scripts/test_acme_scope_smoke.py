@@ -33,14 +33,14 @@ class AcmeDeploymentDocumentationTests(unittest.TestCase):
             self.assertEqual(companion["restart"], "no")
             self.assertEqual(companion["entrypoint"], ["/usr/local/bin/fluxheim-acme"])
             self.assertEqual(companion["command"],
-                             ["--config", "/etc/fluxheim/fluxheim.toml", "renew"])
+                             ["--config", "/fh-control/fluxheim.toml", "renew"])
             self.assertIn("${FLUXHEIM_GATEWAY_IMAGE:?", services["fluxheim"]["image"])
             self.assertIn("${FLUXHEIM_RENEWAL_IMAGE:?", companion["image"])
             for service in services.values():
                 self.assertEqual(service["ulimits"]["core"], {"soft": 0, "hard": 0})
 
     def test_shared_mounts_keep_shared_labels_without_live_chown(self):
-        expected = {"/etc/fluxheim/fluxheim.toml", "/etc/fluxheim/conf.d",
+        expected = {"/fh-control",
                     "/run/fluxheim", "/fh-state",
                     "/fh-actalis-eab-kid", "/fh-actalis-eab-hmac-key"}
         for document in self.compose_documents():

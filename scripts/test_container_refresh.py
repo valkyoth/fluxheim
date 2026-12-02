@@ -323,8 +323,8 @@ class RefreshTests(unittest.TestCase):
 
                 start_fixture(record, "image", profile, "smoke", root)
                 self.assertEqual(commands[0], ("create", "--ulimit", "core=0:0", "--name", "smoke",
-                                               "--network", "host", "image", "--config", "/etc/fluxheim/smoke.toml"))
-                copies = [("cp", "-a", "-", "smoke:/etc/fluxheim/")]
+                                               "--network", "host", "--volume", "/fh-control", "image", "--config", "/fh-control/smoke.toml"))
+                copies = [("cp", "-a", "-", "smoke:/fh-control/")]
                 leaves = ["smoke.toml"]
                 if profile in ("full", "wasm", "php"):
                     leaves.append("index.php" if profile == "php" else "index.html")

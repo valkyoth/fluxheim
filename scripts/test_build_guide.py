@@ -46,8 +46,8 @@ class BuildGuideTests(unittest.TestCase):
         self.assertEqual(args[args.index("-p") + 1], "127.0.0.1:8080:8080")
         self.assertIn("no-new-privileges", args)
         self.assertIn("core=0:0", args)
-        self.assertIn("$PWD/examples/installation/container.toml:/etc/fluxheim/fluxheim.toml:ro,Z", args)
-        self.assertEqual(args[-2:], ["--config", "/etc/fluxheim/fluxheim.toml"])
+        self.assertIn("$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z", args)
+        self.assertEqual(args[-2:], ["--config", "/fh-config.toml"])
         config = tomllib.loads((ROOT / "examples/installation/container.toml").read_text())
         self.assertEqual(config["vhosts"][0]["web"]["root"], "/srv/fluxheim")
         self.assertGreater(int(args[args.index("--stop-timeout") + 1]),

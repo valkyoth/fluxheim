@@ -258,7 +258,7 @@ The builder installs `cmake` for native TLS/compression transitives that may
 compile C code. The runtime runs as UID/GID `65532`; the Containerfiles prepare
 these application directories for that user:
 
-- `/etc/fluxheim`
+- `/fh-control`
 - `/run/fluxheim`
 - `/var/lib/fluxheim`
 - `/var/cache/fluxheim`
@@ -497,7 +497,7 @@ podman build \
 Validate the bundled example config:
 
 ```bash
-podman run --rm --ulimit core=0:0 fluxheim:dev --check-config --config /etc/fluxheim/fluxheim.toml
+podman run --rm --ulimit core=0:0 fluxheim:dev --check-config --config /fh-control/fluxheim.toml
 ```
 
 Run the complete local smoke:
@@ -657,7 +657,7 @@ Example:
 
 ```bash
 fluxheim-config-tester \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   --profile proxy \
   --check-tls-storage \
   --acme-targets \
@@ -679,14 +679,16 @@ See the [standalone tester guide](command-line.md#standalone-configuration-teste
 for the full option table and current boundaries.
 
 Runtime images and RPMs do include `fluxheim-acme`, which is the ACME companion
-entry point for service-manager or container-scheduled renewal workflows:
+entry point for service-manager or container-scheduled renewal workflows.
+These commands use the container path; for an RPM install use
+`/etc/fluxheim/fluxheim.toml` instead:
 
 ```bash
-fluxheim-acme --config /etc/fluxheim/fluxheim.toml targets
-fluxheim-acme --config /etc/fluxheim/fluxheim.toml status
-fluxheim-acme --config /etc/fluxheim/fluxheim.toml renew
-fluxheim-acme --config /etc/fluxheim/fluxheim.toml doctor --online
-fluxheim-acme --config /etc/fluxheim/fluxheim.toml reload
+fluxheim-acme --config /fh-control/fluxheim.toml targets
+fluxheim-acme --config /fh-control/fluxheim.toml status
+fluxheim-acme --config /fh-control/fluxheim.toml renew
+fluxheim-acme --config /fh-control/fluxheim.toml doctor --online
+fluxheim-acme --config /fh-control/fluxheim.toml reload
 ```
 
 For live activation after renewal, the running gateway and companion need the
@@ -700,9 +702,8 @@ these paths instead of writing inside the image layer.
 
 | Container path | Purpose | Mount mode |
 | --- | --- | --- |
-| `/etc/fluxheim/fluxheim.toml` | Main config file. | `ro,Z` after mapping ownership to UID `65532` |
-| `/etc/fluxheim/conf.d` | Optional config directory. | `ro,Z` after mapping ownership to UID `65532` |
-| `/etc/fluxheim/tls` | Static certificate chains and private keys. | `ro,Z` |
+| `/fh-control` | Mount the complete config directory here, including `fluxheim.toml` and optional `conf.d/`. | `ro,Z` after mapping ownership to UID `65532` |
+| `/fh-tls` | Static certificate chains and private keys. | `ro,Z` |
 | `/run/fluxheim` | Active runtime sockets and managed PHP temporary state. PID/upgrade paths are currently inactive; see [lifecycle](service-lifecycle.md). | `Z,U` |
 | `/var/lib/fluxheim` | Runtime state: configured ACME and snapshots. | `Z,U` |
 | `/var/cache/fluxheim` | Disk cache root. | `Z,U` |
@@ -757,7 +758,7 @@ UID/GID for container UID/GID `65532`; host tools may display a numeric owner
 such as `165531`, but that value depends on the local subordinate-ID mapping and
 must not be hard-coded. New or replaced config fragments need the same mapping.
 
-Alternatively, append `U` to both config mounts (`:ro,Z,U`) and let Podman make
+Alternatively, append `U` to the config mount (`:ro,Z,U`) and let Podman make
 the recursive ownership change. Do not use that shortcut when the source tree
 is shared with another service that requires its current host ownership.
 
@@ -765,7 +766,7 @@ Verify ownership as seen by the image before enabling a restart policy:
 
 ```bash
 podman compose run --rm --entrypoint sh fluxheim -c \
-  'id; ls -ld /etc/fluxheim /etc/fluxheim/conf.d /etc/fluxheim/conf.d/*.toml'
+  'id; ls -ld /fh-control /fh-control/conf.d /fh-control/conf.d/*.toml'
 ```
 
 The process and mounted configuration should report UID `65532` (or container
@@ -806,8 +807,8 @@ enabled = true
 backend = "rustls"
 
 [[tls.certificates]]
-cert_path = "/etc/fluxheim/tls/fullchain.pem"
-key_path = "/etc/fluxheim/tls/key.pem"
+cert_path = "/fh-tls/fullchain.pem"
+key_path = "/fh-tls/key.pem"
 
 [cache]
 enabled = true
@@ -825,13 +826,13 @@ hosts = ["example.test"]
 root = "/srv/sites/example/public"
 ```
 
-For multi-site setups, prefer `/etc/fluxheim/conf.d/` with one vhost per file.
+For multi-site setups, prefer `/fh-control/conf.d/` with one vhost per file.
 `[[vhosts]]` starts a vhost, and each following `[vhosts.*]` table belongs to
 that vhost until the next `[[vhosts]]`.
-The packaged `/etc/fluxheim/fluxheim.toml` sets `include_conf_d = true`, so it
-also loads visible `*.toml` files from `/etc/fluxheim/conf.d/` after the main
-file. When Fluxheim starts from `/etc/fluxheim`, it loads top-level TOML files
-first and then `/etc/fluxheim/conf.d/*.toml`.
+The packaged `/fh-control/fluxheim.toml` sets `include_conf_d = true`, so it
+also loads visible `*.toml` files from `/fh-control/conf.d/` after the main
+file. When Fluxheim starts from `/fh-control`, it loads top-level TOML files
+first and then `/fh-control/conf.d/*.toml`.
 
 Select a tested image using `FLUXHEIM_GATEWAY_IMAGE`, preferably its immutable
 digest, using the [profile matrix](installation.md#choose-a-published-profile).
@@ -851,15 +852,14 @@ podman run --rm --ulimit core=0:0 \
   --stop-timeout 45 \
   -p 80:8080 \
   -p 443:8443 \
-  -v /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,Z \
-  -v /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,Z \
-  -v /srv/infra/fluxheim/tls:/etc/fluxheim/tls:ro,Z \
+  -v /srv/infra/fluxheim/config:/fh-control:ro,Z \
+  -v /srv/infra/fluxheim/tls:/fh-tls:ro,Z \
   -v /srv/infra/fluxheim/state:/var/lib/fluxheim:Z,U \
   -v /srv/infra/fluxheim/cache:/var/cache/fluxheim:Z,U \
   -v /srv/infra/fluxheim/logs:/var/log/fluxheim:Z,U \
   -v /srv/sites/example/public:/srv/sites/example/public:ro,Z \
   "${FLUXHEIM_GATEWAY_IMAGE:?Select a tested gateway image}" \
-  --config /etc/fluxheim/fluxheim.toml
+  --config /fh-control/fluxheim.toml
 ```
 
 Core-file limits are runtime settings: use `--ulimit core=0:0` for direct
@@ -901,14 +901,13 @@ services:
     restart: always
     stop_signal: SIGTERM
     stop_grace_period: 45s
-    command: ["--config", "/etc/fluxheim/fluxheim.toml"]
+    command: ["--config", "/fh-control/fluxheim.toml"]
     ports:
       - "80:8080"
       - "443:8443"
     volumes:
-      - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,Z
-      - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,Z
-      - /srv/infra/fluxheim/tls:/etc/fluxheim/tls:ro,Z
+      - /srv/infra/fluxheim/config:/fh-control:ro,Z
+      - /srv/infra/fluxheim/tls:/fh-tls:ro,Z
       - /srv/infra/fluxheim/state:/var/lib/fluxheim:Z,U
       - /srv/infra/fluxheim/cache:/var/cache/fluxheim:Z,U
       - /srv/infra/fluxheim/logs:/var/log/fluxheim:Z,U
@@ -1112,9 +1111,9 @@ podman run --rm --ulimit core=0:0 \
   --stop-timeout 15 \
   --security-opt no-new-privileges \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD/examples/installation/container.toml:/etc/fluxheim/fluxheim.toml:ro,Z" \
+  -v "$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z" \
   "${FLUXHEIM_GATEWAY_IMAGE:?Select a tested full or Wasm image}" \
-  --config /etc/fluxheim/fluxheim.toml
+  --config /fh-config.toml
 ```
 
 In another terminal, request `http://127.0.0.1:8080/`. This recipe uses a

@@ -709,17 +709,17 @@ are:
 ```bash
 podman exec fluxheim_gateway \
   /usr/local/bin/fluxheim-acme \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   targets
 
 podman exec fluxheim_gateway \
   /usr/local/bin/fluxheim-acme \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   status
 
 podman exec fluxheim_gateway \
   /usr/local/bin/fluxheim-acme \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   renew
 ```
 
@@ -746,14 +746,13 @@ podman run --rm --ulimit core=0:0 \
   --name fluxheim_acme_due \
   --network gateway_net \
   --entrypoint /usr/local/bin/fluxheim-acme \
-  -v /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z \
-  -v /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z \
+  -v /srv/infra/fluxheim/config:/fh-control:ro,z \
   -v /srv/infra/fluxheim/run:/run/fluxheim:z \
   -v /srv/infra/fluxheim/state:/fh-state:z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z \
   "${FLUXHEIM_RENEWAL_IMAGE:?Set a tested renewal image}" \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   renew
 ```
 
@@ -763,13 +762,12 @@ Use `status` before `renew` when testing a new mount layout:
 podman run --rm --ulimit core=0:0 \
   --network gateway_net \
   --entrypoint /usr/local/bin/fluxheim-acme \
-  -v /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z \
-  -v /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z \
+  -v /srv/infra/fluxheim/config:/fh-control:ro,z \
   -v /srv/infra/fluxheim/state:/fh-state:z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z \
   "${FLUXHEIM_RENEWAL_IMAGE:?Set a tested renewal image}" \
-  --config /etc/fluxheim/fluxheim.toml \
+  --config /fh-control/fluxheim.toml \
   status
 ```
 
@@ -801,13 +799,12 @@ services:
         soft: 0
         hard: 0
     image: "${FLUXHEIM_GATEWAY_IMAGE:?Set a tested gateway image}"
-    command: ["--config", "/etc/fluxheim/fluxheim.toml"]
+    command: ["--config", "/fh-control/fluxheim.toml"]
     ports:
       - "80:8080"
       - "443:8443"
     volumes:
-      - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
-      - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
+      - /srv/infra/fluxheim/config:/fh-control:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
@@ -822,12 +819,11 @@ services:
     profiles: ["renewal"]
     restart: "no"
     entrypoint: ["/usr/local/bin/fluxheim-acme"]
-    command: ["--config", "/etc/fluxheim/fluxheim.toml", "renew"]
+    command: ["--config", "/fh-control/fluxheim.toml", "renew"]
     depends_on:
       - fluxheim
     volumes:
-      - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
-      - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
+      - /srv/infra/fluxheim/config:/fh-control:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z

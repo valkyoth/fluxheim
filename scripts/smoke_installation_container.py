@@ -32,13 +32,13 @@ def main():
         config = Path(temporary) / "fluxheim.toml"
         config.write_bytes((ROOT / "examples/installation/container.toml").read_bytes())
         config.chmod(0o644)
-        mount = f"{config}:/etc/fluxheim/fluxheim.toml:ro,Z"
+        mount = f"{config}:/fh-config.toml:ro,Z"
         engine("run", "--rm", "--pull=never", "--network=none", "--ulimit", "core=0:0",
-               "-v", mount, digest, "--config", "/etc/fluxheim/fluxheim.toml", "--validate-config")
+               "-v", mount, digest, "--config", "/fh-config.toml", "--validate-config")
         try:
             engine("run", "-d", "--name", name, "--pull=never", "--ulimit", "core=0:0",
                    "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8080",
-                   "-v", mount, digest)
+                   "-v", mount, digest, "--config", "/fh-config.toml")
             binding = engine("port", name, "8080/tcp")
             match = re.fullmatch(r"127\.0\.0\.1:(\d+)", binding)
             assert match, "fixture must expose only numeric host loopback"

@@ -154,7 +154,10 @@ pub fn open_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result<std::fs::File> {
+fn walk_trusted_directory(
+    path: &Path,
+    traversal_only: bool,
+) -> std::io::Result<(rustix::fd::OwnedFd, u32)> {
     use rustix::fs::{Mode, OFlags, fstat, open, openat};
     use std::os::fd::AsFd as _;
     use std::path::Component;
@@ -162,12 +165,7 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected file path");
     let denied =
         || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "untrusted file path");
-    let leaf = path.file_name().ok_or_else(invalid)?;
-    let parent = std::path::absolute(
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )?;
+    let parent = std::path::absolute(path)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let dirs = flags | OFlags::DIRECTORY;
     let uid = rustix::process::geteuid().as_raw();
@@ -195,9 +193,32 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
         }
         acl::check(directory.as_fd(), true, false)?;
     }
+    if depth == 0 && !traversal_only {
+        acl::check(directory.as_fd(), true, false)?;
+    }
+    Ok((directory, root.st_uid))
+}
+
+#[cfg(unix)]
+pub(crate) fn check_config_directory(path: &Path) -> std::io::Result<()> {
+    walk_trusted_directory(path, false).map(|_| ())
+}
+
+#[cfg(unix)]
+fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, fstat, openat};
+    use std::os::fd::AsFd as _;
+
+    let leaf = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (directory, root_uid) = walk_trusted_directory(parent, true)?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let descriptor = openat(&directory, leaf, flags, Mode::empty()).map_err(|error| {
         if error == rustix::io::Errno::LOOP {
-            denied()
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied)
         } else {
             std::io::Error::from(error)
         }
@@ -210,8 +231,11 @@ fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result
         ));
     }
     let stat = fstat(&file)?;
-    let insecure = stat_has_insecure_owner_or_write_permissions(&stat, uid, root.st_uid)
-        || (confidential && stat.st_mode & 0o077 != 0);
+    let insecure = stat_has_insecure_owner_or_write_permissions(
+        &stat,
+        rustix::process::geteuid().as_raw(),
+        root_uid,
+    ) || (confidential && stat.st_mode & 0o077 != 0);
     if insecure {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,

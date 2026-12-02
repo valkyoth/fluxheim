@@ -37,8 +37,8 @@ def run_arguments(name, digest, config):
     return ["run", "-d", "--name", name, "--pull=never", "--network=host",
             "--cap-drop=ALL", "--security-opt", "no-new-privileges",
             "--ulimit", "core=0:0", "--memory=256m", "--cpus=2", "--pids-limit=256",
-            "-v", f"{config}:/etc/fluxheim/fluxheim.toml:ro,Z", digest,
-            "--config", "/etc/fluxheim/fluxheim.toml"]
+            "-v", f"{config}:/fh-config.toml:ro,Z", digest,
+            "--config", "/fh-config.toml"]
 
 
 def container_config(public, first, second, enabled, latency=None):

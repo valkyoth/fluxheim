@@ -140,14 +140,14 @@ loopback; port 8443 being exposed by an image does not configure HTTPS.
 
 ```bash
 podman run --rm --ulimit core=0:0 \
-  -v "$PWD/examples/installation/container.toml:/etc/fluxheim/fluxheim.toml:ro,Z" \
-  "$IMAGE" --config /etc/fluxheim/fluxheim.toml --validate-config
+  -v "$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z" \
+  "$IMAGE" --config /fh-config.toml --validate-config
 
 podman run -d --name fluxheim-install-example \
   --ulimit core=0:0 --security-opt no-new-privileges \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD/examples/installation/container.toml:/etc/fluxheim/fluxheim.toml:ro,Z" \
-  "$IMAGE"
+  -v "$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z" \
+  "$IMAGE" --config /fh-config.toml
 curl --fail http://127.0.0.1:8080/
 podman logs --tail 30 fluxheim-install-example
 podman stop --time 15 fluxheim-install-example
@@ -164,7 +164,7 @@ For persistent deployments, mount only the required dedicated directories:
 
 | Container path | Use |
 | --- | --- |
-| `/etc/fluxheim` | Read-only config, includes, TLS inputs and reviewed plugins. |
+| `/fh-control` | Mount a dedicated read-only configuration directory here, with `fluxheim.toml` and optional `conf.d/`. Without an override, the engine seeds this volume with the image's starter config. |
 | `/srv/fluxheim` or explicitly configured site root | Read-only public content, except explicitly needed PHP application writes. |
 | `/run/fluxheim` | Private runtime sockets and managed PHP temporary data. |
 | `/var/lib/fluxheim` | Persistent ACME/snapshot state when configured there. |
@@ -205,7 +205,7 @@ The explicit `containers/Containerfile.*` build inputs are:
 | Build argument | Meaning |
 | --- | --- |
 | `FLUXHEIM_FEATURES` | Cargo selection with defaults disabled. Most Containerfiles default to the published full string; SUSE BCI defaults to PHP. Keep it consistent with the config. |
-| `FLUXHEIM_CONFIG` | Source-tree file copied to `/etc/fluxheim/fluxheim.toml`; full default, or managed PHP for SUSE BCI. A different feature selection does not automatically change this file in a direct local build. |
+| `FLUXHEIM_CONFIG` | Source-tree file copied to `/fh-control/fluxheim.toml`; full default, or managed PHP for SUSE BCI. A different feature selection does not automatically change this file in a direct local build. |
 | `FLUXHEIM_RUNTIME_PACKAGES` | Base-specific package names. PHP builds must supply the matching checked `packaging/container/php-*-runtime-packages.txt`; changing features alone does not install PHP/extensions. |
 | `FLUXHEIM_RUNTIME_UID` / `FLUXHEIM_RUNTIME_GID` | Default `65532`; changes image ownership and runtime identity, not the host's existing bind-mount ownership. |
 | `RUST_IMAGE` | Compiler/build environment; repository defaults are version/digest pinned. Changing it requires build qualification. |

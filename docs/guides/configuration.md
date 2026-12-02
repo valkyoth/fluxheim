@@ -182,6 +182,13 @@ Configuration paths must remain controlled by the service administrator:
   and private files (`0600`) when they contain sensitive settings. These modes
   are conservative recommendations; regular config files need integrity, while
   dedicated secret readers can impose stricter confidentiality requirements.
+- A safe mode alone is not enough: the loader checks ACLs on the opened
+  file and its ancestors, including empty fragment directories. Stage config
+  on a qualified local filesystem; NFS, SMB and Linux OverlayFS are not
+  supported config sources. In an overlay-root container, mount the whole
+  config directory directly at `/fh-control:ro`, with `fluxheim.toml` and any
+  `conf.d/` inside, and pass `--config /fh-control/fluxheim.toml`. Do not
+  leave the old mount in place and rely on the image default.
 - On Windows, the loader uses the filesystem-trust ACL checks and rejects
   untrusted writes and link/reparse paths. NTFS ACLs, not Unix `chmod`, govern
   access. Use the intended runtime account and protected directories.

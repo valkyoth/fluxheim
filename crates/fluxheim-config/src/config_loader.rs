@@ -1,6 +1,6 @@
 #[cfg(feature = "load-balancer")]
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -19,19 +19,6 @@ use config_loader_trust::{
     ConfigFileState, capture_config_path_identity, ensure_trusted_config_path,
     ensure_trusted_opened_config_file, same_config_file,
 };
-
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-#[cfg(windows)]
-use std::os::windows::fs::OpenOptionsExt;
-
-#[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-};
-
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
 
 pub const MAX_CONFIG_DIRECTORY_FILES: usize = 256;
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
@@ -96,6 +83,18 @@ pub fn canonical_config_source(path: &Path) -> Result<PathBuf, ConfigLoadError> 
 
     ensure_trusted_config_path(path)?;
 
+    #[cfg(unix)]
+    if path.is_dir() {
+        crate::fs_trust::check_config_directory(path).map_err(ConfigLoadError::Read)?;
+    } else if regular_visible_toml_file(path)? {
+        // Validate the supplied ancestors before canonicalization can discard them.
+        crate::fs_trust::open_regular_file(path).map_err(ConfigLoadError::Read)?;
+    } else {
+        return Err(ConfigLoadError::InvalidPath {
+            path: path.to_path_buf(),
+        });
+    }
+
     let path = path.canonicalize().map_err(ConfigLoadError::Read)?;
     ensure_trusted_config_path(&path)?;
     let metadata = fs::symlink_metadata(&path).map_err(ConfigLoadError::Read)?;
@@ -111,6 +110,8 @@ pub fn canonical_config_source(path: &Path) -> Result<PathBuf, ConfigLoadError> 
 
 pub fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigLoadError> {
     ensure_trusted_config_path(dir)?;
+    #[cfg(unix)]
+    crate::fs_trust::check_config_directory(dir).map_err(ConfigLoadError::Read)?;
     let entries = fs::read_dir(dir).map_err(ConfigLoadError::Read)?;
     let mut files = Vec::new();
 
@@ -188,16 +189,7 @@ pub fn read_regular_config_file_to_string(path: &Path) -> Result<String, ConfigL
     }
     let path_identity = capture_config_path_identity(path).map_err(ConfigLoadError::Read)?;
 
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(O_NOFOLLOW);
-    #[cfg(windows)]
-    options
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION);
-
-    let mut file = options.open(path).map_err(ConfigLoadError::Read)?;
+    let mut file = crate::fs_trust::open_regular_file(path).map_err(ConfigLoadError::Read)?;
     let opened_metadata = file.metadata().map_err(ConfigLoadError::Read)?;
     if !opened_metadata.is_file() || !same_config_file(path, &path_metadata, &path_identity, &file)
     {

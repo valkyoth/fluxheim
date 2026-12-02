@@ -109,12 +109,12 @@ def run_container(
         "--publish",
         f"127.0.0.1:{port}:8080",
         "--volume",
-        f"{config}:/etc/fluxheim/fluxheim.toml:ro,Z",
+        f"{config}:/fh-config.toml:ro,Z",
         "--volume",
         f"{public}:/srv/fluxheim:ro,Z",
         image,
         "--config",
-        "/etc/fluxheim/fluxheim.toml",
+        "/fh-config.toml",
         check=check,
     )
 

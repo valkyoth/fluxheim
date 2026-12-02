@@ -120,6 +120,45 @@ fn linux_unknown_acl_model_does_not_fall_back_to_mode_checks() {
     );
 }
 
+#[test]
+fn configuration_load_checks_acl_on_main_fragment_and_empty_include_directory() {
+    let temp = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    let main = temp.path().join("fluxheim.toml");
+    let dir = temp.path().join("conf.d");
+    let fragment = dir.join("site.toml");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&main, "include_conf_d = true\n").unwrap();
+    for path in [&main, &dir, &fragment] {
+        if path == &fragment {
+            std::fs::write(path, "# valid fragment\n").unwrap();
+        }
+        assert!(crate::Config::load(Some(&main)).is_ok());
+        #[cfg(target_os = "linux")]
+        set_acl(path, "system.posix_acl_access", 7, 5);
+        #[cfg(target_os = "macos")]
+        chmod(
+            path,
+            &[
+                "+a",
+                if path == &dir {
+                    "everyone allow add_file"
+                } else {
+                    "everyone allow write"
+                },
+            ],
+        );
+        for source in [main.as_path(), temp.path()] {
+            assert!(matches!(crate::Config::load(Some(source)),
+                Err(crate::config_loader::ConfigLoadError::Read(e)) if e.kind() == ErrorKind::PermissionDenied));
+        }
+        #[cfg(target_os = "linux")]
+        rustix::fs::fremovexattr(File::open(path).unwrap(), "system.posix_acl_access").unwrap();
+        #[cfg(target_os = "macos")]
+        chmod(path, &["-N"]);
+        assert!(crate::Config::load(Some(&main)).is_ok());
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated overlay-root container with the ACL smoke mounts"]
@@ -175,6 +214,21 @@ fn overlay_inputs_fail_closed_but_direct_private_mounts_work() {
                     ErrorKind::Unsupported
                 );
             }
+        }
+    }
+    for dir in ["/fh-private", "/etc/fh-nested", "/"] {
+        let config = tempfile::Builder::new()
+            .prefix("config-")
+            .suffix(".toml")
+            .tempfile_in(dir)
+            .unwrap();
+        let result = crate::Config::load(Some(config.path()));
+        if dir == "/fh-private" {
+            result.unwrap();
+        } else {
+            assert!(
+                matches!(result, Err(crate::config_loader::ConfigLoadError::Read(e)) if e.kind() == ErrorKind::Unsupported)
+            );
         }
     }
 }

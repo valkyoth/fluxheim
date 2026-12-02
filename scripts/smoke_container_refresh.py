@@ -54,8 +54,8 @@ def check_php(output, modules, required, variant):
 
 def start_fixture(run, image, profile, name, root):
     run("create", "--ulimit", "core=0:0", "--name", name, "--network", "host",
-        image, "--config", "/etc/fluxheim/smoke.toml")
-    files = [("smoke.toml", "/etc/fluxheim")]
+        "--volume", "/fh-control", image, "--config", "/fh-control/smoke.toml")
+    files = [("smoke.toml", "/fh-control")]
     if profile == "php":
         files.append(("index.php", "/srv/fluxheim"))
     elif profile in {"full", "wasm"}:
@@ -166,7 +166,7 @@ def smoke(args):
             print(f"runtime refresh live smoke: {args.profile}/{args.variant} passed", flush=True)
     finally:
         print(engine_command(args.engine, "logs", name, check=False), flush=True)
-        engine_command(args.engine, "rm", "-f", name, check=False)
+        engine_command(args.engine, "rm", "-f", "-v", name, check=False)
         origin.shutdown()
         origin.server_close()
         thread.join()

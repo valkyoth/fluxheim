@@ -107,8 +107,8 @@ class RetryExamplesTests(unittest.TestCase):
         self.assertIn("--cap-drop=ALL", args)
         self.assertIn("no-new-privileges", args)
         self.assertIn("--network=host", args)
-        self.assertEqual(args[-3:], [digest, "--config", "/etc/fluxheim/fluxheim.toml"])
-        self.assertEqual(args[args.index("-v") + 1], "/tmp/fixture/config.toml:/etc/fluxheim/fluxheim.toml:ro,Z")
+        self.assertEqual(args[-3:], [digest, "--config", "/fh-config.toml"])
+        self.assertEqual(args[args.index("-v") + 1], "/tmp/fixture/config.toml:/fh-config.toml:ro,Z")
         for invalid in ("latest", "--privileged", digest + "x"):
             with self.assertRaises(ValueError):
                 container.run_arguments(name, invalid, PurePosixPath("/tmp/config.toml"))

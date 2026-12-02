@@ -233,9 +233,9 @@ podman rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 podman run -d \
     --name "$CONTAINER_NAME" \
     --network host \
-    -v "$TMP_DIR/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,Z" \
+    -v "$TMP_DIR/fluxheim.toml:/fh-config.toml:ro,Z" \
     "$IMAGE" \
-    --config /etc/fluxheim/fluxheim.toml \
+    --config /fh-config.toml \
     > "$TMP_DIR/container.id"
 
 wait_http "http://127.0.0.1:$FLUXHEIM_PORT/smoke"

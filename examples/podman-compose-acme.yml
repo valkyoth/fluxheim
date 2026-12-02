@@ -13,7 +13,7 @@ services:
         soft: 0
         hard: 0
     image: "${FLUXHEIM_GATEWAY_IMAGE:?Set a tested gateway image}"
-    command: ["--config", "/etc/fluxheim/fluxheim.toml"]
+    command: ["--config", "/fh-control/fluxheim.toml"]
     container_name: fluxheim_gateway
     restart: always
     stop_signal: SIGTERM
@@ -23,8 +23,7 @@ services:
       - "80:8080"
       - "443:8443"
     volumes:
-      - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
-      - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
+      - /srv/infra/fluxheim/config:/fh-control:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/cache:/var/cache/fluxheim:Z
@@ -52,11 +51,10 @@ services:
       - fluxheim
     command:
       - "--config"
-      - "/etc/fluxheim/fluxheim.toml"
+      - "/fh-control/fluxheim.toml"
       - "renew"
     volumes:
-      - /srv/infra/fluxheim/config/fluxheim.toml:/etc/fluxheim/fluxheim.toml:ro,z
-      - /srv/infra/fluxheim/config/conf.d:/etc/fluxheim/conf.d:ro,z
+      - /srv/infra/fluxheim/config:/fh-control:ro,z
       - /srv/infra/fluxheim/run:/run/fluxheim:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z

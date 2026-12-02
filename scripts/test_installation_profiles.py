@@ -51,9 +51,18 @@ class InstallationProfileTests(unittest.TestCase):
         self.assertEqual(inline["networks"], shipped["networks"])
         gateway = shipped["services"]["fluxheim"]
         self.assertIn("${FLUXHEIM_GATEWAY_IMAGE:?", gateway["image"])
-        self.assertEqual(gateway["command"], ["--config", "/etc/fluxheim/fluxheim.toml"])
+        self.assertEqual(gateway["command"], ["--config", "/fh-control/fluxheim.toml"])
         self.assertEqual(gateway["stop_signal"], "SIGTERM")
         self.assertEqual(gateway["ulimits"]["core"], {"soft": 0, "hard": 0})
+
+    def test_image_defaults_read_seeded_config_from_direct_volume(self):
+        recipes = [ROOT / "Containerfile", *(ROOT / "containers").glob("Containerfile.*")]
+        for recipe in recipes:
+            with self.subTest(recipe=recipe.name):
+                lines = recipe.read_text().splitlines()
+                copied = lines.index("COPY ${FLUXHEIM_CONFIG} /fh-control/fluxheim.toml")
+                self.assertLess(copied, lines.index('VOLUME ["/fh-control"]'))
+                self.assertIn('CMD ["--config", "/fh-control/fluxheim.toml"]', lines)
 
     def test_gateway_stop_budget_exceeds_both_documented_drain_settings(self):
         runtime = (ROOT / "src/runtime_shutdown.rs").read_text()
@@ -82,15 +91,15 @@ class InstallationProfileTests(unittest.TestCase):
             self.assertTrue(recipe["cache"]["disk"]["enabled"])
             self.assertEqual(recipe["cache"]["disk"]["path"], "/var/cache/fluxheim")
             self.assertEqual(recipe["tls"]["certificates"],
-                             [{"cert_path": "/etc/fluxheim/tls/fullchain.pem",
-                               "key_path": "/etc/fluxheim/tls/key.pem"}])
+                             [{"cert_path": "/fh-tls/fullchain.pem",
+                               "key_path": "/fh-tls/key.pem"}])
         self.assertEqual(shipped["tls"]["acme"]["storage"], "/var/lib/fluxheim/acme")
         for document in self.deployment_documents():
             mounts = {entry.split(":")[1]: entry.rsplit(":", 1)[1].split(",")
                       for entry in document["services"]["fluxheim"]["volumes"]}
             for target in ("/var/cache/fluxheim", "/var/lib/fluxheim", "/var/log/fluxheim"):
                 self.assertNotIn("ro", mounts[target])
-            self.assertIn("ro", mounts["/etc/fluxheim/tls"])
+            self.assertIn("ro", mounts["/fh-tls"])
 
     def test_build_guide_reuses_reviewed_acme_workflow(self):
         guide = (ROOT / "docs/guides/build-and-podman.md").read_text()

@@ -38,16 +38,17 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /etc/fluxheim /run/fluxheim /var/lib/fluxheim/acme /var/cache/fluxheim /var/log/fluxheim /srv/fluxheim \
-    && chown -R ${FLUXHEIM_RUNTIME_UID}:${FLUXHEIM_RUNTIME_GID} /etc/fluxheim /run/fluxheim /var/lib/fluxheim /var/cache/fluxheim /var/log/fluxheim /srv/fluxheim
+    && mkdir -p /fh-control /run/fluxheim /var/lib/fluxheim/acme /var/cache/fluxheim /var/log/fluxheim /srv/fluxheim \
+    && chown -R ${FLUXHEIM_RUNTIME_UID}:${FLUXHEIM_RUNTIME_GID} /fh-control /run/fluxheim /var/lib/fluxheim /var/cache/fluxheim /var/log/fluxheim /srv/fluxheim
 
 COPY --from=builder /usr/src/fluxheim/target/release/fluxheim /usr/local/bin/fluxheim
 COPY --from=builder /usr/src/fluxheim/target/release/fluxheim-acme /usr/local/bin/fluxheim-acme
-COPY ${FLUXHEIM_CONFIG} /etc/fluxheim/fluxheim.toml
+COPY ${FLUXHEIM_CONFIG} /fh-control/fluxheim.toml
 COPY packaging/default/index.html /srv/fluxheim/index.html
 
 USER ${FLUXHEIM_RUNTIME_UID}:${FLUXHEIM_RUNTIME_GID}
 EXPOSE 8080 8443
 
 ENTRYPOINT ["/usr/local/bin/fluxheim"]
-CMD ["--config", "/etc/fluxheim/fluxheim.toml"]
+VOLUME ["/fh-control"]
+CMD ["--config", "/fh-control/fluxheim.toml"]

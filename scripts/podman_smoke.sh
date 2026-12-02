@@ -46,7 +46,7 @@ podman build \
 podman run --rm --ulimit core=0:0 --entrypoint /bin/sh "$IMAGE" -ec '
     test "$(ulimit -S -c)" = 0
     test "$(ulimit -H -c)" = 0
-    exec /usr/local/bin/fluxheim --check-config --config /etc/fluxheim/fluxheim.toml
+    exec /usr/local/bin/fluxheim --check-config --config /fh-control/fluxheim.toml
 ' >/dev/null
 
 USER_LINE="$(podman run --rm --ulimit core=0:0 --entrypoint /bin/sh "$IMAGE" -c id)"

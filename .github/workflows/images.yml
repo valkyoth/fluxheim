@@ -22,7 +22,7 @@ on:
         default: false
         type: boolean
       config:
-        description: Config file copied into /etc/fluxheim/fluxheim.toml.
+        description: Default config file for the image's /fh-control volume.
         required: false
         default: ""
       runtime_uid:

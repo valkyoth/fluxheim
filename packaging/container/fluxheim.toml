@@ -71,7 +71,7 @@ vary = ["Accept-Encoding"]
 enabled = false
 backend = "rustls"
 
-# To enable HTTPS in a container, mount certificates under /etc/fluxheim/tls
+# To enable HTTPS in a container, mount certificates under /fh-tls
 # and add:
 #
 # [server]
@@ -82,8 +82,8 @@ backend = "rustls"
 # backend = "rustls"
 #
 # [[tls.certificates]]
-# cert_path = "/etc/fluxheim/tls/fullchain.pem"
-# key_path = "/etc/fluxheim/tls/key.pem"
+# cert_path = "/fh-tls/fullchain.pem"
+# key_path = "/fh-tls/key.pem"
 
 [cache]
 enabled = false

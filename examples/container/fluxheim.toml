@@ -75,8 +75,8 @@ enabled = true
 backend = "rustls"
 
 [[tls.certificates]]
-cert_path = "/etc/fluxheim/tls/fullchain.pem"
-key_path = "/etc/fluxheim/tls/key.pem"
+cert_path = "/fh-tls/fullchain.pem"
+key_path = "/fh-tls/key.pem"
 
 [tls.acme]
 enabled = false

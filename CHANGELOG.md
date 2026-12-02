@@ -11,6 +11,13 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Configuration files and fragment directories now require trusted filesystem
+  ACLs as well as safe modes. Before upgrading a container, change **both**
+  the config mount and the command: mount the dedicated config directory at
+  `/fh-control:ro` and pass `--config /fh-control/fluxheim.toml`. A mount at
+  the old `/etc/fluxheim` location does not override the new image default.
+  Native package paths are unchanged. See the [configuration guide](docs/guides/configuration.md).
+
 - Regex route rewrites and request headers now require valid, nonempty
   captures instead of silently substituting an empty string. Configurations
   using optional captures may need separate routes for each path shape.
