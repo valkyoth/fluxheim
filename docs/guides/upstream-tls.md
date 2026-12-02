@@ -191,16 +191,12 @@ connections afterward. Snapshot reload behavior needs its own qualification.
 
 Each upstream TLS file is bounded to 1 MiB, with a bounded read to detect growth.
 Windows uses the existing regular-file/confidential-key handle and ACL helpers.
-Unix rejects a final-component symlink, but its reader canonicalizes the parent
-and does not retain the configuration's parent ownership/permission policy.
-
-**Current limitation:** Tests reproduce a parent symlink and group-writable parent drift
-being rejected by fresh proxy validation yet accepted by the Unix upstream
-reader. the local follow-up will enforce trusted handles and regular-file admission at
-open time for CA, client-chain and key inputs. Until then, keep the whole path
-stable and operator-controlled. This is not a demonstrated unauthenticated
-network exploit, but documenting it is not a fix or a race-safety guarantee.
-The downstream reader has a distinct issue tracked as the documented limitation / the local follow-up.
+On Unix, the connector opens each configured path component relative to its
+already-checked parent directory. Use regular files, not symlinks, and keep
+the entire path free of group or other write access. A public CA or client
+certificate may be `0644`; use `0600` or `0400` for the private client key.
+The same file rules apply to HTTP and TCP stream upstreams with either TLS
+backend. A refused file prevents construction of the new connector.
 
 ## TLS Option Reference
 

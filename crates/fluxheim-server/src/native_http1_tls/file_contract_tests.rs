@@ -21,7 +21,7 @@ fn fixture() -> (tempfile::TempDir, fluxheim_config::Config) {
 }
 
 #[test]
-fn upstream_reader_currently_follows_parent_link_rejected_by_config() {
+fn upstream_reader_rejects_parent_link_after_validation() {
     let (root, config) = fixture();
     let active = root.path().join("active");
     let replacement = root.path().join("replacement");
@@ -30,15 +30,18 @@ fn upstream_reader_currently_follows_parent_link_rejected_by_config() {
     std::fs::rename(&active, root.path().join("old")).unwrap();
     symlink(&replacement, &active).unwrap();
     assert!(config.proxy.validate().is_err());
-    // documented contract: canonicalizing the parent hides the rejected link.
+    let path = config.proxy.upstream_ca_path.as_deref().unwrap();
+    assert!(read_upstream_tls_file(path).is_err());
+    std::fs::remove_file(&active).unwrap();
+    std::fs::rename(replacement, active).unwrap();
     assert_eq!(
-        read_upstream_tls_file(config.proxy.upstream_ca_path.as_deref().unwrap()).unwrap(),
+        read_upstream_tls_file(path).unwrap(),
         b"replacement trust input"
     );
 }
 
 #[test]
-fn upstream_reader_currently_accepts_parent_permission_drift() {
+fn upstream_reader_rejects_parent_permission_drift_until_repaired() {
     let (root, config) = fixture();
     std::fs::set_permissions(
         root.path().join("active"),
@@ -46,6 +49,12 @@ fn upstream_reader_currently_accepts_parent_permission_drift() {
     )
     .unwrap();
     assert!(config.proxy.validate().is_err());
+    assert!(read_upstream_tls_file(config.proxy.upstream_ca_path.as_deref().unwrap()).is_err());
+    std::fs::set_permissions(
+        root.path().join("active"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
     assert_eq!(
         read_upstream_tls_file(config.proxy.upstream_ca_path.as_deref().unwrap()).unwrap(),
         b"original trust input"

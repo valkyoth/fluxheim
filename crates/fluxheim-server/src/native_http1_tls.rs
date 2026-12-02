@@ -14,16 +14,15 @@ use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode, SslVersion};
 #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
 use openssl::x509::{X509, store::X509StoreBuilder};
 #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
-use sanitization::SecretVec;
-#[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
 use tokio_openssl::SslStream;
 
 use crate::native_http1_client::{NativeHttp1Stream, NativeNegotiatedHttpProtocol};
 use crate::{NativeHttp1Error, NativeHttp1ProxyConfigError};
 
+#[cfg(test)]
 mod file;
 #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
-use file::{read_upstream_tls_file, read_upstream_tls_secret_file};
+use fluxheim_tls::{read_upstream_tls_file, read_upstream_tls_secret_file};
 #[cfg(feature = "tls-rustls-backend")]
 mod rustls_backend;
 #[cfg(feature = "tls-rustls-backend")]
@@ -397,7 +396,7 @@ fn configure_openssl_client_cert(
             ),
         )));
     };
-    let key_contents = SecretVec::from_vec(read_upstream_tls_secret_file(key_path)?);
+    let key_contents = read_upstream_tls_secret_file(key_path)?;
     let key = key_contents
         .with_secret(PKey::private_key_from_pem)
         .map_err(|error| {

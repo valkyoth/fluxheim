@@ -1,0 +1,27 @@
+# TLS file trust qualification
+
+The downstream and upstream readers use the same open-file trust checks and
+bounded reads. These checks cover files Fluxheim opens, not changes to trust
+already held by live connections or a TLS provider's native system root store.
+
+- Linux: server library tests with Rustls and ACME (670 passed) and OpenSSL
+  and ACME (663 passed). Each profile excludes the manual disk-capacity test.
+- Linux and native macOS: both backends passed the TLS crate suite, including
+  reload, client CA and CRL tests. Native macOS also passed the server's
+  TLS-filtered Rustls and OpenSSL tests.
+- Native Windows: Rustls TLS library, server TLS tests and configuration
+  filesystem trust/ACL tests passed. Windows OpenSSL was not qualified here.
+- Linux, each backend: seven downstream and eight upstream live guide cases.
+  The reload case checks the served leaf over fresh, verified connections
+  before a replacement, after rejection and after permission repair. The
+  upstream cases cover mTLS, CA rejection, hostname rejection, distinct SNI
+  and verification names, and preservation of HTTP Host.
+- Rootless Podman: a non-root gateway served a verified HTTPS request with
+  its certificate and `0400` private key mounted read-only.
+
+To repeat the live checks locally, build `fluxheim` with `proxy`, `web`,
+`acme-client` and the selected TLS backend. Run
+`python3 scripts/smoke_tls_examples.py --backend rustls --check-reload` (or
+`--backend openssl` for the OpenSSL binary), then
+`python3 scripts/smoke_upstream_tls_examples.py`. The reload case uses the
+Unix control socket and does not request a real certificate.

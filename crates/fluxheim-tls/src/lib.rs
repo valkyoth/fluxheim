@@ -18,6 +18,9 @@ mod test_certificates;
 #[cfg(any(feature = "tls-openssl", feature = "tls-rustls-backend"))]
 mod tls_input;
 
+#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
+pub use tls_input::{read_upstream_tls_file, read_upstream_tls_secret_file};
+
 pub use listener::{
     DownstreamCertificateSelector, DownstreamCertificateSource, DownstreamTlsListenerPlan,
     DownstreamTlsPlanError, shared_managed_acme_certificate_owner,

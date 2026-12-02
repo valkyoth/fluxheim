@@ -314,9 +314,10 @@ async fn native_openssl_listener_drains_retained_certificate_generation() {
         .unwrap();
     let cert_pem = certificate.pem();
     let key_pem = key.serialize_pem();
-    let mut cert_file = NamedTempFile::new().unwrap();
+    let parent = fluxheim_common::test_support::test_root();
+    let mut cert_file = NamedTempFile::new_in(&parent).unwrap();
     cert_file.write_all(cert_pem.as_bytes()).unwrap();
-    let mut key_file = NamedTempFile::new().unwrap();
+    let mut key_file = NamedTempFile::new_in(&parent).unwrap();
     key_file.write_all(key_pem.as_bytes()).unwrap();
     let certificate_config = StaticCertificateConfig {
         cert_path: cert_file.path().to_path_buf(),

@@ -52,11 +52,6 @@ mod stream_tls_rustls;
 pub mod tls;
 #[cfg(feature = "udp-proxy")]
 mod udp_proxy;
-#[cfg(all(
-    feature = "stream-proxy",
-    any(feature = "tls-rustls-backend", feature = "tls-openssl")
-))]
-mod upstream_tls;
 #[cfg(feature = "web")]
 pub mod web;
 

@@ -5,10 +5,9 @@ use fluxheim_config::config_net::upstream_host;
 use openssl::pkey::PKey;
 use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslVersion};
 use openssl::x509::{X509, store::X509StoreBuilder};
-use sanitization::SecretVec;
 
 use crate::config::StreamRouteConfig;
-use crate::upstream_tls::{read_upstream_tls_file, read_upstream_tls_secret_file};
+use fluxheim_tls::{read_upstream_tls_file, read_upstream_tls_secret_file};
 
 const OPENSSL_STREAM_UPSTREAM_TLS12_CIPHERS: &str = concat!(
     "ECDHE-ECDSA-AES256-GCM-SHA384:",
@@ -72,10 +71,8 @@ pub(super) fn build_openssl_connector(route: &StreamRouteConfig) -> FluxResult<S
     ) {
         let cert_contents = read_upstream_tls_file(cert_path)
             .map_err(|error| FluxError::io("read stream upstream TLS client certificate", error))?;
-        let key_contents = SecretVec::from_vec(
-            read_upstream_tls_secret_file(key_path)
-                .map_err(|error| FluxError::io("read stream upstream TLS private key", error))?,
-        );
+        let key_contents = read_upstream_tls_secret_file(key_path)
+            .map_err(|error| FluxError::io("read stream upstream TLS private key", error))?;
         let certs = X509::stack_from_pem(&cert_contents).map_err(|error| {
             FluxError::invalid_input(format!(
                 "failed to parse upstream client certificate {}: {error}",

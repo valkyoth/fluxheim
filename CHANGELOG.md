@@ -11,6 +11,12 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Downstream certificate reloads and HTTP/stream upstream TLS connectors now
+  verify the opened files and their directory chain. Before upgrading on Unix,
+  replace symlink-based rotations with regular files and make private keys
+  owner-only (`0600` or `0400`). See [server TLS](docs/guides/tls.md#replace-server-certificates-safely)
+  and [upstream TLS](docs/guides/upstream-tls.md#files-reloads-and-current-limits).
+
 - ACME account deactivation now requires a confirmed issuer response before
   removing credentials. Use [account-reconcile](docs/guides/acme-accounts.md#account-incident-commands)
   to resolve a pending operation without retrying deactivation.

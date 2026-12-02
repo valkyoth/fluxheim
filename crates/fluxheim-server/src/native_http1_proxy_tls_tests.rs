@@ -69,9 +69,10 @@ pub(crate) fn native_tls_fixture() -> NativeTlsFixture {
     client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     let client_cert = client_params.signed_by(&client_key, &ca_issuer).unwrap();
 
-    let mut ca_file = tempfile::NamedTempFile::new().unwrap();
-    let mut client_cert_file = tempfile::NamedTempFile::new().unwrap();
-    let mut client_key_file = tempfile::NamedTempFile::new().unwrap();
+    let parent = fluxheim_common::test_support::test_root();
+    let mut ca_file = tempfile::NamedTempFile::new_in(&parent).unwrap();
+    let mut client_cert_file = tempfile::NamedTempFile::new_in(&parent).unwrap();
+    let mut client_key_file = tempfile::NamedTempFile::new_in(&parent).unwrap();
     ca_file.write_all(ca_cert.pem().as_bytes()).unwrap();
     client_cert_file
         .write_all(format!("{}{}", client_cert.pem(), ca_cert.pem()).as_bytes())

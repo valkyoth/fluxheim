@@ -104,6 +104,8 @@ def run_case(root, backend, name, source, checks):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("rustls", "openssl"), default="rustls")
+    parser.add_argument("--check-reload", action="store_true",
+                        help="also test live Unix reload; requires an acme-client build")
     args = parser.parse_args()
     parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
                                      text=True, timeout=10).strip()
@@ -158,6 +160,44 @@ def main():
         run_case(root, args.backend, "optional client authentication",
                  replace_once(mutual, 'mode = "required"', 'mode = "optional"'),
                  lambda port: mtls(port, optional=True))
+
+        if args.check_reload:
+            (root / "acme").mkdir(mode=0o700)
+            source = static + '''
+[tls.acme]
+enabled = true
+storage = "acme"
+automation = "external"
+contact_email = "fixture@example.test"
+default_issuer = "fixture"
+[[tls.acme.issuers]]
+name = "fixture"
+directory_url = "https://127.0.0.1:1/directory"
+'''
+            def reload_response():
+                with socket.socket(socket.AF_UNIX) as control:
+                    control.settimeout(16)
+                    control.connect(str(root / "reload.sock"))
+                    control.sendall(b"reload-certificates\n")
+                    with control.makefile("rb") as reply:
+                        return reply.readline(4097)
+
+            def rotate(port):
+                assert get(port) == ("http/1.1", default)
+                replacement = generate(root, "next", ["site.example.test"])
+                with (root / "server-trust.pem").open("ab") as trust:
+                    trust.write((root / "next.pem").read_bytes())
+                (root / "next.pem").replace(root / "server.pem")
+                key = root / "server-key.pem"
+                (root / "next-key.pem").replace(key)
+                key.chmod(0o640)
+                assert reload_response().startswith(b"error:")
+                assert get(port) == ("http/1.1", default)
+                key.chmod(0o600)
+                assert reload_response() == b"ok\n"
+                assert get(port) == ("http/1.1", replacement)
+
+            run_case(root, args.backend, "rejected and repaired identity rotation", source, rotate)
 
 
 if __name__ == "__main__":

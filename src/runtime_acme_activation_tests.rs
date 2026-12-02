@@ -17,10 +17,13 @@ fn background_reload_policy_controls_real_tls_handshakes() {
 
 async fn check_activation() {
     crate::tls::install_rustls_crypto_provider().unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    let key = tempfile::NamedTempFile::new_in(root.path())
+        .unwrap()
+        .into_temp_path();
     let files = fluxheim_config::StaticCertificateConfig {
         cert_path: root.path().join("leaf.pem"),
-        key_path: root.path().join("key.pem"),
+        key_path: key.to_path_buf(),
     };
     let pair = || rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let initial = pair();

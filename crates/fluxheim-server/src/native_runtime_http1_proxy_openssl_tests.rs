@@ -19,7 +19,7 @@ fn temporary_localhost_certificate() -> TemporaryCertificate {
 
     use rcgen::{CertificateParams, KeyPair};
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec!["localhost".to_owned()])
         .unwrap()

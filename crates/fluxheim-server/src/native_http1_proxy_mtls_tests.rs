@@ -121,6 +121,17 @@ async fn native_proxy_forwards_to_mtls_upstream_with_client_certificate() {
         upstream_client_key_path: Some(fixture.client_key_path.clone()),
         ..Default::default()
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let key = &fixture.client_key_path;
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(
+            NativeHttp1Proxy::from_proxy_config(&proxy_config, DownstreamHttp1Policy::default())
+                .is_err()
+        );
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let native =
         NativeHttp1Proxy::from_proxy_config(&proxy_config, DownstreamHttp1Policy::default())
             .unwrap()
