@@ -11,19 +11,20 @@ binary=$(cargo test --locked -p fluxheim-config --lib --no-run --message-format=
     jq -r 'select(.reason=="compiler-artifact" and .target.name=="fluxheim_config" and .executable!=null) | .executable' |
     tail -1)
 [[ -x $binary ]]
-fixture=$(mktemp -d)
-trap 'rm -rf -- "$fixture"' EXIT
-cp -- "$binary" "$fixture/check"
-result=$("$engine" run --rm --network none --user 0:0 --cap-drop ALL \
+# Stage the probe inside the disposable layer: capability-free container root
+# cannot traverse a mode-0700 host fixture owned by the CI runner.
+result=$("$engine" run --rm -i --network none --user 0:0 --cap-drop ALL \
     --security-opt no-new-privileges --pids-limit 64 \
     --tmpfs /fh-private:rw,nosuid,nodev,noexec,mode=0700,size=1m \
     --tmpfs /etc/fh-nested:rw,nosuid,nodev,noexec,mode=0700,size=1m \
-    -v "$fixture:/probe:ro,Z" --entrypoint /bin/sh "$image" -ec '
+    --entrypoint /bin/sh "$image" -ec '
         chmod u+w /
         umask 077
+        cat > /fh-acl-check
+        chmod 0500 /fh-acl-check
         : > /fh-overlay-leaf
-        exec /probe/check overlay_inputs_fail_closed_but_direct_private_mounts_work --ignored
-    ') || {
+        exec /fh-acl-check --exact fs_trust::acl_tests::overlay_inputs_fail_closed_but_direct_private_mounts_work --ignored
+    ' < "$binary") || {
     printf '%s\n' "$result" >&2
     exit 1
 }
