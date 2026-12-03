@@ -26,7 +26,8 @@ from h2.connection import H2Connection
 from h2.events import DataReceived, ResponseReceived, StreamEnded, StreamReset
 
 from smoke_log_file_rotation import fixture_parent, private_fixture, records, wait_for, request as admin_request
-from smoke_operational_events import ROOT, port
+from smoke_operational_events import ROOT
+from smoke_podman_blue_green import free_ports
 
 CANARY = "correlation-secret-canary"
 PARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -281,7 +282,7 @@ def run(binary, container_image=None):
         thread.start()
     try:
         with private_fixture(fixture_parent(False)) as root:
-            public, tls, admin, metrics = port(), port(), port(), port()
+            public, tls, admin, metrics = free_ports(4)
             (root / "token").write_text("correlation-test-secret")
             (root / "token").chmod(0o600)
             (root / "snapshot.key").write_bytes(b"k" * 32)
