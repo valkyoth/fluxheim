@@ -48,7 +48,7 @@ impl std::fmt::Display for NativeHttp1ProxyConfigError {
                 "native HTTP/1 proxy traffic mirroring requires the traffic-mirror feature and a non-privacy build",
             ),
             Self::AuthRequest => formatter.write_str(
-                "native HTTP/1 proxy auth subrequests require the auth-request feature",
+                "native HTTP/1 proxy auth subrequests require the auth-request feature and a configured endpoint",
             ),
             Self::PhpFpm => formatter.write_str("native HTTP/1 proxy rejected PHP-FPM policy"),
             Self::UpstreamHttp2 => {

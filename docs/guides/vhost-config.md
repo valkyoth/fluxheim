@@ -229,9 +229,8 @@ WebSocket upgrade forwarding requires `websocket = true` on the proxy action
 and an HTTP/1 origin policy. Ordinary proxy actions strip upgrade headers when
 that flag is false. Prefix matching and optional rewriting still apply. The
 current tunnel uses the upstream read timeout as an absolute lifetime, not an
-idle timeout. Do not enable upgrades on the assumption that external auth will
-protect them: [the documented limitation](external-authorization.md#important-current-limits)
-is an open authorization bypass in the takeover path.
+idle timeout. A protected proxy runs [external authorization](external-authorization.md#websocket-upgrades)
+after route selection and rewriting, before contacting the WebSocket origin.
 
 When global HTTP-to-HTTPS redirect is enabled, proxy and static routes are also
 redirected by default on cleartext requests. Use the vhost ACME challenge helper

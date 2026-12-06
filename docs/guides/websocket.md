@@ -5,11 +5,10 @@ becomes a bidirectional byte stream. Fluxheim can tunnel that stream to an
 HTTP/1 origin, including an HTTPS origin when outbound TLS is configured.
 It does not interpret application messages or provide a message broker.
 
-**Current security boundary:** external authorization does not run on the
-upgrade takeover path. Do not protect a WebSocket application
-solely with `[proxy.auth_request]`. Keep it disabled until corrected, or enforce
-authorization independently at the origin. The [authorization guide](external-authorization.md)
-describes the open blocker. Documentation of the limit is not acceptance of it.
+If the proxy has [external authorization](external-authorization.md#websocket-upgrades)
+enabled, the handshake must pass it before Fluxheim contacts an origin. This
+does not authorize individual WebSocket messages. The application remains
+responsible for message permissions and for sessions revoked after upgrade.
 
 **Current limitation:** access-decision hooks run before
 takeover. Configuration rejects route-decision and request/response-header hooks
@@ -19,8 +18,7 @@ both fail-open and fail-closed header policies. Programmatic configurations
 also receive a 503 before origin contact if an unsupported hook applies to the
 raw or decoded route. [the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
 implements this restriction; native qualification and acceptance remain pending.
-The [ABI reference](../reference/wasm-policy-abi.md) describes its scope. This
-does not fix the separate external-authorization limitation.
+The [ABI reference](../reference/wasm-policy-abi.md) describes its scope.
 
 **Concurrency limitation:** the takeover path releases vhost/route permits
 before the origin handshake and tunnel. Two simultaneous tunnels can pass
@@ -109,8 +107,8 @@ Check these separately:
 1. The route matched and `websocket = true` is on that route's proxy.
 2. Both public and origin TLS policies match their respective endpoints.
 3. The client really uses HTTP/1.1 upgrade and the origin accepts that path.
-4. Authentication is independently enforced at the origin while the documented limitation
-   remains open.
+4. Distinguish an auth-service denial (its HTTP status and bounded body reach
+   the client) from an origin handshake rejection (the connection closes).
 5. Disconnect timing matches the absolute tunnel lifetime, not an idle timer.
 
 The [live protocol smoke](../../scripts/smoke_protocol_examples.py) sends a

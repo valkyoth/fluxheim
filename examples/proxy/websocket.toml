@@ -1,4 +1,4 @@
-# Local compatibility demonstration only; do not rely on auth_request for upgrades.
+# Local tunnel example. Configure auth_request on the proxy to protect its handshake.
 [server]
 listen = ["127.0.0.1:8080"]
 trusted_proxies = []

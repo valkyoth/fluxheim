@@ -466,6 +466,9 @@ impl NativeHttp1Proxy {
         #[cfg(feature = "auth-request")]
         {
             native.auth_request = NativeAuthRequest::from_config(&proxy.auth_request);
+            if proxy.auth_request.enabled && native.auth_request.is_none() {
+                return Err(NativeHttp1ProxyConfigError::AuthRequest);
+            }
         }
         #[cfg(feature = "load-balancer")]
         {

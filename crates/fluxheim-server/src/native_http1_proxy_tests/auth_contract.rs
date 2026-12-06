@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "auth_upgrade.rs"]
+mod auth_upgrade;
+
 async fn exchange(proxy: std::net::SocketAddr, request: &[u8]) -> String {
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut client = TcpStream::connect(proxy).await.unwrap();
@@ -13,7 +16,7 @@ async fn exchange(proxy: std::net::SocketAddr, request: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn auth_websocket_currently_bypasses_rejecting_auth_service() {
+async fn auth_websocket_and_ordinary_request_each_require_authorization() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let auth = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -31,11 +34,9 @@ async fn auth_websocket_currently_bypasses_rejecting_auth_service() {
                 .unwrap();
         }
     });
-    let origin = upstream(|_, mut stream| async move {
-        stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: test-accept\r\n\r\n").await.unwrap();
-    }).await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = fluxheim_config::ProxyConfig {
-        upstream: Some(origin.to_string()),
+        upstream: Some(origin.local_addr().unwrap().to_string()),
         websocket: true,
         auth_request: fluxheim_config::AuthRequestConfig {
             enabled: true,
@@ -58,9 +59,13 @@ async fn auth_websocket_currently_bypasses_rejecting_auth_service() {
     let upgraded = exchange(proxy, b"GET /ws HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13\r\n\r\n").await;
     auth_task.abort();
     let _ = auth_task.await;
-    // documented contract: changing only the request to an upgrade bypasses auth.
-    assert!(upgraded.starts_with("HTTP/1.1 101 "), "{upgraded}");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(upgraded.starts_with("HTTP/1.1 403 "), "{upgraded}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), origin.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

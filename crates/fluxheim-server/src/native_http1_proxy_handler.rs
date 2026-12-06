@@ -49,6 +49,24 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         mut stream: NativeHttp1ConnectionStream,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
         Box::pin(async move {
+            if !request.body.is_empty() {
+                return crate::native_http1_route_action::write_takeover_rejection(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    b"unexpected upgrade body\n",
+                )
+                .await;
+            }
+            #[cfg(feature = "auth-request")]
+            if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
+                return crate::native_http1::write_response(
+                    &mut stream,
+                    rejection.with_write_policy(self.response_write_policy),
+                    true,
+                )
+                .await;
+            }
             if !self.request_headers.apply(&mut request, None) {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     &mut stream,
@@ -80,47 +98,52 @@ impl NativeHttp1Proxy {
         self.handle_inner(request, Some(wasm_hooks)).await
     }
 
+    #[cfg(feature = "auth-request")]
+    async fn authorize_proxy_request(
+        &self,
+        request: &mut NativeHttp1Request,
+    ) -> Option<NativeHttp1Response> {
+        let auth_request = self.auth_request.as_ref()?;
+        match auth_request.authorize(request).await {
+            Ok(NativeAuthRequestDecision::Allow { headers }) => {
+                apply_native_auth_request_headers(request, &headers);
+                None
+            }
+            Ok(NativeAuthRequestDecision::Deny { status, body }) => {
+                fluxheim_observability::operational::security(
+                    fluxheim_observability::event::SecurityReason::AuthorizationRejected,
+                );
+                Some(
+                    NativeHttp1Response::new(status, native_auth_status_reason(status), body)
+                        .close_connection(),
+                )
+            }
+            Err(error) => {
+                log::debug!(
+                    target: "fluxheim::auth_request",
+                    "native auth_request failed: {error}"
+                );
+                let (status, reason) = if error.kind() == std::io::ErrorKind::WouldBlock {
+                    (503, "Service Unavailable")
+                } else {
+                    (502, "Bad Gateway")
+                };
+                Some(
+                    NativeHttp1Response::new(status, reason, b"auth_request failed\n".as_slice())
+                        .close_connection(),
+                )
+            }
+        }
+    }
+
     async fn handle_inner(
         &self,
-        request: NativeHttp1Request,
+        mut request: NativeHttp1Request,
         #[cfg(feature = "wasm")] wasm_hooks: Option<&NativeWasmHooks>,
     ) -> NativeHttp1Response {
-        let mut request = request;
         #[cfg(feature = "auth-request")]
-        if let Some(auth_request) = &self.auth_request {
-            match auth_request.authorize(&request).await {
-                Ok(NativeAuthRequestDecision::Allow { headers }) => {
-                    apply_native_auth_request_headers(&mut request, &headers);
-                }
-                Ok(NativeAuthRequestDecision::Deny { status, body }) => {
-                    fluxheim_observability::operational::security(
-                        fluxheim_observability::event::SecurityReason::AuthorizationRejected,
-                    );
-                    return NativeHttp1Response::new(
-                        status,
-                        native_auth_status_reason(status),
-                        body,
-                    )
-                    .close_connection();
-                }
-                Err(error) => {
-                    log::debug!(
-                        target: "fluxheim::auth_request",
-                        "native auth_request failed: {error}"
-                    );
-                    let (status, reason) = if error.kind() == std::io::ErrorKind::WouldBlock {
-                        (503, "Service Unavailable")
-                    } else {
-                        (502, "Bad Gateway")
-                    };
-                    return NativeHttp1Response::new(
-                        status,
-                        reason,
-                        b"auth_request failed\n".as_slice(),
-                    )
-                    .close_connection();
-                }
-            }
+        if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
+            return rejection;
         }
         #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
         {

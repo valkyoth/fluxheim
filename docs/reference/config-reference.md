@@ -2377,9 +2377,9 @@ in that mode so normal proxy routes cannot tunnel upgraded protocols
 accidentally.
 
 `[proxy.auth_request]` is Fluxheim's NGINX-style external authorization hook for
-ordinary proxy actions. See the [authorization guide](../guides/external-authorization.md)
-for the open WebSocket bypass  and missing-identity passthrough
-, including tested pre-auth identity removal.
+proxy requests, including HTTP/1 WebSocket handshakes. See the
+[authorization guide](../guides/external-authorization.md) for identity-header
+handling and pre-auth identity removal.
 When enabled, Fluxheim sends a bounded `GET` subrequest to `url`
 before forwarding the real request. Only headers listed in `forward_headers`
 are forwarded to the auth endpoint. For common request-context headers,

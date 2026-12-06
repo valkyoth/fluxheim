@@ -229,7 +229,7 @@ impl NativeHttp1ResponseWritePolicy {
     }
 }
 
-pub(super) async fn write_response<S>(
+pub(crate) async fn write_response<S>(
     stream: &mut S,
     response: NativeHttp1Response,
     close: bool,

@@ -205,6 +205,7 @@ qualification are different checks; see each guide's limitations and evidence.
 - [ACME account deactivation and recovery](evidence/observability-36.md)
 - [Downstream and upstream TLS file trust](evidence/observability-37-38.md)
 - [Route capture qualification](evidence/observability-39.md)
+- [WebSocket authorization qualification](evidence/observability-40.md)
 - [Commit 12 native archive identities and checksums](evidence/observability-12-archives.json)
 - [Commit 12 local performance measurements](evidence/observability-12-performance.json)
 - [Commit 12 ARM performance measurements](evidence/observability-12-performance-arm.json)

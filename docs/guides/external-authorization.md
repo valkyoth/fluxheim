@@ -10,22 +10,26 @@ for static files, PHP, redirects or CORS preflights. Protect each action
 explicitly. The binary's `proxy` feature includes native `auth-request` support;
 custom server-library builds need that feature.
 
-## Important Current Limits
+## WebSocket Upgrades
 
-Two open security-priority blockers affect deployments that trust this hook:
+With `websocket = true` on a protected HTTP/1 proxy, Fluxheim asks the same
+authorization service before choosing or connecting to the application server.
+An accepted decision applies the configured response headers to the handshake.
+A denial returns an ordinary HTTP response and closes the connection; no
+tunnel opens. An unavailable authorization service returns 502, or 503 if
+authorization capacity is exhausted. This check is per handshake, not per
+message after the tunnel opens.
 
-- **Current limitation:** WebSocket takeover skips authorization. A real TCP
-  test receives 403 for ordinary GET and 101 for its upgrade counterpart without
-  another auth call. Disable `websocket` or authenticate independently at the
-  origin; do not assume this hook protects upgrades.
+On versions before this correction, keep upgrades disabled or enforce
+authorization independently at the origin.
+
+## Important Current Limit
+
 - **Current limitation:** `allow_response_headers` is an output allowlist,
   not an inbound identity scrubber. A client-supplied identity survives when a
   successful auth reply omits that header. The example below strips identity
   before authorization. The origin must also reject missing required identity.
 
-These remain blockers, not accepted limitations merely because they are
-documented. The [correction plan](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-requires runtime fixes and security/native qualification.
 
 ## Configure A Protected Application
 
