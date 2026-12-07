@@ -2391,7 +2391,9 @@ inbound values, including privacy-suppressed IP context.
 Repeated `Cookie` fields are
 joined with `; ` before the auth subrequest, matching the origin request path.
 Any 2xx auth response allows the request and headers listed in
-`allow_response_headers` are copied into the upstream request; 4xx/5xx auth
+`allow_response_headers` are copied into the upstream request. Incoming values
+of those names are removed even if the successful auth reply contains none.
+This applies equally to WebSocket handshakes. 4xx/5xx auth
 responses stop the request and return the auth status with a bounded text body.
 Other auth statuses are treated as a gateway-side auth failure. The hook can be
 configured globally, per vhost proxy, or per route proxy block.

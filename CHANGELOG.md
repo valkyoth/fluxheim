@@ -13,6 +13,8 @@ behavior when the change improves security or project direction.
 
 - Protected HTTP/1 WebSocket upgrades now require external authorization before
   contacting a static or load-balanced upstream, just like ordinary proxy requests.
+  On both paths, only the authorization service can supply allowlisted identity
+  headers; a missing value no longer falls back to the client's value.
   See [WebSocket upgrades](docs/guides/external-authorization.md#websocket-upgrades).
 
 - Configuration files and fragment directories now require trusted filesystem

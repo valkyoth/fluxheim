@@ -69,7 +69,13 @@ async fn auth_websocket_and_ordinary_request_each_require_authorization() {
 }
 
 #[tokio::test]
-async fn auth_missing_identity_response_currently_preserves_client_identity() {
+async fn auth_missing_identity_never_forwards_client_values() {
+    for upgrade in [false, true] {
+        check_missing_identity(upgrade).await;
+    }
+}
+
+async fn check_missing_identity(upgrade: bool) {
     let auth = upstream(|_, mut stream| async move {
         stream
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -82,8 +88,13 @@ async fn auth_missing_identity_response_currently_preserves_client_identity() {
     let origin = upstream(move |request, mut stream| {
         tx.lock().unwrap().take().unwrap().send(request).unwrap();
         async move {
+            let reply: &[u8] = if upgrade {
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: test-accept\r\n\r\n"
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .write_all(reply)
                 .await
                 .unwrap();
         }
@@ -91,6 +102,7 @@ async fn auth_missing_identity_response_currently_preserves_client_identity() {
     .await;
     let config = fluxheim_config::ProxyConfig {
         upstream: Some(origin.to_string()),
+        websocket: upgrade,
         auth_request: fluxheim_config::AuthRequestConfig {
             enabled: true,
             url: Some(format!("http://{auth}/auth")),
@@ -103,17 +115,25 @@ async fn auth_missing_identity_response_currently_preserves_client_identity() {
         .unwrap()
         .unwrap();
     let proxy = proxy_listener_for(proxy).await;
-    let response = exchange(proxy, b"GET /private HTTP/1.1\r\nHost: proxy.test\r\nX-Auth-Request-User: attacker\r\nConnection: close\r\n\r\n").await;
-    assert!(response.starts_with("HTTP/1.1 200 "));
+    let connection = if upgrade {
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13"
+    } else {
+        "Connection: close"
+    };
+    let response = exchange(proxy, format!("GET /private HTTP/1.1\r\nHost: proxy.test\r\nX-Auth-Request-User: one\r\nx-AUTH-request-USER: two\r\nX-Note: keep\r\n{connection}\r\n\r\n").as_bytes()).await;
+    assert!(
+        response.starts_with(if upgrade {
+            "HTTP/1.1 101 "
+        } else {
+            "HTTP/1.1 200 "
+        }),
+        "{response}"
+    );
     let request = tokio::time::timeout(Duration::from_secs(1), rx)
         .await
         .unwrap()
         .unwrap();
-    // documented contract: the response allowlist is not an inbound identity scrubber.
-    assert!(
-        String::from_utf8(request)
-            .unwrap()
-            .to_ascii_lowercase()
-            .contains("\r\nx-auth-request-user: attacker\r\n")
-    );
+    let head = String::from_utf8(request).unwrap().to_ascii_lowercase();
+    assert!(!head.contains("\r\nx-auth-request-user:"));
+    assert!(head.contains("\r\nx-note: keep\r\n"));
 }

@@ -25,7 +25,7 @@ tokio = { version = "1.54.0", default-features = false, features = ["rt"], optio
 prometheus = { version = "0.14.0", optional = true }
 rustix = { version = "1.1.5", features = ["fs"], optional = true }
 sanitization = { version = "2.2.0", features = ["alloc"], optional = true }
-serde_json = { version = "1.0.154", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 ureq = { version = "3.5.0", default-features = false, features = ["json", "rustls"], optional = true }
 zeroize = { version = "1.9.1", features = ["derive"], optional = true }

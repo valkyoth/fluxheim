@@ -311,20 +311,27 @@ fn native_auth_context_header_value(name: &str, request: &NativeHttp1Request) ->
     None
 }
 
-pub(crate) fn apply_native_auth_request_headers(
-    request: &mut NativeHttp1Request,
-    headers: &[(String, SecretString)],
-) {
-    for (name, value) in headers {
-        value
-            .try_with_secret(|value| native_request_replace_header(request, name, value))
-            .unwrap_or_else(|error| {
-                log::error!(
-                target: "fluxheim::auth_request",
-                "auth_request response header application failed; internal secret lock poisoned, aborting to avoid inconsistent forwarded identity state: {error}"
-            );
-                fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::ForwardedIdentityPoisoned);
-            });
+impl NativeAuthRequest {
+    pub(crate) fn apply_response_headers(
+        &self,
+        request: &mut NativeHttp1Request,
+        headers: &[(String, SecretString)],
+    ) -> std::io::Result<()> {
+        // The entire output namespace belongs to the authorizer, even on a bare 204.
+        let keep = |(name, _): &(String, String)| {
+            !self
+                .allow_response_headers
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        };
+        request.headers.retain(keep);
+        request.trailers.retain(keep);
+        for (name, value) in headers {
+            value
+                .try_with_secret(|value| native_request_replace_header(request, name, value))
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
     }
 }
 
@@ -378,7 +385,7 @@ fn native_request_header_values_joined_for_auth(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_native_auth_request_headers;
+    use super::NativeAuthRequest;
     use crate::NativeHttp1Request;
     use fluxheim_protocol::Http1Version;
 
@@ -399,14 +406,25 @@ mod tests {
                 ("x-user-id".to_owned(), "attacker".to_owned()),
             ],
             body: crate::NativeHttp1RequestBody::empty(),
-            trailers: Vec::new(),
+            trailers: vec![
+                ("X-User-Id".into(), "untrusted".into()),
+                ("x-note".into(), "keep".into()),
+            ],
         };
         let headers = vec![(
             "x-user-id".to_owned(),
             sanitization::SecretString::from_secret_str("user-123"),
         )];
 
-        apply_native_auth_request_headers(&mut request, &headers);
+        let auth = NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
+            enabled: true,
+            url: Some("http://127.0.0.1/auth".into()),
+            allow_response_headers: vec!["x-user-id".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        auth.apply_response_headers(&mut request, &headers).unwrap();
+        assert_eq!(request.trailers, [("x-note".into(), "keep".into())]);
 
         assert_eq!(
             request

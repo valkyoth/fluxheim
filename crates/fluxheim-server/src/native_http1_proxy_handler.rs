@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use crate::native_http1_proxy::NativeHttp1Proxy;
 #[cfg(feature = "auth-request")]
-use crate::native_http1_proxy_auth::{
-    NativeAuthRequestDecision, apply_native_auth_request_headers, native_auth_status_reason,
-};
+use crate::native_http1_proxy_auth::{NativeAuthRequestDecision, native_auth_status_reason};
 #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
 use crate::native_http1_proxy_mirror::{
     native_request_has_valid_mirror_marker, strip_native_traffic_mirror_headers,
@@ -105,10 +103,17 @@ impl NativeHttp1Proxy {
     ) -> Option<NativeHttp1Response> {
         let auth_request = self.auth_request.as_ref()?;
         match auth_request.authorize(request).await {
-            Ok(NativeAuthRequestDecision::Allow { headers }) => {
-                apply_native_auth_request_headers(request, &headers);
-                None
-            }
+            Ok(NativeAuthRequestDecision::Allow { headers }) => auth_request
+                .apply_response_headers(request, &headers)
+                .err()
+                .map(|_| {
+                    NativeHttp1Response::new(
+                        502,
+                        "Bad Gateway",
+                        b"authorization identity unavailable\n".as_slice(),
+                    )
+                    .close_connection()
+                }),
             Ok(NativeAuthRequestDecision::Deny { status, body }) => {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,

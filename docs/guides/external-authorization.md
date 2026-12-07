@@ -23,13 +23,13 @@ message after the tunnel opens.
 On versions before this correction, keep upgrades disabled or enforce
 authorization independently at the origin.
 
-## Important Current Limit
+## Who Supplies Identity?
 
-- **Current limitation:** `allow_response_headers` is an output allowlist,
-  not an inbound identity scrubber. A client-supplied identity survives when a
-  successful auth reply omits that header. The example below strips identity
-  before authorization. The origin must also reject missing required identity.
-
+Names in `allow_response_headers` belong to the authorization service. After
+an allow, Fluxheim removes all incoming copies of those names from request
+headers and trailers, including on an upgrade. If a 204 reply contains no
+identity, the origin receives none. An origin that requires a named user must
+reject a missing identity; a successful decision alone does not name a user.
 
 ## Configure A Protected Application
 
@@ -90,8 +90,7 @@ include secrets or internal diagnostics. `Location`, `WWW-Authenticate` and
 cookies are not automatically forwarded to the browser. This is not a complete
 browser login/session middleware.
 
-Returned identity values replace existing headers with the same name; absent
-values currently do not clear client input. Only allowlist
+Only allowlist
 deliberate application metadata, not Host, Content-Length, Connection or other
 protocol-control fields.
 
@@ -170,4 +169,4 @@ Its `Bearer allow` string is a fixture command, not a production auth scheme.
 For deployment, test valid/expired/missing/forged credentials, omitted identity,
 slow/unavailable auth, cache hits and every enabled transport. The
 [native contract tests](../../crates/fluxheim-server/src/native_http1_proxy_tests/auth_contract.rs)
-document flaws to correct, not acceptable access-control behavior.
+check the headers actually received by the origin.
