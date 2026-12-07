@@ -39,8 +39,13 @@ async fn protected_router(
         || format!("'{origin}'"),
         |second| format!("'{origin}','{second}'"),
     );
+    let process_dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    let process_path = |name: &str| serde_json::to_string(&process_dir.path().join(name)).unwrap();
     let text = format!(
-        "[server.process]\npid_file='test.pid'\nupgrade_sock='test.upgrade'\ncertificate_reload_sock='test.reload'\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n"
+        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
+        process_path("test.pid"),
+        process_path("test.upgrade"),
+        process_path("test.reload"),
     );
     let config = fluxheim_config::Config::load_snapshot_bytes(text.as_bytes()).unwrap();
     let policy = DownstreamHttp1Policy::default();
