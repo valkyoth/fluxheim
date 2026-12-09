@@ -2,12 +2,15 @@
 """Trusted local auth/mirror recipes; no external credentials or destinations."""
 
 from contextlib import contextmanager
+import argparse
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import queue
+import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -96,15 +99,28 @@ def fixture(kind):
 
 
 @contextmanager
-def gateway(name, origin, auth, mirror):
+def gateway(name, origin, auth, mirror, *, tls=False):
     parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
                                      text=True, timeout=10).strip()
     with tempfile.TemporaryDirectory(prefix="proxy-hooks-", dir=parent) as directory:
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
+            if tls:
+                with socket.socket() as tls_reservation:
+                    tls_reservation.bind(("127.0.0.1", 0))
+                    tls_port = tls_reservation.getsockname()[1]
         config = Path(directory) / "fluxheim.toml"
-        config.write_text(prepare((EXAMPLES / name).read_text(), port, origin, auth, mirror))
+        source = prepare((EXAMPLES / name).read_text(), port, origin, auth, mirror)
+        if tls:
+            for dest in ("localhost-cert.pem", "localhost-key.pem"):
+                path = Path(directory) / dest
+                shutil.copyfile(ROOT / "tests/fixtures/tls" / dest, path)
+                path.chmod(0o600)
+            source = replace_once(source, "[server]", f'[server]\ntls_listen = ["127.0.0.1:{tls_port}"]')
+            source += ('\n[tls]\nenabled = true\nbackend = "rustls"\n[[tls.certificates]]\n'
+                       'cert_path = "localhost-cert.pem"\nkey_path = "localhost-key.pem"\n')
+        config.write_text(source)
         command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
         subprocess.run(command + ["--validate-config"], check=True, timeout=20,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
@@ -123,7 +139,7 @@ def gateway(name, origin, auth, mirror):
                         if time.monotonic() >= deadline:
                             raise AssertionError("gateway readiness deadline") from None
                         time.sleep(0.05)
-                yield port
+                yield tls_port if tls else port
             except Exception:
                 log.seek(0)
                 print(log.read(8192).decode(errors="replace"))
@@ -156,6 +172,22 @@ def lower(event):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--auth-tls", action="store_true", help="check the auth recipe over verified local TLS")
+    if parser.parse_args().auth_tls:
+        with fixture("origin") as (origin, _), fixture("auth") as (auth, auths):
+            with gateway("auth.toml", origin, auth, 0, tls=True) as port:
+                trust = ssl.create_default_context(cafile=str(ROOT / "tests/fixtures/tls/localhost-cert.pem"))
+                trust.minimum_version = ssl.TLSVersion.TLSv1_2
+                conn = http.client.HTTPSConnection("localhost", port, context=trust, timeout=5)
+                try:
+                    conn.request("GET", "/private", headers={"Host": "app.example.test", "X-Forwarded-Proto": "http"})
+                    assert conn.getresponse().status == 403
+                    assert lower(auths.get(timeout=3))["x-forwarded-proto"] == "https"
+                finally:
+                    conn.close()
+        print("proxy hooks: TLS auth context: ok")
+        return
     with fixture("origin") as (origin, origins), fixture("auth") as (auth, auths), fixture("mirror") as (mirror, mirrors):
         with gateway("auth.toml", origin, auth, mirror) as port:
             status, _ = request(port, "/private?x=1", headers={

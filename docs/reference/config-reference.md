@@ -2386,8 +2386,10 @@ are forwarded to the auth endpoint. For common request-context headers,
 Fluxheim synthesizes these values when context is available: `X-Original-URI`,
 `X-Forwarded-URI`, `X-Auth-Request-Redirect`, `X-Forwarded-For`, `X-Real-IP`,
 `X-Forwarded-Host`, and `X-Forwarded-Proto`. The target can already be rewritten;
-IP context uses the direct peer. Unavailable synthesis currently falls back to
-inbound values, including privacy-suppressed IP context.
+IP context uses the direct peer, even behind a trusted proxy. A missing peer or
+privacy mode omits both IP headers; a missing or ambiguous Host omits
+`X-Forwarded-Host`. None of the reserved context fields fall back to inbound
+headers of the same name.
 Repeated `Cookie` fields are
 joined with `; ` before the auth subrequest, matching the origin request path.
 Any 2xx auth response allows the request and headers listed in

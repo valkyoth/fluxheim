@@ -4,7 +4,16 @@ fn auth() -> NativeAuthRequest {
     NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
         enabled: true,
         url: Some("http://127.0.0.1:4180/auth".into()),
-        forward_headers: vec!["x-real-ip".into()],
+        forward_headers: [
+            "X-Real-IP",
+            "x-forwarded-for",
+            "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+            "x-original-uri",
+            "cookie",
+        ]
+        .map(str::to_owned)
+        .into(),
         ..Default::default()
     })
     .unwrap()
@@ -28,34 +37,75 @@ fn request() -> NativeHttp1Request {
 }
 
 #[test]
-fn auth_context_currently_falls_back_to_inbound_ip_when_synthesis_is_unavailable() {
+fn auth_context_omits_unavailable_metadata_without_inbound_fallback() {
     let mut request = request();
+    request.headers.clear();
+    request.effective_client_addr = Some("192.0.2.12:1000".parse().unwrap());
+    for name in [
+        "x-real-ip",
+        "X-Real-Ip",
+        "X-Forwarded-For",
+        "x-forwarded-for",
+        "X-Forwarded-Host",
+        "x-forwarded-proto",
+        "x-original-uri",
+    ] {
+        request.headers.push((name.into(), "untrusted".into()));
+    }
+    request.headers.extend([
+        ("Cookie".into(), "a=1".into()),
+        ("cookie".into(), "b=2".into()),
+    ]);
+    let expected = vec![
+        ("X-Forwarded-Proto".to_owned(), "http".to_owned()),
+        ("x-original-uri".into(), "/private".into()),
+        ("cookie".into(), "a=1; b=2".into()),
+    ];
+    assert_eq!(project(&request), expected);
+    request.headers.push(("Host".into(), "".into()));
+    assert_eq!(project(&request), expected);
     request
         .headers
-        .push(("x-real-ip".into(), "192.0.2.123".into()));
-    let input = auth().input(&request);
-    // documented contract: None is treated as permission to copy the original header.
-    assert_eq!(input.headers.len(), 1);
-    input.headers[0]
-        .1
-        .try_with_secret(|value| assert_eq!(value, "192.0.2.123"))
-        .unwrap();
+        .extend([("Host".into(), "a".into()), ("host".into(), "b".into())]);
+    assert_eq!(project(&request), expected);
 }
 
-#[cfg(feature = "privacy-mode")]
+fn project(request: &NativeHttp1Request) -> Vec<(String, String)> {
+    auth()
+        .input(request)
+        .headers
+        .into_iter()
+        .map(|(name, value)| (name, value.try_with_secret(str::to_owned).unwrap()))
+        .collect()
+}
+
 #[test]
-fn privacy_auth_context_currently_copies_allowlisted_inbound_ip_even_with_peer() {
+fn auth_context_uses_transport_not_effective_client_or_forwarded_scheme() {
     let mut request = request();
     request.peer_addr = Some("127.0.0.1:12345".parse().unwrap());
-    request
-        .headers
-        .push(("x-real-ip".into(), "192.0.2.123".into()));
-    let input = auth().input(&request);
-    assert_eq!(input.headers.len(), 1);
-    input.headers[0]
-        .1
-        .try_with_secret(|value| assert_eq!(value, "192.0.2.123"))
-        .unwrap();
+    request.effective_client_addr = Some("192.0.2.12:1000".parse().unwrap());
+    request.downstream_tls = true;
+    for name in [
+        "x-real-ip",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    ] {
+        request.headers.push((name.into(), "untrusted".into()));
+    }
+    let output: std::collections::BTreeMap<_, _> = project(&request).into_iter().collect();
+    for field in ["X-Real-IP", "x-forwarded-for"] {
+        assert_eq!(
+            output.get(field).map(String::as_str),
+            if cfg!(feature = "privacy-mode") {
+                None
+            } else {
+                Some("127.0.0.1")
+            }
+        );
+    }
+    assert_eq!(output["X-Forwarded-Host"], "proxy.test");
+    assert_eq!(output["X-Forwarded-Proto"], "https");
 }
 
 #[test]

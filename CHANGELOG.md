@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- External authorization receives request context from Fluxheim, never from
+  same-named forwarding headers supplied by the client. An auth service that
+  uses peer IP must handle its absence in privacy builds or when no peer is known.
+  See [authorization inputs](docs/guides/external-authorization.md#forward-only-required-context).
+
 - Protected HTTP/1 WebSocket upgrades now require external authorization before
   contacting a static or load-balanced upstream, just like ordinary proxy requests.
   On both paths, only the authorization service can supply allowlisted identity

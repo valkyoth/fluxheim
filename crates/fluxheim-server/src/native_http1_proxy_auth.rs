@@ -119,9 +119,7 @@ impl NativeAuthRequest {
     fn input(&self, request: &NativeHttp1Request) -> NativeAuthRequestInput {
         let mut headers = Vec::new();
         for name in &self.forward_headers {
-            if let Some(value) = native_auth_context_header_value(name, request)
-                .or_else(|| native_request_header_values_joined_for_auth(request, name))
-            {
+            if let Some(value) = native_auth_input_header_value(name, request) {
                 headers.push((name.clone(), SecretString::from_string(value)));
             }
         }
@@ -302,7 +300,9 @@ mod admission_tests {
     }
 }
 
-fn native_auth_context_header_value(name: &str, request: &NativeHttp1Request) -> Option<String> {
+// A reserved context field has exactly one source. Missing context means omit,
+// never look for a similarly named inbound assertion.
+fn native_auth_input_header_value(name: &str, request: &NativeHttp1Request) -> Option<String> {
     if name.eq_ignore_ascii_case("x-original-uri")
         || name.eq_ignore_ascii_case("x-forwarded-uri")
         || name.eq_ignore_ascii_case("x-auth-request-redirect")
@@ -320,9 +320,9 @@ fn native_auth_context_header_value(name: &str, request: &NativeHttp1Request) ->
         }
     }
     if name.eq_ignore_ascii_case("x-forwarded-host") {
-        return native_request_header_values(request, "host")
-            .next()
-            .map(str::to_owned);
+        let mut hosts = native_request_header_values(request, "host");
+        let host = hosts.next()?;
+        return (!host.trim().is_empty() && hosts.next().is_none()).then(|| host.to_owned());
     }
     if name.eq_ignore_ascii_case("x-forwarded-proto") {
         return Some(
@@ -334,7 +334,7 @@ fn native_auth_context_header_value(name: &str, request: &NativeHttp1Request) ->
             .to_owned(),
         );
     }
-    None
+    native_request_header_values_joined_for_auth(request, name)
 }
 
 impl NativeAuthRequest {

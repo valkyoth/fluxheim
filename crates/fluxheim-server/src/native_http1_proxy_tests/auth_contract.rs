@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "auth_context.rs"]
+mod auth_context;
 #[path = "auth_identity.rs"]
 mod auth_identity;
 #[path = "auth_upgrade.rs"]

@@ -27,6 +27,25 @@ async fn protected_router(
     origin: SocketAddr,
     alternate: Option<SocketAddr>,
 ) -> SocketAddr {
+    let router = configured_router(scope, auth, origin, alternate, false);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve_native_http1_listener(
+        listener,
+        DownstreamHttp1Policy::default(),
+        Arc::new(router),
+        std::future::pending(),
+    ));
+    addr
+}
+
+pub(super) fn configured_router(
+    scope: &str,
+    auth: SocketAddr,
+    origin: SocketAddr,
+    alternate: Option<SocketAddr>,
+    trusted_peer: bool,
+) -> crate::NativeHttp1HostRouter {
     let prefix = match scope {
         "proxy" => "",
         "vhosts.proxy" => "[[vhosts]]\nname='app'\nhosts=['proxy.test']\n",
@@ -42,15 +61,18 @@ async fn protected_router(
     let process_dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let process_path = |name: &str| serde_json::to_string(&process_dir.path().join(name)).unwrap();
     let text = format!(
-        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
+        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri','x-forwarded-uri','x-auth-request-redirect','x-forwarded-proto','x-forwarded-host','x-real-ip','x-forwarded-for','x-test-context']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
         process_path("test.pid"),
         process_path("test.upgrade"),
         process_path("test.reload"),
     );
-    let text = text + "required_response_headers=['X-Auth-Request-User']\n";
+    let trusted = if trusted_peer { "'127.0.0.1'" } else { "" };
+    let text = format!(
+        "[server]\ntrusted_proxies=[{trusted}]\n{text}required_response_headers=['X-Auth-Request-User']\n"
+    );
     let config = fluxheim_config::Config::load_snapshot_bytes(text.as_bytes()).unwrap();
     let policy = DownstreamHttp1Policy::default();
-    let router = if alternate.is_some() {
+    if alternate.is_some() {
         #[cfg(not(feature = "load-balancer"))]
         unreachable!();
         #[cfg(feature = "load-balancer")]
@@ -65,16 +87,7 @@ async fn protected_router(
         }
     } else {
         crate::NativeHttp1HostRouter::from_config(&config, policy, 0).unwrap()
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve_native_http1_listener(
-        listener,
-        policy,
-        Arc::new(router),
-        std::future::pending(),
-    ));
-    addr
+    }
 }
 
 #[tokio::test]

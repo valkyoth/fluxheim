@@ -146,17 +146,17 @@ sensitive even when sent to an internal service.
 | Allowlisted name | Current native source |
 | --- | --- |
 | `x-original-uri`, `x-forwarded-uri`, `x-auth-request-redirect` | Current target at the proxy hook, not an absolute login URL |
-| `x-forwarded-host` | Current Host header |
+| `x-forwarded-host` | Current request Host (HTTP/2 authority); omitted if absent, blank or ambiguous. This is a requested hostname, not proof of identity. |
 | `x-forwarded-proto` | Actual downstream TLS flag, `http` or `https` |
 | `x-forwarded-for`, `x-real-ip` | Direct socket peer outside privacy mode, not automatically the forwarded client chain |
 | Other names | Matching request header values |
 
-**Current limitation:** when synthesis is unavailable, the helper falls
-back to inbound values. Tests reproduce missing peer metadata and IP synthesis
-intentionally disabled in privacy mode. Do not allowlist client-IP context in
-privacy mode or trust it as authenticated identity. This is proven at the
-helper boundary; a full public-listener/privacy-path reproduction remains a
-correction requirement.
+Fluxheim never copies client-supplied values of these seven context headers.
+For example, behind a trusted reverse proxy, both IP headers identify the
+proxy connected to Fluxheim, not the browser named in the forwarding chain.
+If there is no peer address, or the build enables privacy mode, neither IP
+header is sent. Configure your auth service to handle missing context explicitly.
+This rule does not redact other allowlisted application headers or cookies.
 
 ## Options And Transport
 
