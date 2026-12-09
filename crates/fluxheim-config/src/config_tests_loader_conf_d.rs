@@ -124,6 +124,7 @@ fn conf_d_proxy_nested_fragments_merge_without_replacing_security_policy() {
         r#"
             [proxy.auth_request]
             read_timeout_secs = 7
+            required_response_headers = ["X-User"]
 
             [proxy.mirror]
             timeout_secs = 4
@@ -144,6 +145,10 @@ fn conf_d_proxy_nested_fragments_merge_without_replacing_security_policy() {
     );
     assert_eq!(config.proxy.auth_request.forward_headers, ["x-request-id"]);
     assert_eq!(config.proxy.auth_request.allow_response_headers, ["x-user"]);
+    assert_eq!(
+        config.proxy.auth_request.required_response_headers,
+        ["X-User"]
+    );
     assert_eq!(config.proxy.auth_request.connect_timeout_secs, 2);
     assert_eq!(config.proxy.auth_request.read_timeout_secs, 7);
 

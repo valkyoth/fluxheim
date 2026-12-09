@@ -47,6 +47,20 @@ pub fn native_cache_representation(
     }
     let mut writer = DigestWriter(Sha256::new());
     writer.0.update(b"fluxheim-representation-v2\0");
+    // Do not recover identity variants written under the former header ownership rules.
+    let owns_identity = |proxy: &fluxheim_config::ProxyConfig| {
+        proxy.auth_request.enabled && !proxy.auth_request.allow_response_headers.is_empty()
+    };
+    if owns_identity(&config.proxy)
+        || config.vhosts.iter().any(|v| {
+            owns_identity(&v.proxy)
+                || v.routes
+                    .iter()
+                    .any(|r| r.proxy.as_ref().is_some_and(owns_identity))
+        })
+    {
+        writer.0.update(b"auth-output-ownership-v1\0");
+    }
     // Configuration maps are ordered. Stream into the digest instead of keeping
     // a serialized copy of injected credentials in another allocation.
     serde_json::to_writer(&mut writer, &normalized)

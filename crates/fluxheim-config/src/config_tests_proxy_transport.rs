@@ -36,6 +36,36 @@ fn rejects_invalid_proxy_upstream_tls_material_policy() {
 }
 
 #[test]
+fn identity_cache_requires_complete_variance_in_each_proxy_scope() {
+    for (prefix, scope) in [
+        ("", ""),
+        ("[[vhosts]]\nname='app'\nhosts=['app.test']\n", "vhosts."),
+        (
+            "[[vhosts]]\nname='app'\nhosts=['app.test']\n[[vhosts.routes]]\nname='protected'\npath_prefix='/'\n",
+            "vhosts.routes.",
+        ),
+    ] {
+        let text = format!(
+            "{prefix}[{scope}proxy]\nupstream='127.0.0.1:8081'\n[{scope}proxy.auth_request]\nenabled=true\nurl='http://127.0.0.1:8082/check'\nallow_response_headers=['x-user','x-team']\nrequired_response_headers=['X-User']\n[{scope}cache]\nenabled=true\n"
+        );
+        let parse = |fields: &str| {
+            toml::from_str::<Config>(&format!(
+                "{text}vary_request_headers=[{fields}]\n[{scope}cache.memory]\nenabled=true"
+            ))
+            .unwrap()
+        };
+        let bad = parse("'x-user'");
+        let error = bad.validate().unwrap_err();
+        assert!(
+            error.to_string().contains("every auth output"),
+            "{scope}: {error}"
+        );
+        let good = parse("'X-USER','x-team'");
+        good.validate().unwrap();
+    }
+}
+
+#[test]
 fn rejects_invalid_proxy_upstream_policy() {
     let auth_request: Config = toml::from_str(
         r#"

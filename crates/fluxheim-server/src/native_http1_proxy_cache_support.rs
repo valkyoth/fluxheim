@@ -33,7 +33,7 @@ impl NativeHttp1Proxy {
         vhost: &str,
         route: Option<&str>,
     ) -> Result<Self, crate::NativeHttp1ProxyConfigError> {
-        self.cache = NativeProxyMemoryCache::try_from_config_with_metrics(cache, vhost, route)?;
+        self.attach_proxy_cache(cache, vhost, route)?;
         Ok(self)
     }
 
@@ -45,8 +45,24 @@ impl NativeHttp1Proxy {
         representation: &[u8; 32],
     ) -> Result<Self, crate::NativeHttp1ProxyConfigError> {
         let cache = crate::native_representation_cache_config(cache, representation, vhost, route);
-        self.cache = NativeProxyMemoryCache::try_from_config_with_metrics(&cache, vhost, route)?;
+        self.attach_proxy_cache(&cache, vhost, route)?;
         Ok(self)
+    }
+
+    fn attach_proxy_cache(
+        &mut self,
+        cache: &CacheConfig,
+        vhost: &str,
+        route: Option<&str>,
+    ) -> Result<(), crate::NativeHttp1ProxyConfigError> {
+        #[cfg(feature = "auth-request")]
+        if self.auth_request.as_ref().is_some_and(|auth| {
+            !fluxheim_config::AuthRequestConfig::cache_compatible(auth.output_headers(), cache)
+        }) {
+            return Err(crate::NativeHttp1ProxyConfigError::CachePolicy);
+        }
+        self.cache = NativeProxyMemoryCache::try_from_config_with_metrics(cache, vhost, route)?;
+        Ok(())
     }
 }
 

@@ -16,6 +16,7 @@ pub(crate) struct NativeAuthRequest {
     url: String,
     forward_headers: Vec<String>,
     allow_response_headers: Vec<String>,
+    required_response_headers: Vec<String>,
     timeout: Duration,
     max_response_bytes: u64,
     max_in_flight: usize,
@@ -28,6 +29,7 @@ impl PartialEq for NativeAuthRequest {
         self.url == other.url
             && self.forward_headers == other.forward_headers
             && self.allow_response_headers == other.allow_response_headers
+            && self.required_response_headers == other.required_response_headers
             && self.timeout == other.timeout
             && self.max_response_bytes == other.max_response_bytes
             && self.max_in_flight == other.max_in_flight
@@ -57,10 +59,12 @@ impl NativeAuthRequest {
         if !config.enabled {
             return None;
         }
+        config.validate("proxy.auth_request").ok()?;
         Some(Self {
             url: config.url.clone()?,
             forward_headers: config.forward_headers.clone(),
             allow_response_headers: config.allow_response_headers.clone(),
+            required_response_headers: config.required_response_headers.clone(),
             timeout: Duration::from_secs(
                 config
                     .connect_timeout_secs
@@ -160,7 +164,7 @@ impl NativeAuthRequest {
                 ));
             }
             return Ok(NativeAuthRequestDecision::Allow {
-                headers: self.allowed_response_headers(&response),
+                headers: self.allowed_response_headers(&response)?,
             });
         }
         let body = response
@@ -186,26 +190,48 @@ impl NativeAuthRequest {
     fn allowed_response_headers(
         &self,
         response: &ureq::http::Response<ureq::Body>,
-    ) -> Vec<(String, SecretString)> {
-        response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                if !self
-                    .allow_response_headers
+    ) -> std::io::Result<Vec<(String, SecretString)>> {
+        let mut output = Vec::new();
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid authorization output",
+            )
+        };
+        for name in &self.allow_response_headers {
+            let mut values = response.headers().get_all(name).iter();
+            let Some(value) = values.next() else {
+                if self
+                    .required_response_headers
                     .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(name.as_str()))
+                    .any(|field| field.eq_ignore_ascii_case(name))
                 {
-                    return None;
+                    return Err(invalid());
                 }
-                value.to_str().ok().map(|value| {
-                    (
-                        name.as_str().to_ascii_lowercase(),
-                        SecretString::from_secret_str(value),
-                    )
+                continue;
+            };
+            let value = value.to_str().map_err(|_| invalid())?.trim();
+            if value.is_empty()
+                || values.next().is_some()
+                || response.headers().get_all("connection").iter().any(|h| {
+                    h.to_str().map_or(true, |v| {
+                        v.split(',')
+                            .any(|token| token.trim().eq_ignore_ascii_case(name))
+                    })
                 })
-            })
-            .collect()
+            {
+                return Err(invalid());
+            }
+            output.push((
+                name.to_ascii_lowercase(),
+                SecretString::from_secret_str(value),
+            ));
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn output_headers(&self) -> &[String] {
+        &self.allow_response_headers
     }
 }
 

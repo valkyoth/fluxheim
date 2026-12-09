@@ -28,8 +28,51 @@ authorization independently at the origin.
 Names in `allow_response_headers` belong to the authorization service. After
 an allow, Fluxheim removes all incoming copies of those names from request
 headers and trailers, including on an upgrade. If a 204 reply contains no
-identity, the origin receives none. An origin that requires a named user must
-reject a missing identity; a successful decision alone does not name a user.
+identity, the origin receives none. On a protected proxy, proxy header-policy
+set/append/remove operations cannot replace those outputs.
+
+To require a named user, put the field in **both** lists:
+
+```toml
+[vhosts.routes.proxy.auth_request]
+enabled = true
+url = "http://127.0.0.1:9002/check"
+forward_headers = ["authorization"]
+allow_response_headers = ["x-auth-request-user", "x-auth-request-team"]
+required_response_headers = ["x-auth-request-user"]
+```
+
+In this example a successful reply must include one nonblank user; the team
+can be omitted. An unusable 2xx reply (missing required field, blank, repeated,
+non-text or connection-specific output) returns 502, without contacting the
+origin or serving a cache hit. The authorizer should send 401 or 403 for an
+ordinary denial. Fluxheim treats each returned field as one opaque value; the
+application and authorizer must agree on its meaning. Incoming credentials are
+still available to the auth call if explicitly listed in `forward_headers`.
+Use application metadata names, not protocol, forwarding or proxy-owned fields.
+A downstream `Connection` option nominating an output is rejected with 400.
+
+### Caching Personalized Responses
+
+Leave caching disabled for private pages unless the application explicitly
+supports caching. When caching is enabled on an identity-producing proxy,
+list **every** auth output in that scope's `vary_request_headers`, and leave
+peer fill off. Otherwise Fluxheim rejects the configuration. For the route
+above, an opt-in memory cache would look like:
+
+```toml
+[vhosts.routes.cache]
+enabled = true
+vary_request_headers = ["x-auth-request-user", "x-auth-request-team"]
+[vhosts.routes.cache.memory]
+enabled = true
+```
+
+Authorization still runs on hits. The final authenticated values (including an
+absent optional value) select the variant; normal cache admission and credential
+bypass rules still apply. Include any *other* inputs that change the response as
+well. Existing persistent caches under configurations with auth outputs start
+cold on upgrade; old files are not erased.
 
 ## Configure A Protected Application
 
@@ -127,6 +170,7 @@ a vhost fallback proxy policy protects every explicit route.
 | `url` | absent | Absolute HTTP(S) endpoint with path; no userinfo/query/fragment |
 | `forward_headers` | empty | At most 32 distinct case-insensitive names sent to auth |
 | `allow_response_headers` | empty | At most 32 distinct names copied from successful replies to the origin request |
+| `required_response_headers` | empty | Distinct subset of the output allowlist that must be present in a successful reply |
 | `connect_timeout_secs` | 2 | Positive seconds, at most 86400; combined-deadline caveat below |
 | `read_timeout_secs` | 5 | Positive seconds, at most 86400; combined-deadline caveat below |
 | `max_response_bytes` | 64 KiB | Body limit, 1 byte through 1 MiB; integer or size string |

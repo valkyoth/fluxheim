@@ -2395,6 +2395,9 @@ Any 2xx auth response allows the request and headers listed in
 of those names are removed even if the successful auth reply contains none.
 This applies equally to WebSocket handshakes. 4xx/5xx auth
 responses stop the request and return the auth status with a bounded text body.
+To require an identity on 2xx, list it in both `allow_response_headers` and
+`required_response_headers`. Missing required or ambiguous output returns
+502. For cached routes see [identity variants](../guides/external-authorization.md#caching-personalized-responses).
 Other auth statuses are treated as a gateway-side auth failure. The hook can be
 configured globally, per vhost proxy, or per route proxy block.
 Auth connect/read timeout fields currently form one global deadline equal to

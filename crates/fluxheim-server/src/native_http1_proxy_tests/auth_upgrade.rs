@@ -47,6 +47,7 @@ async fn protected_router(
         process_path("test.upgrade"),
         process_path("test.reload"),
     );
+    let text = text + "required_response_headers=['X-Auth-Request-User']\n";
     let config = fluxheim_config::Config::load_snapshot_bytes(text.as_bytes()).unwrap();
     let policy = DownstreamHttp1Policy::default();
     let router = if alternate.is_some() {
@@ -101,6 +102,7 @@ async fn protected_websocket_at_each_scope_requires_allow_and_relays_identity_an
             let worker = tokio::spawn(async move {
                 for response in [
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno",
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
                     "HTTP/1.1 204 No Content\r\nX-Auth-Request-User: alice\r\nConnection: close\r\n\r\n",
                 ] {
                     let (mut client, _) = auth.accept().await.unwrap();
@@ -140,6 +142,8 @@ async fn protected_websocket_at_each_scope_requires_allow_and_relays_identity_an
                 denied.starts_with("HTTP/1.1 401 ") && denied.ends_with("no"),
                 "{denied}"
             );
+            let missing = exchange(addr, upgrade.as_bytes()).await;
+            assert!(missing.starts_with("HTTP/1.1 502 "), "{missing}");
             let allowed = exchange(addr, upgrade.as_bytes()).await;
             assert!(
                 allowed.starts_with("HTTP/1.1 101 ") && allowed.ends_with("pong"),

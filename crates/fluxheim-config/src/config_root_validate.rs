@@ -73,6 +73,22 @@ impl Config {
         self.proxy.validate()?;
         self.compression.validate()?;
         self.cache.validate("cache")?;
+        self.proxy
+            .auth_request
+            .validate_cache(&self.cache, "proxy.auth_request")?;
+        for vhost in &self.vhosts {
+            vhost
+                .proxy
+                .auth_request
+                .validate_cache(&vhost.cache, "vhosts.proxy.auth_request")?;
+            for route in &vhost.routes {
+                if let (Some(proxy), Some(cache)) = (&route.proxy, &route.cache) {
+                    proxy
+                        .auth_request
+                        .validate_cache(cache, "vhosts.routes.proxy.auth_request")?;
+                }
+            }
+        }
         self.cache_purger.validate()?;
         self.web.validate()?;
         self.geoip.validate()?;

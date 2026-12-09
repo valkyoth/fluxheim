@@ -93,6 +93,16 @@ impl NativeRouteRequestHeaderPolicy {
         request: &mut NativeHttp1Request,
         context: Option<&RouteCaptures<'_>>,
     ) -> bool {
+        self.apply_except(request, context, &[])
+    }
+
+    pub(crate) fn apply_except(
+        &self,
+        request: &mut NativeHttp1Request,
+        context: Option<&RouteCaptures<'_>>,
+        owned: &[String],
+    ) -> bool {
+        let is_owned = |name: &str| owned.iter().any(|field| field.eq_ignore_ascii_case(name));
         if !self.enabled {
             #[cfg(feature = "privacy-mode")]
             strip_spoofable_client_ip_headers(request);
@@ -101,11 +111,17 @@ impl NativeRouteRequestHeaderPolicy {
         #[cfg(not(feature = "privacy-mode"))]
         self.apply_forwarded_headers(request);
         for name in &self.unset {
+            if is_owned(name) {
+                continue;
+            }
             request
                 .headers
                 .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
         }
         for (name, value) in &self.set {
+            if is_owned(name) {
+                continue;
+            }
             request
                 .headers
                 .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
@@ -117,6 +133,9 @@ impl NativeRouteRequestHeaderPolicy {
             }
         }
         for (name, value) in &self.append {
+            if is_owned(name) {
+                continue;
+            }
             let Some(value) = render_native_request_header_template(value, request, context) else {
                 return false;
             };

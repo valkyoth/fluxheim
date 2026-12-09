@@ -156,6 +156,7 @@ pub(crate) fn proxy_requires_auth_request(proxy: &fluxheim_config::ProxyConfig) 
         || proxy.auth_request.url.is_some()
         || !proxy.auth_request.forward_headers.is_empty()
         || !proxy.auth_request.allow_response_headers.is_empty()
+        || !proxy.auth_request.required_response_headers.is_empty()
 }
 
 pub(crate) fn proxy_requires_advanced_upstream_transport(

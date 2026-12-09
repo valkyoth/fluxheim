@@ -65,7 +65,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
                 )
                 .await;
             }
-            if !self.request_headers.apply(&mut request, None) {
+            if !self.apply_proxy_headers(&mut request) {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     &mut stream,
                     400,
@@ -87,6 +87,24 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
 }
 
 impl NativeHttp1Proxy {
+    fn apply_proxy_headers(&self, request: &mut NativeHttp1Request) -> bool {
+        #[cfg(feature = "auth-request")]
+        if let Some(auth) = &self.auth_request {
+            let owned = auth.output_headers();
+            return self.request_headers.apply_except(request, None, owned)
+                && !request
+                    .headers
+                    .iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
+                    .flat_map(|(_, v)| v.split(','))
+                    .any(|token| {
+                        owned
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(token.trim()))
+                    });
+        }
+        self.request_headers.apply(request, None)
+    }
     #[cfg(feature = "wasm")]
     pub(crate) async fn handle_with_wasm_hooks(
         &self,
@@ -176,7 +194,7 @@ impl NativeHttp1Proxy {
             .compression
             .as_ref()
             .map(|_| request.metadata_snapshot());
-        if !self.request_headers.apply(&mut request, None) {
+        if !self.apply_proxy_headers(&mut request) {
             return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                 .close_connection();
         }

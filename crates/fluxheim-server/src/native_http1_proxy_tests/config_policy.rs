@@ -66,6 +66,23 @@ fn native_proxy_config_accepts_scoped_dynamic_dns_load_balance_policy() {
 }
 
 #[test]
+#[cfg(not(feature = "auth-request"))]
+fn native_proxy_requires_auth_feature_for_required_output_policy() {
+    let proxy = fluxheim_config::ProxyConfig {
+        upstream: Some("127.0.0.1:3000".into()),
+        auth_request: fluxheim_config::AuthRequestConfig {
+            required_response_headers: vec!["x-user".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        NativeHttp1Proxy::from_proxy_config(&proxy, DownstreamHttp1Policy::default()),
+        Err(NativeHttp1ProxyConfigError::AuthRequest)
+    );
+}
+
+#[test]
 fn native_proxy_config_rejects_unsupported_proxy_policy_layers() {
     let proxy = fluxheim_config::ProxyConfig {
         upstream: Some("127.0.0.1:3000".to_owned()),

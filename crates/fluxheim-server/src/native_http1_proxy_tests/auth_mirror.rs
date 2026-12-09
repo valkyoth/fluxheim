@@ -183,6 +183,7 @@ async fn native_proxy_auth_request_allows_and_injects_response_headers() {
                 "cookie".to_owned(),
             ],
             allow_response_headers: vec!["x-auth-request-user".to_owned()],
+            required_response_headers: vec!["X-Auth-Request-User".to_owned()],
             connect_timeout_secs: 1,
             read_timeout_secs: 1,
             max_response_bytes: fluxheim_config::ByteSize::from_bytes(1024),

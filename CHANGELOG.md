@@ -15,6 +15,10 @@ behavior when the change improves security or project direction.
   contacting a static or load-balanced upstream, just like ordinary proxy requests.
   On both paths, only the authorization service can supply allowlisted identity
   headers; a missing value no longer falls back to the client's value.
+  Auth can require named outputs with `required_response_headers`. Existing
+  identity-producing configurations with a shared cache must vary on all auth
+  outputs and disable peer fill, or disable that cache. Empty or repeated auth
+  output values no longer pass as identity.
   See [WebSocket upgrades](docs/guides/external-authorization.md#websocket-upgrades).
 
 - Configuration files and fragment directories now require trusted filesystem
