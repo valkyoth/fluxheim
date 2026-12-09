@@ -37,7 +37,7 @@ def prepare(source, public, origin, auth, mirror):
 
 
 @contextmanager
-def fixture(kind):
+def fixture(kind, release_stall=None):
     events = queue.Queue(maxsize=32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -61,6 +61,9 @@ def fixture(kind):
                     status, payload, extra = 302, b"login", {"Location": "/not-followed"}
                 elif mode == "Bearer oversize":
                     status, payload = 200, b"x" * 1025
+                elif mode == "Bearer stall" and release_stall is not None:
+                    release_stall.wait(timeout=10)
+                    return
             elif kind == "mirror":
                 status, payload = 503, b"shadow failure"
             self.send_response(status)
@@ -188,7 +191,8 @@ def main():
                     conn.close()
         print("proxy hooks: TLS auth context: ok")
         return
-    with fixture("origin") as (origin, origins), fixture("auth") as (auth, auths), fixture("mirror") as (mirror, mirrors):
+    release_stall = threading.Event()
+    with fixture("origin") as (origin, origins), fixture("auth", release_stall) as (auth, auths), fixture("mirror") as (mirror, mirrors):
         with gateway("auth.toml", origin, auth, mirror) as port:
             status, _ = request(port, "/private?x=1", headers={
                 "Authorization": "Bearer allow", "X-Auth-Request-User": "attacker",
@@ -199,6 +203,12 @@ def main():
             assert event["method"] == "GET" and event["path"] == "/check"
             assert lower(event)["x-original-uri"] == "/private?x=1"
             assert "x-secret" not in lower(event)
+            try:
+                assert request(port, "/private", headers={"Authorization": "Bearer stall"})[0] == 502
+            finally:
+                release_stall.set()
+            assert lower(auths.get(timeout=3))["authorization"] == "Bearer stall"
+            assert origins.empty(), "timed-out authorization reached origin"
             for mode, expected in (("deny", 403), ("redirect", 500), ("oversize", 502)):
                 assert request(port, "/private", headers={"Authorization": f"Bearer {mode}"})[0] == expected
                 auths.get(timeout=3)
@@ -231,7 +241,7 @@ def main():
             assert origins.get(timeout=3)["bytes"] == 4
             shadow = mirrors.get(timeout=3)
             assert shadow["path"] == "/shadow/body-get" and shadow["bytes"] == 0
-        print("proxy hooks: 6 auth and 4 mirror live cases: ok")
+        print("proxy hooks: 7 auth and 4 mirror live cases: ok")
 
 
 if __name__ == "__main__":

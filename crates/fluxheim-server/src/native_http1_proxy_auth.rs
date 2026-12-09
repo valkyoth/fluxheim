@@ -17,7 +17,8 @@ pub(crate) struct NativeAuthRequest {
     forward_headers: Vec<String>,
     allow_response_headers: Vec<String>,
     required_response_headers: Vec<String>,
-    timeout: Duration,
+    connect_timeout: Duration,
+    read_timeout: Duration,
     max_response_bytes: u64,
     max_in_flight: usize,
     inflight: Arc<tokio::sync::Semaphore>,
@@ -30,7 +31,8 @@ impl PartialEq for NativeAuthRequest {
             && self.forward_headers == other.forward_headers
             && self.allow_response_headers == other.allow_response_headers
             && self.required_response_headers == other.required_response_headers
-            && self.timeout == other.timeout
+            && self.connect_timeout == other.connect_timeout
+            && self.read_timeout == other.read_timeout
             && self.max_response_bytes == other.max_response_bytes
             && self.max_in_flight == other.max_in_flight
     }
@@ -65,11 +67,8 @@ impl NativeAuthRequest {
             forward_headers: config.forward_headers.clone(),
             allow_response_headers: config.allow_response_headers.clone(),
             required_response_headers: config.required_response_headers.clone(),
-            timeout: Duration::from_secs(
-                config
-                    .connect_timeout_secs
-                    .saturating_add(config.read_timeout_secs),
-            ),
+            connect_timeout: Duration::from_secs(config.connect_timeout_secs),
+            read_timeout: Duration::from_secs(config.read_timeout_secs),
             max_response_bytes: config.max_response_bytes.as_u64(),
             max_in_flight: config.max_in_flight,
             inflight: Arc::new(tokio::sync::Semaphore::new(config.max_in_flight)),
@@ -126,16 +125,24 @@ impl NativeAuthRequest {
         NativeAuthRequestInput { headers }
     }
 
+    fn client_config(&self) -> ureq::config::Config {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(self.connect_timeout.saturating_add(self.read_timeout)))
+            .timeout_resolve(Some(self.connect_timeout))
+            .timeout_connect(Some(self.connect_timeout))
+            .timeout_send_request(Some(self.read_timeout))
+            .timeout_recv_response(Some(self.read_timeout))
+            .timeout_recv_body(Some(self.read_timeout))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+    }
+
     fn fetch_decision(
         &self,
         input: &NativeAuthRequestInput,
     ) -> std::io::Result<NativeAuthRequestDecision> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent: ureq::Agent = self.client_config().into();
         let mut builder = agent.get(&self.url).header("cache-control", "no-store");
         for (name, value) in &input.headers {
             builder = value

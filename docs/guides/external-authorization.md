@@ -171,15 +171,17 @@ a vhost fallback proxy policy protects every explicit route.
 | `forward_headers` | empty | At most 32 distinct case-insensitive names sent to auth |
 | `allow_response_headers` | empty | At most 32 distinct names copied from successful replies to the origin request |
 | `required_response_headers` | empty | Distinct subset of the output allowlist that must be present in a successful reply |
-| `connect_timeout_secs` | 2 | Positive seconds, at most 86400; combined-deadline caveat below |
-| `read_timeout_secs` | 5 | Positive seconds, at most 86400; combined-deadline caveat below |
+| `connect_timeout_secs` | 2 | Limit for local DNS resolution, and separately for connection setup (TCP, proxy negotiation and TLS). |
+| `read_timeout_secs` | 5 | Limit for sending the auth GET headers, receiving the response headers, and reading the response body, each measured separately. |
 | `max_response_bytes` | 64 KiB | Body limit, 1 byte through 1 MiB; integer or size string |
 | `max_in_flight` | 64 | Per-instance admission ceiling, 1 through 256 |
 
-**Current limitation:** the timeout fields become a single global deadline
-equal to their sum, not two enforced phase budgets. 1+5 and 5+1 seconds produce
-identical runtime policy. The current deadline is finite; phase enforcement
-requires a separate correction.
+Both values are whole seconds from 1 through 86400. The entire outbound
+exchange also has a deadline equal to their sum, starting at DNS lookup.
+For example, with connect set to 1 and read to 5, a silent TLS handshake
+gets at most one second, and the entire exchange gets at most six. Receiving
+part of a header or body does not restart its timer. A timeout fails closed
+with 502; the application does not receive the request.
 
 Per-instance admission is additionally constrained by the process-wide auth
 ceiling (256) and shared blocking-work budgets (auth class 96). A configured

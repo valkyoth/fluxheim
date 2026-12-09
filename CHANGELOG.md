@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- External authorization now enforces its configured connect and read timeouts
+  for individual phases as well as their sum for the whole call. A slow TLS
+  handshake or response may now fail earlier. See [authorization timeouts](docs/guides/external-authorization.md#options-and-transport).
+
 - External authorization receives request context from Fluxheim, never from
   same-named forwarding headers supplied by the client. An auth service that
   uses peer IP must handle its absence in privacy builds or when no peer is known.

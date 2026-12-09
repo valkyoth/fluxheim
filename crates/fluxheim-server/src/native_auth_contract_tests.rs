@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "native_auth_timeout_tests.rs"]
+mod timeout_tests;
+
 fn auth() -> NativeAuthRequest {
     NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
         enabled: true,
@@ -109,7 +112,7 @@ fn auth_context_uses_transport_not_effective_client_or_forwarded_scheme() {
 }
 
 #[test]
-fn auth_timeout_currently_collapses_phase_budgets() {
+fn auth_timeout_preserves_distinct_phase_budgets_in_transport_policy() {
     let make = |connect_timeout_secs, read_timeout_secs| {
         NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
             enabled: true,
@@ -120,7 +123,15 @@ fn auth_timeout_currently_collapses_phase_budgets() {
         })
         .unwrap()
     };
-    // documented contract: reversing phase budgets produces identical runtime policy.
-    assert_eq!(make(1, 5), make(5, 1));
-    assert_eq!(make(1, 5).timeout, Duration::from_secs(6));
+    assert_ne!(make(1, 5), make(5, 1));
+    for (connect, read) in [(1, 5), (5, 1)] {
+        let deadlines = make(connect, read).client_config().timeouts();
+        let seconds = |n| Some(Duration::from_secs(n));
+        assert_eq!(deadlines.global, seconds(6));
+        assert_eq!(deadlines.resolve, seconds(connect));
+        assert_eq!(deadlines.connect, seconds(connect));
+        assert_eq!(deadlines.send_request, seconds(read));
+        assert_eq!(deadlines.recv_response, seconds(read));
+        assert_eq!(deadlines.recv_body, seconds(read));
+    }
 }

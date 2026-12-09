@@ -2402,8 +2402,10 @@ To require an identity on 2xx, list it in both `allow_response_headers` and
 502. For cached routes see [identity variants](../guides/external-authorization.md#caching-personalized-responses).
 Other auth statuses are treated as a gateway-side auth failure. The hook can be
 configured globally, per vhost proxy, or per route proxy block.
-Auth connect/read timeout fields currently form one global deadline equal to
-their sum, not independently enforced phases.
+The connect timeout caps local DNS resolution and, separately, connection
+setup including TLS. The read timeout caps each of sending GET headers,
+receiving response headers and reading the response body. Their sum caps the
+entire outbound exchange, even when the auth service keeps sending bytes.
 `max_in_flight` bounds active synchronous authorization calls for each
 configured auth service. Fluxheim acquires this permit before submitting work
 to Tokio's blocking pool; saturation fails closed with `503` instead of
