@@ -73,7 +73,7 @@ impl NativeAuthRequest {
             required_response_headers: config.required_response_headers.clone(),
             connect_timeout: Duration::from_secs(config.connect_timeout_secs),
             read_timeout: Duration::from_secs(config.read_timeout_secs),
-            resolver: resolver::AuthResolver::default(),
+            resolver: resolver::AuthResolver::new(config.max_in_flight),
             max_response_bytes: config.max_response_bytes.as_u64(),
             max_in_flight: config.max_in_flight,
             inflight: Arc::new(tokio::sync::Semaphore::new(config.max_in_flight)),
@@ -150,7 +150,7 @@ impl NativeAuthRequest {
         let agent = ureq::Agent::with_parts(
             self.client_config(),
             ureq::unversioned::transport::DefaultConnector::default(),
-            self.resolver,
+            self.resolver.clone(),
         );
         let mut builder = agent.get(&self.url).header("cache-control", "no-store");
         for (name, value) in &input.headers {

@@ -1,6 +1,6 @@
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use tokio::sync::Semaphore;
@@ -8,13 +8,20 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::NextTimeout;
 
 static AUTH_DNS_SLOTS: Semaphore = Semaphore::const_new(16);
+const MAX_SERVICE_DNS_LOOKUPS: usize = 4;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct AuthResolver(&'static Semaphore);
+#[derive(Clone, Debug)]
+pub(super) struct AuthResolver {
+    global: &'static Semaphore,
+    service: Arc<Semaphore>,
+}
 
-impl Default for AuthResolver {
-    fn default() -> Self {
-        Self(&AUTH_DNS_SLOTS)
+impl AuthResolver {
+    pub(super) fn new(max_in_flight: usize) -> Self {
+        Self {
+            global: &AUTH_DNS_SLOTS,
+            service: Arc::new(Semaphore::new(max_in_flight.min(MAX_SERVICE_DNS_LOOKUPS))),
+        }
     }
 }
 
@@ -51,20 +58,26 @@ impl AuthResolver {
         if budget.is_zero() || timeout.after.is_not_happening() {
             return Err(ureq::Error::Timeout(timeout.reason));
         }
-        let permit = self.0.try_acquire().map_err(|_| {
+        let exhausted = |_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "authorization DNS capacity exhausted",
             )
-        })?;
+        };
+        let service = self
+            .service
+            .clone()
+            .try_acquire_owned()
+            .map_err(exhausted)?;
+        let global = self.global.try_acquire().map_err(exhausted)?;
         let (reply, receiver) = mpsc::sync_channel(1);
-        let resolver = *self;
+        let resolver = self.clone();
         std::thread::Builder::new()
             .name("Fluxheim auth DNS".into())
             .spawn(move || {
                 // A timed-out caller cannot cancel getaddrinfo. Charge the worker,
                 // not the caller, until the blocking lookup has actually returned.
-                let _permit = permit;
+                let _permits = (service, global);
                 if start.elapsed() < budget {
                     let result = lookup(target)
                         .map_err(ureq::Error::from)

@@ -14,8 +14,9 @@ behavior when the change improves security or project direction.
 - External authorization now enforces its configured connect and read timeouts
   for individual phases as well as their sum for the whole call. A slow TLS
   handshake or response may now fail earlier. Stalled DNS lookups retain their
-  slots until the OS returns; when all 16 slots are occupied, new authorization
-  calls needing DNS fail with 502. See [authorization timeouts](docs/guides/external-authorization.md#options-and-transport).
+  slots until the OS returns. Each configured auth instance can occupy at most
+  four slots (or its lower `max_in_flight`), out of 16 process-wide. Calls
+  needing DNS fail with 502 when either limit is reached. See [authorization timeouts](docs/guides/external-authorization.md#options-and-transport).
 
 - External authorization receives request context from Fluxheim, never from
   same-named forwarding headers supplied by the client. An auth service that

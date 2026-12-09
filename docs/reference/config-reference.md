@@ -2406,9 +2406,10 @@ The connect timeout caps local DNS resolution and, separately, connection
 setup including TLS. The read timeout caps each of sending GET headers,
 receiving response headers and reading the response body. Their sum caps the
 entire outbound exchange, even when the auth service keeps sending bytes.
-Authorization DNS has a separate process-wide limit of 16 concurrent
-lookups, with no waiting queue. A timed-out OS lookup retains its slot until
-it exits. Exhausting DNS capacity returns 502; numeric endpoints need no
+Authorization DNS has separate limits of `min(max_in_flight, 4)` lookups per
+configured auth instance and 16 across the process, with no waiting queue.
+A timed-out OS lookup retains both slots until it exits. Exhausting either
+DNS limit returns 502; numeric endpoints need no
 local lookup when connected directly.
 `max_in_flight` bounds active synchronous authorization calls for each
 configured auth service. Fluxheim acquires this permit before submitting work

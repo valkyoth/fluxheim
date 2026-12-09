@@ -24,6 +24,10 @@ Internet timeouts or unroutable addresses.
   capacity. A loopback hostname test exercises the actual authorization agent:
   no slot means no authorization; after recovery the service sees its original
   Host header. These tests do not depend on disrupting the machine's DNS.
+- Four timed-out workers shared the quota of one authorizer across request
+  clones. Further calls on that instance could still use a numeric address;
+  another authorizer could resolve a hostname using the remaining process
+  capacity. Releasing the workers restored the first instance's capacity.
 
 ```sh
 cargo test --locked -p fluxheim-server --features auth-request,load-balancer --lib auth_

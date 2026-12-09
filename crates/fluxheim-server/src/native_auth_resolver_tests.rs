@@ -13,6 +13,10 @@ fn deadline(ms: u64) -> NextTimeout {
 #[test]
 fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
     static SLOTS: Semaphore = Semaphore::const_new(2);
+    let resolver = AuthResolver {
+        global: &SLOTS,
+        ..AuthResolver::new(4)
+    };
     let config = Config::default();
     let uri = "https://sidecar.invalid/auth".parse().unwrap();
     let mut releases = Vec::new();
@@ -20,7 +24,7 @@ fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
         let (release, stalled) = mpsc::channel();
         let (started, observed) = mpsc::channel();
         releases.push(release);
-        let error = AuthResolver(&SLOTS)
+        let error = resolver
             .resolve_with(&uri, &config, deadline(250), move |target| {
                 started.send(target).unwrap();
                 stalled.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -35,7 +39,7 @@ fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
     }
     assert_eq!(SLOTS.available_permits(), 0);
     for _ in 0..4 {
-        let error = AuthResolver(&SLOTS)
+        let error = resolver
             .resolve_with(&uri, &config, deadline(1000), |_| {
                 panic!("unexpected lookup")
             })
@@ -46,7 +50,7 @@ fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
         ("http://127.0.0.1/auth", "127.0.0.1:80"),
         ("https://[::1]:9443/auth", "[::1]:9443"),
     ] {
-        let result = AuthResolver(&SLOTS)
+        let result = resolver
             .resolve_with(&url.parse().unwrap(), &config, deadline(1000), |_| {
                 panic!("IP literal used DNS")
             })
@@ -62,7 +66,7 @@ fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let peer = "127.0.0.1:443".parse().unwrap();
-    let result = AuthResolver(&SLOTS)
+    let result = resolver
         .resolve_with(&uri, &config, deadline(1000), move |_| {
             Ok(vec![peer].into_iter())
         })
@@ -71,15 +75,97 @@ fn auth_dns_timeout_retains_capacity_without_queuing_and_recovers() {
 }
 
 #[test]
+fn auth_dns_stalled_service_leaves_capacity_for_another_authorizer() {
+    use super::super::NativeAuthRequest;
+    static GLOBAL: Semaphore = Semaphore::const_new(16);
+    let authorizer = |url: &str, max_in_flight| {
+        let mut auth = NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
+            enabled: true,
+            url: Some(url.to_owned()),
+            max_in_flight,
+            ..Default::default()
+        })
+        .unwrap();
+        auth.resolver.global = &GLOBAL;
+        auth
+    };
+    let slow = authorizer("https://slow.invalid/auth", 64);
+    let other = authorizer("https://healthy.invalid/auth", 1);
+    assert_eq!(slow.resolver.service.available_permits(), 4);
+    assert_eq!(other.resolver.service.available_permits(), 1);
+    let config = Config::default();
+    let uri = slow.url.parse().unwrap();
+    let mut releases = Vec::new();
+    for _ in 0..4 {
+        let (release, stalled) = mpsc::channel();
+        releases.push(release);
+        let error = slow
+            .clone()
+            .resolver
+            .resolve_with(&uri, &config, deadline(500), move |_| {
+                stalled.recv_timeout(Duration::from_secs(12)).unwrap();
+                Ok(Vec::new().into_iter())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ureq::Error::Timeout(ureq::Timeout::Resolve)
+        ));
+    }
+    let error = slow
+        .clone()
+        .resolver
+        .resolve_with(&uri, &config, deadline(1000), |_| {
+            panic!("saturated service dispatched DNS work")
+        })
+        .unwrap_err();
+    assert!(matches!(error, ureq::Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(GLOBAL.available_permits(), 12);
+    let literal = "https://[::1]:9443/auth".parse().unwrap();
+    assert_eq!(
+        slow.resolver
+            .resolve_with(&literal, &config, deadline(1000), |_| {
+                panic!("IP literal used DNS")
+            })
+            .unwrap()[0],
+        "[::1]:9443".parse::<SocketAddr>().unwrap()
+    );
+
+    let peer = "127.0.0.1:443".parse().unwrap();
+    let lookup = move |_: String| Ok(vec![peer].into_iter());
+    assert_eq!(
+        other
+            .resolver
+            .resolve_with(&other.url.parse().unwrap(), &config, deadline(1000), lookup)
+            .unwrap()[0],
+        peer
+    );
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    let start = Instant::now();
+    while slow.resolver.service.available_permits() != 4 || GLOBAL.available_permits() != 16 {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        slow.resolver
+            .resolve_with(&uri, &config, deadline(1000), lookup)
+            .unwrap()[0],
+        peer
+    );
+}
+
+#[test]
 fn auth_dns_results_keep_only_allowed_addresses_within_capacity() {
     let v4: SocketAddr = "127.0.0.1:80".parse().unwrap();
     let v6: SocketAddr = "[::1]:80".parse().unwrap();
-    let result = AuthResolver::default()
+    let result = AuthResolver::new(1)
         .addresses(IpFamily::Ipv6Only, [v4, v6].into_iter().cycle().take(100))
         .unwrap();
     assert_eq!(&result[..], &[v6; 16]);
     assert!(matches!(
-        AuthResolver::default().addresses(IpFamily::Ipv4Only, [v6].into_iter()),
+        AuthResolver::new(1).addresses(IpFamily::Ipv4Only, [v6].into_iter()),
         Err(ureq::Error::HostNotFound)
     ));
 }
@@ -99,8 +185,8 @@ async fn auth_dns_agent_uses_bounded_resolver_and_preserves_hostname() {
         ..Default::default()
     })
     .unwrap();
-    assert!(std::ptr::eq(auth.resolver.0, &AUTH_DNS_SLOTS));
-    auth.resolver = AuthResolver(&SLOTS);
+    assert!(std::ptr::eq(auth.resolver.global, &AUTH_DNS_SLOTS));
+    auth.resolver.global = &SLOTS;
     let fetch = |auth: NativeAuthRequest| {
         tokio::task::spawn_blocking(move || {
             auth.fetch_decision(&NativeAuthRequestInput { headers: vec![] })
@@ -112,6 +198,10 @@ async fn auth_dns_agent_uses_bounded_resolver_and_preserves_hostname() {
         error
             .to_string()
             .contains("authorization DNS capacity exhausted")
+    );
+    assert_eq!(
+        auth.resolver.service.available_permits(),
+        MAX_SERVICE_DNS_LOOKUPS
     );
     drop(occupied);
     let service = async {

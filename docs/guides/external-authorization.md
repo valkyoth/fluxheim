@@ -183,10 +183,15 @@ gets at most one second, and the entire exchange gets at most six. Receiving
 part of a header or body does not restart its timer. A timeout fails closed
 with 502; the application does not receive the request.
 
-At most 16 authorization DNS lookups can run across the process. If the OS
-resolver stalls, a timed-out lookup keeps its slot until the OS returns.
-When all slots are occupied, new calls that need a local lookup fail closed
-with 502 rather than queuing. Numeric addresses bypass DNS; a configured
+Each configured auth instance can use up to four DNS slots (fewer if
+`max_in_flight` is lower), out of 16 shared across the process. For example,
+four stalled lookups in one instance leave 12 slots for other instances.
+Separate configurations for the same hostname do not share an instance limit;
+several stalled instances can still exhaust the global pool.
+
+A timed-out lookup keeps both slots until the OS returns. If either limit
+is reached, new calls needing a lookup fail with 502 rather than queuing.
+Numeric addresses bypass DNS; a configured
 proxy may still need its own hostname resolved. Hostnames continue to be
 resolved on demand and remain the names used for TLS verification.
 
