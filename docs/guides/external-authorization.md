@@ -183,6 +183,13 @@ gets at most one second, and the entire exchange gets at most six. Receiving
 part of a header or body does not restart its timer. A timeout fails closed
 with 502; the application does not receive the request.
 
+At most 16 authorization DNS lookups can run across the process. If the OS
+resolver stalls, a timed-out lookup keeps its slot until the OS returns.
+When all slots are occupied, new calls that need a local lookup fail closed
+with 502 rather than queuing. Numeric addresses bypass DNS; a configured
+proxy may still need its own hostname resolved. Hostnames continue to be
+resolved on demand and remain the names used for TLS verification.
+
 Per-instance admission is additionally constrained by the process-wide auth
 ceiling (256) and shared blocking-work budgets (auth class 96). A configured
 ceiling is not guaranteed available capacity. Blocking calls retain their

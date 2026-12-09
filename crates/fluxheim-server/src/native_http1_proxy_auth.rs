@@ -5,6 +5,9 @@ use sanitization::SecretString;
 
 use crate::NativeHttp1Request;
 
+#[path = "native_auth_resolver.rs"]
+mod resolver;
+
 const MAX_GLOBAL_AUTH_REQUESTS_IN_FLIGHT: usize = 256;
 #[cfg(test)]
 #[path = "native_auth_contract_tests.rs"]
@@ -19,6 +22,7 @@ pub(crate) struct NativeAuthRequest {
     required_response_headers: Vec<String>,
     connect_timeout: Duration,
     read_timeout: Duration,
+    resolver: resolver::AuthResolver,
     max_response_bytes: u64,
     max_in_flight: usize,
     inflight: Arc<tokio::sync::Semaphore>,
@@ -69,6 +73,7 @@ impl NativeAuthRequest {
             required_response_headers: config.required_response_headers.clone(),
             connect_timeout: Duration::from_secs(config.connect_timeout_secs),
             read_timeout: Duration::from_secs(config.read_timeout_secs),
+            resolver: resolver::AuthResolver::default(),
             max_response_bytes: config.max_response_bytes.as_u64(),
             max_in_flight: config.max_in_flight,
             inflight: Arc::new(tokio::sync::Semaphore::new(config.max_in_flight)),
@@ -142,7 +147,11 @@ impl NativeAuthRequest {
         &self,
         input: &NativeAuthRequestInput,
     ) -> std::io::Result<NativeAuthRequestDecision> {
-        let agent: ureq::Agent = self.client_config().into();
+        let agent = ureq::Agent::with_parts(
+            self.client_config(),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            self.resolver,
+        );
         let mut builder = agent.get(&self.url).header("cache-control", "no-store");
         for (name, value) in &input.headers {
             builder = value

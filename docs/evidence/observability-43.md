@@ -17,8 +17,13 @@ Internet timeouts or unroutable addresses.
   the application received nothing, and a later allowed request succeeded.
 - The native server tests ran on Linux, macOS and Windows. The focused
   authorization suite also passed in a non-root Debian container with
-  loopback-only networking. Local DNS and TCP dialing limits are checked in
-  the transport configuration; the tests do not simulate an OS resolver outage.
+  loopback-only networking.
+- A controlled blocking lookup outlived its caller's deadline. With the test
+  slots occupied, additional hostname calls failed without invoking lookup,
+  numeric IPv4/IPv6 still resolved, and releasing the stalled workers restored
+  capacity. A loopback hostname test exercises the actual authorization agent:
+  no slot means no authorization; after recovery the service sees its original
+  Host header. These tests do not depend on disrupting the machine's DNS.
 
 ```sh
 cargo test --locked -p fluxheim-server --features auth-request,load-balancer --lib auth_
