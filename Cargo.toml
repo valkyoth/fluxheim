@@ -304,7 +304,7 @@ sanitization = { version = "2.2.0", features = ["alloc"], optional = true }
 tokio = { version = "1.54.0", default-features = false, features = ["fs", "io-util", "net", "process", "rt", "rt-multi-thread", "signal", "time"], optional = true }
 tokio-openssl = { version = "0.6.5", optional = true }
 tokio-rustls = { version = "0.26.6", optional = true, default-features = false, features = ["logging", "tls12"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", optional = true }
 thiserror = "2.0.21"
 toml = "1.1.8"
