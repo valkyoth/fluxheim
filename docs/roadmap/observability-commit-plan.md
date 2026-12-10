@@ -894,10 +894,32 @@ are verified and disclosure timing is approved. Review guide drafts, examples,
 tests, commit messages and CI artifacts together before publishing; moving the
 queue alone does not sanitize the rest of the worktree.
 
+## Final Planned Commit - ASP.NET Core Reverse Proxy Qualification
+
+Test a real ASP.NET Core application served by Kestrel behind Fluxheim. This
+qualifies reverse proxying, not hosting the .NET runtime inside Fluxheim.
+
+- Run the native Fluxheim candidate and the same small Kestrel app on Linux,
+  macOS Apple Silicon and Windows x64. Pin the supported .NET SDK/runtime
+  for repeatable results. Add a Linux Podman example; it supplements, not
+  replaces, the native runs.
+- Reach the app only through Fluxheim for acceptance requests. Check a page
+  and a JSON POST for the expected status and body. Terminate TLS at Fluxheim
+  and verify that an app-generated absolute redirect uses the public HTTPS
+  scheme and hostname, not Kestrel's private address.
+- Restrict Kestrel to a private endpoint and configure forwarded-header
+  middleware to trust only the intended proxy. Verify that client-supplied
+  forwarding headers cannot change the app's public redirect or client identity.
+  Stop Kestrel, verify a bounded proxy error, then restart it and verify recovery.
+- Publish a runnable configuration and guide with the tested versions,
+  platform results and limitations. Require all three native runs to pass on
+  the candidate before claiming support; do not infer SignalR, Blazor or
+  streaming gRPC support from these HTTP tests.
+
 ## Final Release Gate
 
 This gate follows Commit 13 and every approved correction in the local review
-queue. Finishing documentation alone does not authorize a
+queue, followed by the ASP.NET Core qualification above. Finishing documentation alone does not authorize a
 release. No finding may disappear from the ledger merely because it was deferred.
 
 - Reconcile all finding dispositions and finish missing documentation/example

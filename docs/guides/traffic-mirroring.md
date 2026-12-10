@@ -32,6 +32,12 @@ Binaries require `traffic-mirror`; privacy builds reject enabled mirroring.
 `/asset?q=1` becomes `/shadow/asset?q=1`. The hook sees any route rewrite already
 applied, not necessarily the original browser target.
 
+For example, even with `forward_headers = []`, a mirrored
+`GET /reset?token=example-only` sends `/shadow/reset?token=example-only` to
+the shadow service. The token is in the URL, not a header. Leave mirroring
+disabled on password-reset routes unless the shadow is authorized to receive
+reset tokens, including in its access logs.
+
 Main proxy TLS settings do not configure this separate HTTP client. Use HTTPS
 for remote mirrors. FIPS/ISO-required mode permits only numeric loopback HTTP
 sidecars. See [authorization transport](external-authorization.md#options-and-transport)
