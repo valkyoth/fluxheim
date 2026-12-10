@@ -61,7 +61,7 @@ corrections and qualification; a table entry is not release approval.
 | Response headers, browser policy and redirect/cookie rewriting | Limited | [Response headers and current limits](docs/guides/response-headers.md) |
 | CORS origin allowlists and local preflights | Limited | [CORS and current inheritance/wildcard limits](docs/guides/cors.md) |
 | External authorization subrequests | Limited | [Authorization and current security limits](docs/guides/external-authorization.md) |
-| Opt-in traffic mirroring | Limited | [Sampling and current projection limits](docs/guides/traffic-mirroring.md) |
+| Opt-in traffic mirroring | Limited | [Bodyless requests, header forwarding and sampling](docs/guides/traffic-mirroring.md) |
 | PROXY protocol receive/send | Limited | [HTTP support and HTTPS trust-policy blocker](docs/guides/proxy-protocol.md) |
 | TCP stream proxying, upstream TLS and connection limits | Limited | [TCP streams and current boundaries](docs/guides/tcp-streams.md) |
 | DNS-style UDP forwarding and one-way syslog forwarding | Beta | [UDP setup, limits and restrictions](docs/guides/udp.md) |

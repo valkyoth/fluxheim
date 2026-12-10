@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Traffic mirrors now skip body-bearing or transfer-coded requests instead of
+  sending a misleading empty copy. Explicitly forwarded Cookie fields preserve
+  cookie separators. Framing and mirror-owned fields are never copied, even
+  when allowlisted. The primary request is unchanged.
+
 - External authorization now enforces its configured connect and read timeouts
   for individual phases as well as their sum for the whole call. A slow TLS
   handshake or response may now fail earlier. Stalled DNS lookups retain their

@@ -32,6 +32,9 @@ mod load_balanced_contract_tests;
 #[cfg(feature = "load-balancer")]
 #[path = "native_http1_proxy_tests/load_balanced_retry.rs"]
 mod load_balanced_retry_tests;
+#[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
+#[path = "native_http1_proxy_tests/mirror_http2.rs"]
+mod mirror_http2;
 #[path = "native_http1_proxy_tests/operational_events.rs"]
 mod operational_event_tests;
 #[path = "native_http1_proxy_tests/response_features.rs"]

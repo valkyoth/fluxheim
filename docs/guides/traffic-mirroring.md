@@ -56,17 +56,19 @@ Each caller compares the shared count to its own configured limit, so configure
 consistent limits for a shared destination. A process-wide blocking-work mirror
 class cap of 8 further limits workers. Saturation skips shadow work.
 
-## Current Projection Limits
+## Which Requests Reach The Shadow?
 
-**Current limitation:** The selector checks method but not
-body presence. A GET with a body is selected and mirrored without that body.
-The live harness confirms four bytes at the origin and zero at the shadow.
-Do not treat mirroring as exact request replay or use it to qualify
-body-dependent behavior.
+A selected method is not enough: the completed request must also be bodyless.
+For example, a GET with four bytes of content still goes to the origin with
+all four bytes, but sends **nothing** to the shadow. A single
+`Content-Length: 0` is eligible. Transfer-coded requests (even an empty
+chunked message), declared trailers, and requests carrying trailers are
+skipped. For HTTP/2, empty DATA ending the stream is eligible; nonempty DATA
+is not. These checks do not reject the primary request.
 
-Repeated Cookie fields are also joined with a comma instead of the `; ` used
-by normal/auth paths. Keep credentials/cookies out of `forward_headers`.
-Bodyless admission and faithful allowed-header handling are planned corrections.
+Repeated allowlisted Cookie fields are joined with `; `; other repeated
+allowlisted fields use `, `. Leave credentials out of the allowlist unless
+the shadow is authorized to receive them.
 
 ## Options
 
@@ -90,16 +92,19 @@ Fluxheim adds `Cache-Control: no-store` and internal mirror-marker headers.
 The authenticated marker prevents arbitrary client markers from disabling local
 mirroring. Its secret is per process, not a cross-instance loop protocol. Never
 configure cycles between mirroring gateways. Internal markers are stripped from
-ordinary primary requests in mirror-enabled builds. Do not allowlist marker or
-HTTP framing headers.
+ordinary primary requests in mirror-enabled builds. Even if allowlisted,
+incoming marker fields, Host, Content-Length, Expect, Cache-Control,
+hop-by-hop fields and fields named by Connection or Proxy-Connection are
+not copied. The shadow client constructs its own request.
 
 ## Verify And Troubleshoot
 
 Run the [local hook harness](../../scripts/smoke_proxy_hooks.py) using the build
 command in [external authorization](external-authorization.md#test-the-integration).
 It checks path/query, diagnostic headers, excluded credentials, POST exclusion
-and primary success despite shadow 503. Its body-bearing GET deliberately
-characterizes the open flaw.
+and primary success despite shadow 503. It also checks fixed-length and
+chunked GETs. See [native qualification](../evidence/observability-44.md)
+for HTTP/2 and saturation tests.
 
 | Symptom | Check |
 | --- | --- |
@@ -107,7 +112,7 @@ characterizes the open flaw.
 | Same URL always selected/skipped | Per-key sampling is not a per-request lottery |
 | Different shadow identity/path | Route rewrite, correlation, auth injection, header allowlist |
 | Primary succeeds while shadow fails | Expected; observe the shadow service independently |
-| Empty shadow body | the documented limitation: body-bearing requests are not currently excluded |
+| No shadow for a GET | Check the body, transfer coding and trailers before changing sampling |
 
-These are Linux loopback tests, not native macOS/Windows qualification,
-independent delivery accounting or approval to mirror production traffic.
+These checks do not provide independent delivery accounting or approval to
+mirror production traffic.

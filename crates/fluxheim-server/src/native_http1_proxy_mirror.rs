@@ -79,8 +79,12 @@ impl NativeTrafficMirror {
     }
 
     fn request(&self, request: &NativeHttp1Request) -> Option<NativeTrafficMirrorRequest> {
-        if native_request_has_valid_mirror_marker(request)
-            || !self.methods.iter().any(|method| method == &request.method)
+        if !matches!(
+            request.method.as_str(),
+            "GET" | "HEAD" | "OPTIONS" | "TRACE"
+        ) || !self.methods.iter().any(|method| method == &request.method)
+            || !mirror_bodyless(request)
+            || native_request_has_valid_mirror_marker(request)
             || !native_traffic_mirror_sample_selected(request, self.sample_per_mille)
         {
             return None;
@@ -89,7 +93,12 @@ impl NativeTrafficMirror {
         let url = native_traffic_mirror_url(&self.base_url, path_and_query)?;
         let mut headers = Vec::new();
         for name in &self.forward_headers {
-            if let Some(value) = native_request_header_values_joined(request, name) {
+            if mirror_header_forwardable(request, name)
+                && let Some(value) = fluxheim_headers::join_forwarded_request_header(
+                    name,
+                    native_request_header_values(request, name),
+                )
+            {
                 headers.push((name.clone(), value));
             }
         }
@@ -322,10 +331,48 @@ fn native_request_header_values<'a>(
         .map(|(_, value)| value.as_str())
 }
 
-fn native_request_header_values_joined(request: &NativeHttp1Request, name: &str) -> Option<String> {
-    fluxheim_headers::join_header_values(
-        native_request_header_values(request, name).filter(|value| !value.trim().is_empty()),
-    )
+fn mirror_bodyless(request: &NativeHttp1Request) -> bool {
+    if !request.body.is_empty() || !request.trailers.is_empty() {
+        return false;
+    }
+    let mut seen_length = false;
+    for (name, value) in &request.headers {
+        if name.eq_ignore_ascii_case("transfer-encoding") || name.eq_ignore_ascii_case("trailer") {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if seen_length || value.trim() != "0" {
+                return false;
+            }
+            seen_length = true;
+        }
+    }
+    true
+}
+
+fn mirror_header_forwardable(request: &NativeHttp1Request, name: &str) -> bool {
+    !fluxheim_headers::HOP_BY_HOP_REQUEST_HEADERS
+        .iter()
+        .chain(
+            [
+                "host",
+                "content-length",
+                "expect",
+                "cache-control",
+                "x-fluxheim-mirror",
+                "x-fluxheim-mirror-signature",
+            ]
+            .iter(),
+        )
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        && !request
+            .headers
+            .iter()
+            .filter(|(k, _)| {
+                k.eq_ignore_ascii_case("connection") || k.eq_ignore_ascii_case("proxy-connection")
+            })
+            .flat_map(|(_, v)| v.split(','))
+            .any(|token| name.eq_ignore_ascii_case(token.trim()))
 }
 
 #[cfg(test)]

@@ -272,6 +272,9 @@ jobs:
       - name: Run default tests
         run: cargo test
 
+      - name: Check bodyless traffic mirror eligibility and wire projection
+        run: cargo test --locked -p fluxheim-server --features auth-request,traffic-mirror,fluxheim-config/traffic-mirror,load-balancer --lib mirror
+
       - name: Freeze observability baseline contracts
         run: |
           cargo test --locked -p fluxheim-common fatal::tests

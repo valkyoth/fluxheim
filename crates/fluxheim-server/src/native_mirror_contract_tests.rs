@@ -10,9 +10,8 @@ fn mirror() -> NativeTrafficMirror {
     .unwrap()
 }
 
-#[test]
-fn mirror_currently_selects_body_bearing_get_and_comma_joins_cookies() {
-    let mut request = NativeHttp1Request {
+fn request() -> NativeHttp1Request {
+    NativeHttp1Request {
         method: "GET".into(),
         target: "/shadow".into(),
         peer_addr: None,
@@ -23,16 +22,82 @@ fn mirror_currently_selects_body_bearing_get_and_comma_joins_cookies() {
         geo_context: None,
         version: fluxheim_protocol::Http1Version::Http11,
         headers: vec![("host".into(), "proxy.test".into())],
-        body: crate::NativeHttp1RequestBody::from_vec(b"not-bodyless".to_vec()),
+        body: crate::NativeHttp1RequestBody::empty(),
         trailers: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn mirror_requires_safe_method_and_proven_empty_framing() {
+    let mut policy = mirror();
+    for method in ["GET", "HEAD", "OPTIONS", "TRACE", "POST"] {
+        policy.methods = vec![method.into()];
+        let mut req = request();
+        req.method = method.into();
+        assert_eq!(policy.request(&req).is_some(), method != "POST");
+        req.body = crate::NativeHttp1RequestBody::from_vec(vec![42]);
+        assert!(policy.request(&req).is_none());
+    }
+    let policy = mirror();
+    for fields in [
+        vec![("Transfer-Encoding", "chunked")],
+        vec![("Content-Length", "1")],
+        vec![("content-length", "0"), ("Content-Length", "1")],
+        vec![("content-length", "0, 0")],
+        vec![("Trailer", "x-check")],
+    ] {
+        let mut req = request();
+        req.headers
+            .extend(fields.into_iter().map(|(k, v)| (k.into(), v.into())));
+        assert!(policy.request(&req).is_none());
+    }
+    let mut req = request();
+    req.headers.push(("Content-Length".into(), "0".into()));
+    assert!(policy.request(&req).is_some());
+    req.trailers.push(("x-check".into(), "done".into()));
+    assert!(policy.request(&req).is_none());
+}
+
+#[test]
+fn mirror_projects_only_end_to_end_allowlisted_values() {
+    let mut request = request();
+    let mut policy = mirror();
+    for name in [
+        "Host",
+        "Content-Length",
+        "Cache-Control",
+        "Expect",
+        "Connection",
+        "TE",
+        "X-Fluxheim-Mirror",
+        "X-Fluxheim-Mirror-Signature",
+        "X-Hop",
+        "X-List",
+    ] {
+        policy.forward_headers.push(name.into());
+    }
     request.headers.extend([
         ("cookie".into(), "a=1".into()),
-        ("cookie".into(), "b=2".into()),
+        ("COOKIE".into(), "b=2".into()),
+        ("connection".into(), "close, x-hop".into()),
+        ("x-hop".into(), "ignore".into()),
+        ("Content-Length".into(), "0".into()),
+        ("cache-control".into(), "public".into()),
+        ("expect".into(), "100-continue".into()),
+        ("te".into(), "trailers".into()),
+        ("x-fluxheim-mirror".into(), "1".into()),
+        ("x-fluxheim-mirror-signature".into(), "client".into()),
+        ("x-list".into(), "one".into()),
+        ("x-list".into(), "two".into()),
     ]);
-    // documented contract: projection omits the body instead of rejecting the request.
-    let selected = mirror().request(&request).unwrap();
-    assert_eq!(selected.headers, [("cookie".into(), "a=1, b=2".into())]);
+    let selected = policy.request(&request).unwrap();
+    assert_eq!(
+        selected.headers,
+        [
+            ("cookie".into(), "a=1; b=2".into()),
+            ("X-List".into(), "one, two".into())
+        ]
+    );
 }
 
 #[test]

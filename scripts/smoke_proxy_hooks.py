@@ -231,17 +231,16 @@ def main():
             assert "authorization" not in lower(shadow) and "cookie" not in lower(shadow)
             assert request(port, "/write", "POST", b"data")[0] == 200
             assert origins.get(timeout=3)["bytes"] == 4
-            # A subsequent eligible request drains after any mistakenly queued POST.
-            assert request(port, "/barrier")[0] == 200
+            for path, body, length in (("/body-get", b"body", 4),
+                                       ("/chunked-get", [b"bo", b"dy"], 4),
+                                       ("/empty-chunks", [], 0)):
+                assert request(port, path, body=body)[0] == 200
+                assert origins.get(timeout=3)["bytes"] == length
+            assert request(port, "/barrier", headers={"Content-Length": "0"})[0] == 200
             origins.get(timeout=3)
             assert mirrors.get(timeout=3)["path"] == "/shadow/barrier"
             assert mirrors.empty()
-            # documented contract: characterize the missing bodyless admission check.
-            assert request(port, "/body-get", body=b"body")[0] == 200
-            assert origins.get(timeout=3)["bytes"] == 4
-            shadow = mirrors.get(timeout=3)
-            assert shadow["path"] == "/shadow/body-get" and shadow["bytes"] == 0
-        print("proxy hooks: 7 auth and 4 mirror live cases: ok")
+        print("proxy hooks: 7 auth and 6 mirror live cases: ok")
 
 
 if __name__ == "__main__":

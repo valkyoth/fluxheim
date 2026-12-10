@@ -80,6 +80,18 @@ pub fn join_header_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Opti
     join_header_values_with_separator(values, ", ")
 }
 
+pub fn join_forwarded_request_header<'a>(
+    name: &str,
+    values: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let separator = if name.eq_ignore_ascii_case("cookie") {
+        "; "
+    } else {
+        ", "
+    };
+    join_header_values_with_separator(values.filter(|value| !value.trim().is_empty()), separator)
+}
+
 pub fn join_header_values_with_separator<'a>(
     values: impl IntoIterator<Item = &'a str>,
     separator: &str,

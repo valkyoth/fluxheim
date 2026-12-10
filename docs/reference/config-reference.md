@@ -2443,9 +2443,10 @@ unusable pages fall back to the built-in error. See the
 `[proxy.mirror]` is an opt-in traffic shadowing hook available in binaries
 built with the `traffic-mirror` feature. See the [mirroring guide](../guides/traffic-mirroring.md).
 The selector accepts GET, HEAD, OPTIONS or TRACE and appends the current proxy
-target to `base_url`. It does not currently check body absence; body-bearing
-GETs are mirrored without their body. Repeated allowlisted
-Cookie values also use comma joining rather than cookie delimiters.
+target to `base_url` only for bodyless requests. Nonempty bodies, transfer
+coding or trailers skip the shadow; a single `Content-Length: 0` is eligible.
+Repeated allowlisted Cookie fields use `; `. Transport framing, Host and
+mirror-owned fields are never copied from the inbound request.
 Mirror requests are fire-and-forget:
 timeouts, response statuses, and failures never affect the primary response.
 Only headers listed in `forward_headers` are copied; credentials and cookies are

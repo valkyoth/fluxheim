@@ -414,14 +414,9 @@ fn native_request_header_values_joined_for_auth(
     request: &NativeHttp1Request,
     name: &str,
 ) -> Option<String> {
-    let separator = if name.eq_ignore_ascii_case("cookie") {
-        "; "
-    } else {
-        ", "
-    };
-    fluxheim_headers::join_header_values_with_separator(
-        native_request_header_values(request, name).filter(|value| !value.trim().is_empty()),
-        separator,
+    fluxheim_headers::join_forwarded_request_header(
+        name,
+        native_request_header_values(request, name),
     )
 }
 
