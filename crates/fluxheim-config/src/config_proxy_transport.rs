@@ -112,26 +112,13 @@ fn validate_proxy_upstream_protocol_policy(proxy: &ProxyConfig) -> Result<(), Co
             reason: "requires a configured proxy upstream",
         });
     }
-    if proxy.upstream_h2c_upgrade {
-        if !proxy.has_configured_upstream() {
-            return Err(ConfigError::InvalidProxyUpstreamPolicy {
-                field: "proxy.upstream_h2c_upgrade",
-                reason: "requires a configured proxy upstream",
-            });
-        }
-        if proxy.upstream_tls {
-            return Err(ConfigError::InvalidProxyUpstreamPolicy {
-                field: "proxy.upstream_h2c_upgrade",
-                reason: "is only valid for plaintext upstreams",
-            });
-        }
-        if proxy.upstream_http_version != UpstreamHttpVersion::Http1AndHttp2 {
-            return Err(ConfigError::InvalidProxyUpstreamPolicy {
-                field: "proxy.upstream_h2c_upgrade",
-                reason: "requires upstream_http_version = \"http1-and-http2\"",
-            });
-        }
+    if proxy.upstream_h2c_upgrade && !proxy.has_configured_upstream() {
+        return Err(ConfigError::InvalidProxyUpstreamPolicy {
+            field: "proxy.upstream_h2c_upgrade",
+            reason: "requires a configured proxy upstream",
+        });
     }
+    proxy.validate_upstream_negotiation()?;
     if proxy.websocket && proxy.upstream_http_version != UpstreamHttpVersion::Http1 {
         return Err(ConfigError::InvalidProxyUpstreamPolicy {
             field: "proxy.websocket",
@@ -139,6 +126,36 @@ fn validate_proxy_upstream_protocol_policy(proxy: &ProxyConfig) -> Result<(), Co
         });
     }
     Ok(())
+}
+
+impl ProxyConfig {
+    /// Validate how this upstream chooses its wire protocol, including for direct native builders.
+    pub fn validate_upstream_negotiation(&self) -> Result<(), ConfigError> {
+        if self.upstream_h2c_upgrade && self.upstream_tls {
+            return Err(ConfigError::InvalidProxyUpstreamPolicy {
+                field: "proxy.upstream_h2c_upgrade",
+                reason: "is only valid for plaintext upstreams",
+            });
+        }
+        if self.upstream_h2c_upgrade
+            && self.upstream_http_version != UpstreamHttpVersion::Http1AndHttp2
+        {
+            return Err(ConfigError::InvalidProxyUpstreamPolicy {
+                field: "proxy.upstream_h2c_upgrade",
+                reason: "requires upstream_http_version = \"http1-and-http2\"",
+            });
+        }
+        if self.upstream_http_version == UpstreamHttpVersion::Http1AndHttp2
+            && !self.upstream_tls
+            && !self.upstream_h2c_upgrade
+        {
+            return Err(ConfigError::InvalidProxyUpstreamPolicy {
+                field: "proxy.upstream_http_version",
+                reason: "plaintext http1-and-http2 requires upstream_h2c_upgrade = true; otherwise choose http1 or prior-knowledge http2",
+            });
+        }
+        Ok(())
+    }
 }
 
 fn validate_proxy_upstream_h2_policy(proxy: &ProxyConfig) -> Result<(), ConfigError> {

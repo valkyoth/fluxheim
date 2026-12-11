@@ -2,96 +2,209 @@ use std::{sync::Arc, time::Duration};
 
 use fluxheim_config::{ProxyConfig, UpstreamHttpVersion};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use tokio::{net::TcpListener, sync::Barrier, task::JoinSet, time::timeout};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    task::JoinSet,
+    time::timeout,
+};
 use tokio_rustls::TlsAcceptor;
 
+use crate::native_http1_client_tests::request;
+use crate::native_http1_proxy_tls_tests::native_tls_fixture;
 use crate::{DownstreamHttp1Policy, NativeHttp1Proxy};
 
 #[test]
-fn plaintext_mixed_mode_validates_but_native_builder_rejects_it() {
-    let config = ProxyConfig {
+fn plaintext_mixed_requires_explicit_upgrade_before_dial() {
+    let mut config = ProxyConfig {
         upstream_http_version: UpstreamHttpVersion::Http1AndHttp2,
         ..Default::default()
     };
-    config.validate().unwrap();
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("upstream_h2c_upgrade = true")
+    );
     assert!(
         NativeHttp1Proxy::from_proxy_config(&config, DownstreamHttp1Policy::default()).is_err()
     );
+    config.upstream_h2c_upgrade = true;
+    config.validate().unwrap();
+}
+
+async fn setup(
+    version: UpstreamHttpVersion,
+    alpn: &[u8],
+    idle: usize,
+) -> (NativeHttp1Proxy, TcpListener, TlsAcceptor) {
+    let fixture = native_tls_fixture();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let certs = CertificateDer::pem_slice_iter(fixture.chain_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(fixture.key_pem.as_bytes()).unwrap();
+    let mut tls = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = ProxyConfig {
+        upstream: Some(listener.local_addr().unwrap().to_string()),
+        upstream_tls: true,
+        upstream_sni: Some("localhost".into()),
+        upstream_ca_path: Some(fixture.ca_path.clone()),
+        upstream_http_version: version,
+        upstream_h2_max_streams: Some(1),
+        ..Default::default()
+    };
+    let proxy = NativeHttp1Proxy::from_proxy_config_with_pool_size(
+        &config,
+        DownstreamHttp1Policy::default(),
+        idle,
+    )
+    .unwrap()
+    .unwrap();
+    (proxy, listener, TlsAcceptor::from(Arc::new(tls)))
 }
 
 #[tokio::test]
-async fn mixed_tls_h2_uses_two_connections_despite_one_stream_setting() {
-    timeout(Duration::from_secs(10), async {
-        let fixture = crate::native_http1_proxy_tls_tests::native_tls_fixture();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let certs = CertificateDer::pem_slice_iter(fixture.chain_pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        let key = PrivateKeyDer::from_pem_slice(fixture.key_pem.as_bytes()).unwrap();
-        let mut tls = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .unwrap();
-        tls.alpn_protocols = vec![b"h2".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(tls));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = ProxyConfig {
-            upstream: Some(listener.local_addr().unwrap().to_string()),
-            upstream_tls: true,
-            upstream_sni: Some("localhost".into()),
-            upstream_ca_path: Some(fixture.ca_path.clone()),
-            upstream_http_version: UpstreamHttpVersion::Http1AndHttp2,
-            upstream_h2_max_streams: Some(1),
-            ..Default::default()
-        };
-        let proxy = NativeHttp1Proxy::from_proxy_config(&config, DownstreamHttp1Policy::default())
-            .unwrap()
-            .unwrap();
-        let barrier = Arc::new(Barrier::new(3));
-        // JoinSet aborts remaining work if a bounded assertion fails.
-        let mut clients = JoinSet::new();
-        let mut origins = JoinSet::new();
-        for _ in 0..2 {
-            let upstream = proxy.upstream().clone();
-            clients.spawn(async move {
-                upstream
-                    .send(&mut crate::native_http1_client_tests::request())
+async fn negotiated_and_explicit_h2_share_one_connection_obey_admission_and_recover_after_cancel() {
+    for version in [
+        UpstreamHttpVersion::Http2,
+        UpstreamHttpVersion::Http1AndHttp2,
+    ] {
+        timeout(Duration::from_secs(10), async {
+            let (proxy, listener, tls) = setup(version, b"h2", 0).await;
+            let mut clients = JoinSet::new();
+            let send = || {
+                let upstream = proxy.upstream().clone();
+                async move { upstream.send(&mut request()).await.unwrap().status() }
+            };
+            let first = clients.spawn(send());
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut h2 = h2::server::handshake(tls.accept(socket).await.unwrap())
+                .await
+                .unwrap();
+            let held = h2.accept().await.unwrap().unwrap();
+            clients.spawn(send());
+            tokio::select! {
+                _ = h2.accept() => panic!("second stream admitted while the first is active"),
+                _ = listener.accept() => panic!("opened another connection instead of waiting"),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+            first.abort();
+            assert!(
+                clients
+                    .join_next()
                     .await
                     .unwrap()
-            });
-        }
+                    .unwrap_err()
+                    .is_cancelled()
+            );
+            drop(held);
+            let (_, mut response) = h2.accept().await.unwrap().unwrap();
+            response
+                .send_response(
+                    http::Response::builder().status(204).body(()).unwrap(),
+                    true,
+                )
+                .unwrap();
+            h2.graceful_shutdown();
+            let (status, _) = tokio::join!(
+                clients.join_next(),
+                std::future::poll_fn(|cx| h2.poll_closed(cx))
+            );
+            assert_eq!(status.unwrap().unwrap(), 204);
+        })
+        .await
+        .expect("bounded TLS/H2 test");
+    }
+}
+
+#[tokio::test]
+async fn negotiated_http2_reconnects_after_graceful_goaway() {
+    timeout(Duration::from_secs(10), async {
+        let (proxy, listener, tls) = setup(UpstreamHttpVersion::Http1AndHttp2, b"h2", 1).await;
         for _ in 0..2 {
-            let (stream, _) = listener.accept().await.unwrap();
-            let acceptor = acceptor.clone();
-            let barrier = barrier.clone();
-            origins.spawn(async move {
-                let stream = acceptor.accept(stream).await.unwrap();
-                let mut h2 = h2::server::handshake(stream).await.unwrap();
-                let (_, mut respond) = h2.accept().await.unwrap().unwrap();
-                // Both real origin requests are admitted before either replies.
-                barrier.wait().await;
-                respond
+            let origin = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut h2 = h2::server::handshake(tls.accept(socket).await.unwrap())
+                    .await
+                    .unwrap();
+                let (inbound, mut reply) = h2.accept().await.unwrap().unwrap();
+                assert_eq!(inbound.uri().authority().unwrap().as_str(), "example.test");
+                reply
                     .send_response(
                         http::Response::builder().status(204).body(()).unwrap(),
                         true,
                     )
                     .unwrap();
                 h2.graceful_shutdown();
-                let _ = timeout(
-                    Duration::from_secs(2),
-                    std::future::poll_fn(|cx| h2.poll_closed(cx)),
-                )
-                .await;
-            });
-        }
-        barrier.wait().await;
-        while let Some(result) = clients.join_next().await {
-            assert_eq!(result.unwrap().status(), 204);
-        }
-        while let Some(result) = origins.join_next().await {
-            result.unwrap();
+                // The peer may close the socket as soon as it consumes GOAWAY.
+                let _ = std::future::poll_fn(|cx| h2.poll_closed(cx)).await;
+            };
+            let mut outbound = request();
+            let (response, _) = tokio::join!(proxy.upstream().send(&mut outbound), origin);
+            assert_eq!(response.unwrap().status(), 204);
         }
     })
     .await
-    .expect("mixed-mode contract must complete within ten seconds");
+    .expect("bounded GOAWAY recovery test");
+}
+
+#[tokio::test]
+async fn negotiated_http1_reuses_only_keepalive_connections() {
+    timeout(Duration::from_secs(10), async {
+        let (proxy, listener, tls) =
+            setup(UpstreamHttpVersion::Http1AndHttp2, b"http/1.1", 1).await;
+        let client = async {
+            for _ in 0..3 {
+                assert_eq!(
+                    proxy
+                        .upstream()
+                        .send(&mut request())
+                        .await
+                        .unwrap()
+                        .status(),
+                    204
+                );
+            }
+        };
+        let origin = async {
+            for requests in [2, 1] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(tls.accept(socket).await.unwrap());
+                for index in 0..requests {
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let connection = if index + 1 == requests {
+                        "close"
+                    } else {
+                        "keep-alive"
+                    };
+                    stream
+                        .get_mut()
+                        .write_all(
+                            format!("HTTP/1.1 204 No Content\r\nConnection: {connection}\r\n\r\n")
+                                .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    stream.get_mut().flush().await.unwrap();
+                }
+            }
+        };
+        tokio::join!(client, origin);
+    })
+    .await
+    .expect("bounded negotiated HTTP/1 reuse test");
 }

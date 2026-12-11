@@ -190,7 +190,7 @@ impl NativeHttp1Upstream {
         Ok(())
     }
 
-    async fn send_on_pooled_stream(
+    pub(super) async fn send_on_pooled_stream(
         &self,
         stream: &mut NativeHttp1Stream,
         request: &NativeHttp1Request,
@@ -227,6 +227,14 @@ impl NativeHttp1Upstream {
         &self,
         request: &NativeHttp1Request,
     ) -> Result<(NativeHttp1Stream, bool), NativeHttp1Error> {
+        if let Some(stream) = self.take_idle_http1().await {
+            return Ok((stream, true));
+        }
+        let stream = self.connect_stream(request).await?;
+        Ok((stream, false))
+    }
+
+    pub(super) async fn take_idle_http1(&self) -> Option<NativeHttp1Stream> {
         let now = Instant::now();
         let mut idle = self.pool.idle.lock().await;
         while let Some(connection) = idle.pop() {
@@ -235,14 +243,12 @@ impl NativeHttp1Upstream {
             }) {
                 continue;
             }
-            return Ok((connection.stream, true));
+            return Some(connection.stream);
         }
-        drop(idle);
-        let stream = self.connect_stream(request).await?;
-        Ok((stream, false))
+        None
     }
 
-    async fn return_connection(&self, stream: NativeHttp1Stream) {
+    pub(super) async fn return_connection(&self, stream: NativeHttp1Stream) {
         let mut idle = self.pool.idle.lock().await;
         if idle.len() < self.pool.max_idle {
             idle.push(IdleNativeHttp1Connection {

@@ -57,8 +57,8 @@ route fields:
 
 Validation requires a proxy action with `http2` or `http1-and-http2`, and rejects
 explicitly enabled route caching. Prefer explicit `http2` for known RPC origins;
-mixed-mode fallback does not guarantee an HTTP/2 connection and has the pooling
-limits described in [reverse proxy](reverse-proxy.md). Disable response caching
+mixed-mode fallback permits an HTTP/1 origin connection, which cannot carry
+native gRPC. See [reverse proxy](reverse-proxy.md) for pool limits. Disable response caching
 at all applicable scopes, not just on the route.
 
 No separate `grpc` Cargo feature is needed for this route filter. Use a proxy

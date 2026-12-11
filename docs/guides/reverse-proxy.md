@@ -75,9 +75,9 @@ HTTP request deadlines, connection pooling or HTTP/2 PINGs.
 | `http1` (default) | HTTP/1.1 origin requests; reusable idle connections when enabled |
 | `http2`, no TLS | Cleartext HTTP/2 prior knowledge; origin must explicitly support it |
 | `http2`, TLS | HTTP/2 using the selected TLS backend; configure verification and SNI |
-| `http1-and-http2`, TLS | ALPN chooses H2 or HTTP/1.1; currently a fresh connection per request |
+| `http1-and-http2`, TLS | ALPN chooses H2 or HTTP/1.1; reuse follows the negotiated protocol |
 | `http1-and-http2`, plaintext, `upstream_h2c_upgrade = true` | An `OPTIONS *` upgrade probe; H2 when accepted, eligible failures fall back on a fresh HTTP/1 connection |
-| `http1-and-http2`, plaintext, upgrade disabled | Currently rejected by the native builder, despite passing general config validation; use `http1` instead |
+| `http1-and-http2`, plaintext, upgrade disabled | Rejected at config validation; use `http1`, prior-knowledge `http2` or enable h2c upgrade |
 
 For a known H2 origin:
 
@@ -89,13 +89,13 @@ upstream_h2_max_streams = 64
 upstream_h2_ping_interval_secs = 30
 ```
 
-`upstream_h2_max_streams` accepts 1-1024. In explicit H2 mode it controls a
-shared upstream stream semaphore; waiting for capacity uses `read_timeout_secs`.
-The default native H2 limit is 32. The peer's own H2 limits still apply.
-Mixed TLS mode does not use this shared
-pool/semaphore: setting it to 1 is **not** a one-request-per-origin admission
-limit across fresh connections. This mode/pooling discrepancy is the documented limitation,
-queued for correction, not fixed by this guide. H2 PING is opt-in; it is not an
+`upstream_h2_max_streams` accepts 1-1024 (default 32). In explicit H2 mode
+and when ALPN selects H2, it limits active streams per upstream transport pool,
+including across reconnects. Waiting uses `read_timeout_secs`. Independent
+routes or pools pointing at the same origin do not share a global quota.
+The peer's own H2 limits still apply. If ALPN selects HTTP/1.1, the HTTP/1
+idle settings govern reuse instead; they do not cap active requests.
+H2 PING is opt-in; it is not an
 application health check. Neither H2 setting is valid with `http1`.
 
 ## Set Deadlines Deliberately

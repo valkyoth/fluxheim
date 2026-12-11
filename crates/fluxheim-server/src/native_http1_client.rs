@@ -11,6 +11,7 @@ use crate::{DownstreamHttp1Policy, DownstreamHttp2Policy, NativeHttp1Error};
 mod http1_io;
 mod http2;
 mod http2_send;
+mod mixed;
 mod pool;
 mod request;
 mod socket;
@@ -183,6 +184,11 @@ impl NativeHttp1Upstream {
 
     pub fn with_authority(mut self, authority: impl Into<String>) -> Self {
         self.authority = authority.into();
+        self.reset_transport_pools();
+        self
+    }
+
+    fn reset_transport_pools(&mut self) {
         self.pool = Arc::new(NativeHttp1Pool::new(
             self.pool.max_idle,
             self.pool.idle_timeout,
@@ -190,7 +196,6 @@ impl NativeHttp1Upstream {
         self.http2_pool = Arc::new(NativeHttp2Pool::new(
             self.http2_policy.max_concurrent_streams(),
         ));
-        self
     }
 
     pub fn new(authority: impl Into<String>) -> Self {
@@ -280,7 +285,7 @@ impl NativeHttp1Upstream {
     pub fn with_http1_and_http2_policy(mut self, policy: DownstreamHttp2Policy) -> Self {
         self.protocol = NativeUpstreamHttpProtocol::Http1AndHttp2;
         self.http2_policy = policy;
-        self.http2_pool = Arc::new(NativeHttp2Pool::new(policy.max_concurrent_streams()));
+        self.reset_transport_pools();
         self
     }
 
@@ -371,6 +376,8 @@ impl NativeHttp1Upstream {
     #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
     pub fn with_tls(mut self, tls: NativeHttp1UpstreamTls) -> Self {
         self.tls = Some(tls);
+        // A reconfigured clone must negotiate and verify its own TLS identity.
+        self.reset_transport_pools();
         self
     }
 

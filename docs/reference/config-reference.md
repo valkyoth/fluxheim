@@ -1864,12 +1864,11 @@ h2c/prior-knowledge upstreams and TLS ALPN-negotiated upstream HTTP/2 for
 `upstream_h2_ping_interval_secs`. For TLS upstreams,
 `upstream_http_version = "http1-and-http2"` advertises both `h2` and
 `http/1.1`, then sends the upstream request with the protocol selected by ALPN.
-Plaintext `http1-and-http2` without `upstream_h2c_upgrade = true` currently
-passes general config validation but is rejected by native proxy construction.
-Use `http1` for plaintext origins without upgrade support. Mixed TLS mode uses
-a fresh connection per request and bypasses the shared H2 stream semaphore and
-reusable pools; the stream setting is not an aggregate origin
-admission cap in that mode. See the [reverse-proxy guide](../guides/reverse-proxy.md)
+Plaintext `http1-and-http2` requires `upstream_h2c_upgrade = true`.
+Use `http1` for plaintext HTTP/1 origins without upgrade support. Mixed TLS
+reuses the negotiated protocol: HTTP/1 idle connections or a multiplexed H2
+connection with a shared active-stream limit per upstream pool. This is not a
+process-wide origin limit. See the [reverse-proxy guide](../guides/reverse-proxy.md)
 and [transport reference](proxy-transport-options.md).
 For downstream HTTP/2, `:authority` is the sole vhost-routing authority;
 Fluxheim discards any ordinary `Host` fields before adapting the request and

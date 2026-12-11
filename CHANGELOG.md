@@ -11,6 +11,12 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Mixed HTTP/1.1 and HTTP/2 TLS upstreams now reuse negotiated connections.
+  When ALPN selects H2, `upstream_h2_max_streams` limits active streams per
+  upstream transport pool; it does not cap HTTP/1 traffic. Plaintext mixed mode
+  without h2c upgrade is rejected during config validation instead of at native
+  proxy construction. See [upstream protocols](docs/guides/reverse-proxy.md#select-an-upstream-protocol).
+
 - Traffic mirrors now skip body-bearing or transfer-coded requests instead of
   sending a misleading empty copy. Explicitly forwarded Cookie fields preserve
   cookie separators. Framing and mirror-owned fields are never copied, even

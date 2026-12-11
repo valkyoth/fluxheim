@@ -75,13 +75,13 @@ application execution pipeline.
 
 ## Current Mode Boundaries
 
-- Plaintext mixed mode without `upstream_h2c_upgrade` passes general validation
-  but native construction rejects it. Use explicit `http1` today.
-- Mixed TLS mode negotiates ALPN but opens a fresh connection for each request,
-  bypassing the reusable H1/H2 pools and shared H2 stream admission. Explicit H2
-  uses the pooled path; HTTP/1 idle controls do not expire an H2 connection.
-  This is the documented limitation, planned the local follow-up.
-- A fresh pooled H2 request additionally caps its response-header wait by
+- Plaintext mixed mode requires `upstream_h2c_upgrade = true`. For an HTTP/1
+  origin without upgrade support select `http1`.
+- Mixed TLS negotiates ALPN on new connections. HTTP/1 idle limits govern
+  reusable HTTP/1 connections. H2 uses one reusable connection and shared
+  stream admission per upstream transport pool; an HTTP/1 idle limit of zero
+  does not disable H2 multiplexing.
+- A fresh explicit H2 request additionally caps its response-header wait by
   `upstream_total_connection_timeout_secs`; reused H2 requests do not. This
   is the documented limitation, planned the local follow-up. It is not an end-to-end timer.
 - Hostname connection attempts use only the first resolved socket address.

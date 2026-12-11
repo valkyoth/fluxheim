@@ -16,7 +16,7 @@ use super::http2::{
 };
 use super::pool::{NativeHttp2PooledConnection, native_http1_retry_method_allowed};
 use super::upgrade::{h2c_upgrade_response_head_limits, validate_h2c_upgrade_response};
-use super::{NativeHttp1Stream, NativeHttp1Upstream, NativeNegotiatedHttpProtocol, timeout_error};
+use super::{NativeHttp1Stream, NativeHttp1Upstream, timeout_error};
 use crate::native_http1_upstream_response::read_upstream_response_head;
 use crate::native_http2_client::{
     native_http2_upstream_client_on_h2c_upgraded_io,
@@ -121,7 +121,9 @@ impl NativeHttp1Upstream {
         response
     }
 
-    async fn acquire_http2_stream_permit(&self) -> Result<OwnedSemaphorePermit, NativeHttp1Error> {
+    pub(super) async fn acquire_http2_stream_permit(
+        &self,
+    ) -> Result<OwnedSemaphorePermit, NativeHttp1Error> {
         timeout(
             self.read_timeout,
             self.http2_pool.stream_slots.clone().acquire_owned(),
@@ -166,47 +168,19 @@ impl NativeHttp1Upstream {
                 Err(error) => return Err(error),
             }
         }
-        let (stream, negotiated) = self.connect_negotiated_stream(request).await?;
-        match negotiated {
-            NativeNegotiatedHttpProtocol::Http2 => self.send_http2_on_stream(stream, request).await,
-            NativeNegotiatedHttpProtocol::Http1 => self.send_on_stream(stream, request).await,
+        if self.cleartext_upstream() {
+            if !self.h2c_upgrade {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "plaintext mixed upstream requires h2c upgrade",
+                )
+                .into());
+            }
+            // A rejected h2c upgrade is followed by one ordinary HTTP/1 exchange.
+            let (stream, _) = self.connect_negotiated_stream(request).await?;
+            return self.send_on_stream(stream, request).await;
         }
-    }
-
-    async fn send_http2_on_stream(
-        &self,
-        stream: NativeHttp1Stream,
-        request: &mut NativeHttp1Request,
-    ) -> Result<NativeHttp1Response, NativeHttp1Error> {
-        #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend")))]
-        {
-            drop(stream);
-            let _ = request;
-            Err(NativeHttp1Error::Io(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "native HTTP/2 on negotiated upstream stream requires a TLS backend",
-            )))
-        }
-        #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
-        {
-            let upstream_request =
-                native_http2_upstream_request(request, &self.authority, "https")?;
-            let (client, driver) = native_http2_upstream_client_on_io_with_keepalive(
-                stream,
-                self.http2_policy,
-                self.http2_keepalive_interval,
-            )
-            .await
-            .map_err(native_http2_error)?;
-            let upstream_request = upstream_request.with_owned_body(request.take_body());
-            let result =
-                send_native_http2_upstream_request(client, self.http2_policy, upstream_request)
-                    .await
-                    .map(native_http2_response_to_http1)
-                    .map_err(native_http2_error);
-            driver.abort_and_join().await;
-            result?
-        }
+        self.send_mixed_tls(request).await
     }
 
     fn http2_request_policy(&self, fresh_connection: bool) -> DownstreamHttp2Policy {
