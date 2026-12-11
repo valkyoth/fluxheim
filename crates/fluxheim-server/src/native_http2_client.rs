@@ -162,38 +162,23 @@ where
         policy,
         keepalive_interval,
         NativeHttp2ClientHandshakeMode::PriorKnowledge,
-    )
-    .await
-}
-
-pub(crate) async fn native_http2_upstream_client_on_h2c_upgraded_io<T>(
-    io: T,
-    policy: DownstreamHttp2Policy,
-    keepalive_interval: Option<std::time::Duration>,
-) -> Result<(SendRequest<Bytes>, NativeHttp2ConnectionDriver), NativeHttp2StackError>
-where
-    T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-{
-    native_http2_upstream_client_on_io_with_mode(
-        io,
-        policy,
-        keepalive_interval,
-        NativeHttp2ClientHandshakeMode::H2cUpgrade,
+        false,
     )
     .await
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NativeHttp2ClientHandshakeMode {
+pub(crate) enum NativeHttp2ClientHandshakeMode {
     PriorKnowledge,
     H2cUpgrade,
 }
 
-async fn native_http2_upstream_client_on_io_with_mode<T>(
+pub(crate) async fn native_http2_upstream_client_on_io_with_mode<T>(
     io: T,
     policy: DownstreamHttp2Policy,
     keepalive_interval: Option<std::time::Duration>,
     mode: NativeHttp2ClientHandshakeMode,
+    confirm_peer: bool,
 ) -> Result<(SendRequest<Bytes>, NativeHttp2ConnectionDriver), NativeHttp2StackError>
 where
     T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -215,7 +200,28 @@ where
             .await
             .map_err(|_| NativeHttp2StackError::HandshakeTimeout)?
             .map_err(NativeHttp2StackError::Handshake)?;
-    let ping_pong = keepalive_interval.and_then(|_| connection.ping_pong());
+    let mut ping_pong = if confirm_peer || keepalive_interval.is_some() {
+        connection.ping_pong()
+    } else {
+        None
+    };
+    if confirm_peer {
+        // h2's handshake can finish after writing only the local preface.
+        // Drive the peer confirmation inline so setup cancellation drops the IO.
+        let pinger = ping_pong
+            .as_mut()
+            .ok_or_else(|| NativeHttp2StackError::Handshake(h2::Reason::INTERNAL_ERROR.into()))?;
+        tokio::select! {
+            pong = pinger.ping(h2::Ping::opaque()) => {
+                pong.map_err(NativeHttp2StackError::Handshake)?;
+            }
+            closed = &mut connection => {
+                return Err(NativeHttp2StackError::Handshake(
+                    closed.err().unwrap_or_else(|| h2::Reason::NO_ERROR.into())
+                ));
+            }
+        }
+    }
     let connection_driver = tokio::spawn(async move {
         if let Err(error) = connection.await {
             log::debug!(

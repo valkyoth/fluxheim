@@ -117,12 +117,17 @@ readiness policy and the body-read policy; these are separate phases. Explicit
 `send_timeout_secs` sets the H2 request-write lifetime. The native H2 defaults
 are 30 seconds for each of these phases; set them explicitly when tuning budgets.
 
-There is another setup-policy discrepancy: on a **fresh pooled
-H2 connection**, the total-connection setting also shortens the first response
-header wait. A reused connection does not get that shortening. Until corrected,
-do not choose a tiny setup budget while assuming a long read budget always
-applies to the first H2 response. Phase budgets are not one cumulative deadline;
-retries and waiting for stream capacity can add time.
+For example, with `upstream_total_connection_timeout_secs = 2` and
+`read_timeout_secs = 10`, a new H2 connection has two seconds for setup,
+including DNS, TCP, TLS or h2c negotiation as applicable, and initial sender
+readiness. With this cap set, Fluxheim confirms the peer responds to an H2
+PING before sending the first request (one round trip per new connection).
+Without the cap it does not add this setup probe. Once established, the first
+request can wait up to ten seconds for response headers, just like a request
+on a reused connection. Waiting for a
+stream slot and reading the response body have separate budgets. A retry that
+opens a new connection gets its own setup budget; two seconds is not an
+end-to-end request deadline.
 
 HTTP/1 responses are buffered subject to native response-size/admission bounds
 before forwarding. These settings alone do not promise unbounded response

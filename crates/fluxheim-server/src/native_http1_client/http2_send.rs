@@ -6,7 +6,7 @@ use fluxheim_config::UpstreamProxyProtocol;
 use h2::client::SendRequest;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
+use tokio::time::timeout;
 
 use super::http2::{
     h2c_upgrade_error_can_fallback, h2c_upgrade_settings_header, native_http2_error,
@@ -19,13 +19,10 @@ use super::upgrade::{h2c_upgrade_response_head_limits, validate_h2c_upgrade_resp
 use super::{NativeHttp1Stream, NativeHttp1Upstream, timeout_error};
 use crate::native_http1_upstream_response::read_upstream_response_head;
 use crate::native_http2_client::{
-    native_http2_upstream_client_on_h2c_upgraded_io,
-    native_http2_upstream_client_on_io_with_keepalive, send_native_http2_upstream_request,
+    NativeHttp2ClientHandshakeMode, native_http2_upstream_client_on_io_with_mode,
+    send_native_http2_upstream_request,
 };
-use crate::{
-    DownstreamHttp2Policy, NativeHttp1Error, NativeHttp1Request, NativeHttp1Response,
-    NativeHttp2StackError,
-};
+use crate::{NativeHttp1Error, NativeHttp1Request, NativeHttp1Response, NativeHttp2StackError};
 
 #[cfg(test)]
 #[path = "../native_h2_timeout_contract_tests.rs"]
@@ -63,9 +60,9 @@ impl NativeHttp1Upstream {
             .then(|| upstream_request.retry_snapshot())
             .flatten();
         let mut h2_stream_permit = Some(self.acquire_http2_stream_permit().await?);
-        let (client, fresh_connection) = self.http2_client().await?;
+        let client = self.http2_client().await?;
         upstream_request = upstream_request.with_owned_body(request.take_body());
-        let request_policy = self.http2_request_policy(fresh_connection);
+        let request_policy = self.http2_policy;
         let response = if retry_allowed {
             let Some(mut retry_request) = retry_request else {
                 return Err(NativeHttp1Error::Io(std::io::Error::other(
@@ -90,9 +87,8 @@ impl NativeHttp1Upstream {
                         target: "fluxheim::native_http2",
                         "native HTTP/2 upstream request failed before safe retry: {error}"
                     );
-                    let (client, fresh_connection) = self.http2_client().await?;
                     h2_stream_permit = Some(self.acquire_http2_stream_permit().await?);
-                    let request_policy = self.http2_request_policy(fresh_connection);
+                    let client = self.http2_client().await?;
                     send_native_http2_upstream_request(client, request_policy, retry_request)
                         .await
                         .map_err(native_http2_error)?
@@ -183,29 +179,34 @@ impl NativeHttp1Upstream {
         self.send_mixed_tls(request).await
     }
 
-    fn http2_request_policy(&self, fresh_connection: bool) -> DownstreamHttp2Policy {
-        if fresh_connection && let Some(timeout) = self.total_connection_timeout {
-            return self
-                .http2_policy
-                .with_handler_timeout(self.http2_policy.handler_timeout().min(timeout));
-        }
-        self.http2_policy
-    }
-
-    async fn http2_client(&self) -> Result<(SendRequest<Bytes>, bool), NativeHttp1Error> {
+    async fn http2_client(&self) -> Result<SendRequest<Bytes>, NativeHttp1Error> {
         if let Some(pooled) = self.http2_pool.connection.lock().await.as_ref() {
-            return Ok((pooled.client.clone(), false));
+            return Ok(pooled.client.clone());
         }
         let setup = async {
             let _setup = self.http2_pool.setup.lock().await;
             if let Some(pooled) = self.http2_pool.connection.lock().await.as_ref() {
-                return Ok((pooled.client.clone(), false));
+                return Ok(pooled.client.clone());
             }
-            let pooled = Arc::new(self.connect_http2_pooled_connection().await?);
+            let stream = self.connect_stream_inner_without_proxy_protocol().await?;
+            let upgrade = self.h2c_upgrade && self.cleartext_upstream();
+            let stream = if upgrade {
+                self.h2c_upgrade_stream(stream).await?
+            } else {
+                stream
+            };
+            let pooled = Arc::new(self.finish_http2_setup(stream, upgrade).await?);
             let client = pooled.client.clone();
             *self.http2_pool.connection.lock().await = Some(pooled);
-            Ok((client, true))
+            Ok(client)
         };
+        self.with_http2_setup_budget(setup).await
+    }
+
+    pub(super) async fn with_http2_setup_budget<T>(
+        &self,
+        setup: impl Future<Output = Result<T, NativeHttp1Error>>,
+    ) -> Result<T, NativeHttp1Error> {
         if let Some(timeout_duration) = self.total_connection_timeout {
             timeout(timeout_duration, setup).await.map_err(|_| {
                 timeout_error(
@@ -218,114 +219,35 @@ impl NativeHttp1Upstream {
         }
     }
 
-    async fn connect_http2_pooled_connection(
+    pub(super) async fn finish_http2_setup(
         &self,
+        stream: NativeHttp1Stream,
+        upgraded: bool,
     ) -> Result<NativeHttp2PooledConnection, NativeHttp1Error> {
-        if let Some(total_timeout) = self.total_connection_timeout {
-            let deadline = TokioInstant::now() + total_timeout;
-            let stream = timeout_at(deadline, self.connect_stream_inner_without_proxy_protocol())
-                .await
-                .map_err(|_| {
-                    timeout_error(
-                        "native HTTP/2 upstream total connection timeout",
-                        fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                    )
-                })??;
-            let remaining = deadline
-                .checked_duration_since(TokioInstant::now())
-                .ok_or_else(|| {
-                    timeout_error(
-                        "native HTTP/2 upstream total connection timeout",
-                        fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                    )
-                })?;
-            let stream = if self.h2c_upgrade && self.cleartext_upstream() {
-                timeout_at(deadline, self.h2c_upgrade_stream(stream))
-                    .await
-                    .map_err(|_| {
-                        timeout_error(
-                            "native h2c upgrade timeout",
-                            fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                        )
-                    })??
-            } else {
-                stream
-            };
-            let policy = self
-                .http2_policy
-                .with_handler_timeout(self.http2_policy.handler_timeout().min(remaining));
-            let (client, driver) = if self.h2c_upgrade && self.cleartext_upstream() {
-                timeout_at(
-                    deadline,
-                    native_http2_upstream_client_on_h2c_upgraded_io(
-                        stream,
-                        policy,
-                        self.http2_keepalive_interval,
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    timeout_error(
-                        "native HTTP/2 upstream total connection timeout",
-                        fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                    )
-                })?
-            } else {
-                timeout_at(
-                    deadline,
-                    native_http2_upstream_client_on_io_with_keepalive(
-                        stream,
-                        policy,
-                        self.http2_keepalive_interval,
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    timeout_error(
-                        "native HTTP/2 upstream total connection timeout",
-                        fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                    )
-                })?
-            }
-            .map_err(native_http2_error)?;
-            let client = timeout_at(deadline, client.ready())
-                .await
-                .map_err(|_| {
-                    timeout_error(
-                        "native HTTP/2 upstream total connection timeout",
-                        fluxheim_observability::event::FailureReason::ConnectionTimeout,
-                    )
-                })?
-                .map_err(|error| native_http2_error(NativeHttp2StackError::RequestReady(error)))?;
-            return Ok(NativeHttp2PooledConnection { client, driver });
-        }
-        let stream = self.connect_stream_inner_without_proxy_protocol().await?;
-        let stream = if self.h2c_upgrade && self.cleartext_upstream() {
-            self.h2c_upgrade_stream(stream).await?
+        let mode = if upgraded {
+            NativeHttp2ClientHandshakeMode::H2cUpgrade
         } else {
-            stream
+            NativeHttp2ClientHandshakeMode::PriorKnowledge
         };
-        let (client, driver) = if self.h2c_upgrade && self.cleartext_upstream() {
-            native_http2_upstream_client_on_h2c_upgraded_io(
-                stream,
-                self.http2_policy,
-                self.http2_keepalive_interval,
-            )
-            .await
-        } else {
-            native_http2_upstream_client_on_io_with_keepalive(
-                stream,
-                self.http2_policy,
-                self.http2_keepalive_interval,
-            )
-            .await
-        }
+        let (client, driver) = native_http2_upstream_client_on_io_with_mode(
+            stream,
+            self.http2_policy,
+            self.http2_keepalive_interval,
+            mode,
+            self.total_connection_timeout.is_some(),
+        )
+        .await
         .map_err(native_http2_error)?;
-        let client = timeout(self.http2_policy.handler_timeout(), client.ready())
-            .await
-            .map_err(|_| native_http2_error(NativeHttp2StackError::RequestReadyTimeout))?
-            .map_err(|error| native_http2_error(NativeHttp2StackError::RequestReady(error)))?;
-        Ok(NativeHttp2PooledConnection { client, driver })
+        // Own the driver before the cancellable readiness wait.
+        let pooled = NativeHttp2PooledConnection { client, driver };
+        timeout(
+            self.http2_policy.handler_timeout(),
+            pooled.client.clone().ready(),
+        )
+        .await
+        .map_err(|_| native_http2_error(NativeHttp2StackError::RequestReadyTimeout))?
+        .map_err(|error| native_http2_error(NativeHttp2StackError::RequestReady(error)))?;
+        Ok(pooled)
     }
 
     async fn invalidate_http2_connection(&self) {

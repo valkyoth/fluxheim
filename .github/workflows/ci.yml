@@ -300,6 +300,7 @@ jobs:
           cargo test --locked -p fluxheim-server --features auth-request,privacy-mode --test edge_policy_metrics
           cargo test --locked -p fluxheim-load-balancer --features tls-rustls-backend
           cargo test --locked -p fluxheim-load-balancer --features tls-openssl-backend
+          cargo test --locked -p fluxheim-server --no-default-features --features tls-openssl --lib contract_tests
           python3 scripts/test_load_balancer_tcp_health.py
           cargo build --locked --no-default-features --features profile-observability --bin fluxheim
           python3 scripts/smoke_operational_events.py --binary target/debug/fluxheim

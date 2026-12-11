@@ -12,9 +12,7 @@ use super::pool::{
     pooled_connection_error_can_retry,
 };
 use super::{NativeHttp1Stream, NativeHttp1Upstream, NativeNegotiatedHttpProtocol, timeout_error};
-use crate::native_http2_client::{
-    native_http2_upstream_client_on_io_with_keepalive, send_native_http2_upstream_request,
-};
+use crate::native_http2_client::send_native_http2_upstream_request;
 use crate::{NativeHttp1Error, NativeHttp1Request, NativeHttp1Response};
 
 enum Negotiated {
@@ -52,29 +50,18 @@ impl NativeHttp1Upstream {
             if let Some(conn) = self.pooled_alpn().await {
                 return Ok((conn, true));
             }
-            let (stream, protocol) = self.connect_negotiated_stream(request).await?;
+            let (stream, protocol) = self.connect_negotiated_stream_inner(request).await?;
             let conn = match protocol {
                 NativeNegotiatedHttpProtocol::Http1 => Negotiated::Http1(stream),
                 NativeNegotiatedHttpProtocol::Http2 => {
-                    let (client, driver) = native_http2_upstream_client_on_io_with_keepalive(
-                        stream,
-                        self.http2_policy,
-                        self.http2_keepalive_interval,
-                    )
-                    .await
-                    .map_err(native_http2_error)?;
-                    let conn = Arc::new(NativeHttp2PooledConnection { client, driver });
+                    let conn = Arc::new(self.finish_http2_setup(stream, false).await?);
                     *self.http2_pool.connection.lock().await = Some(conn.clone());
                     Negotiated::Http2(conn)
                 }
             };
             Ok((conn, false))
         };
-        if let Some(limit) = self.total_connection_timeout {
-            timeout(limit, setup).await.map_err(|_| setup_timeout())?
-        } else {
-            setup.await
-        }
+        self.with_http2_setup_budget(setup).await
     }
 
     pub(super) async fn send_mixed_tls(

@@ -18,7 +18,7 @@ TLS in [upstream TLS](../guides/upstream-tls.md), and request hooks in
 | `upstream_h2_max_streams` | Unset uses native H2 default 32; explicit 1-1024; shared stream admission only on pooled H2 path |
 | `upstream_h2_ping_interval_secs` | Unset disables; positive seconds up to 86400; H2-capable modes only |
 | `connect_timeout_secs` | Unset uses native 5s; DNS/TCP and separately TLS handshake |
-| `upstream_total_connection_timeout_secs` | Unset adds no overall setup timer; see first-H2-response caveat |
+| `upstream_total_connection_timeout_secs` | Overall connection setup budget; unset adds no overall setup timer |
 | `upstream_idle_timeout_secs` | Unset adds no age expiry; HTTP/1 idle pool only, checked on reuse |
 | `read_timeout_secs` | Unset native HTTP/1 30s; explicit value also sets H2 response-head and body policies |
 | `send_timeout_secs` | Unset native HTTP/1 30s; explicit value also sets H2 request-write lifetime |
@@ -81,9 +81,8 @@ application execution pipeline.
   reusable HTTP/1 connections. H2 uses one reusable connection and shared
   stream admission per upstream transport pool; an HTTP/1 idle limit of zero
   does not disable H2 multiplexing.
-- A fresh explicit H2 request additionally caps its response-header wait by
-  `upstream_total_connection_timeout_secs`; reused H2 requests do not. This
-  is the documented limitation, planned the local follow-up. It is not an end-to-end timer.
+- Explicit H2 and mixed TLS share the same H2 setup deadline. The first and
+  reused streams use the same response timeout, independent of setup time.
 - Hostname connection attempts use only the first resolved socket address.
   DNS address fallback is tracked as the documented limitation, the local follow-up; a deterministic
   multi-address reproducer is still required before correction acceptance.

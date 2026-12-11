@@ -1,14 +1,15 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use fluxheim_config::{ProxyConfig, UpstreamHttpVersion};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use tls_origin::{TlsAcceptor, acceptor};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     task::JoinSet,
     time::timeout,
 };
-use tokio_rustls::TlsAcceptor;
+#[path = "native_transport_test_origin.rs"]
+mod tls_origin;
 
 use crate::native_http1_client_tests::request;
 use crate::native_http1_proxy_tls_tests::native_tls_fixture;
@@ -40,16 +41,7 @@ async fn setup(
     idle: usize,
 ) -> (NativeHttp1Proxy, TcpListener, TlsAcceptor) {
     let fixture = native_tls_fixture();
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let certs = CertificateDer::pem_slice_iter(fixture.chain_pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let key = PrivateKeyDer::from_pem_slice(fixture.key_pem.as_bytes()).unwrap();
-    let mut tls = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap();
-    tls.alpn_protocols = vec![alpn.to_vec()];
+    let tls = acceptor(&fixture, alpn);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = ProxyConfig {
         upstream: Some(listener.local_addr().unwrap().to_string()),
@@ -67,7 +59,7 @@ async fn setup(
     )
     .unwrap()
     .unwrap();
-    (proxy, listener, TlsAcceptor::from(Arc::new(tls)))
+    (proxy, listener, tls)
 }
 
 #[tokio::test]
@@ -121,6 +113,70 @@ async fn negotiated_and_explicit_h2_share_one_connection_obey_admission_and_reco
         })
         .await
         .expect("bounded TLS/H2 test");
+    }
+}
+
+#[tokio::test]
+async fn cold_and_warm_tls_h2_responses_can_outlast_connection_setup_budget() {
+    for version in [
+        UpstreamHttpVersion::Http2,
+        UpstreamHttpVersion::Http1AndHttp2,
+    ] {
+        timeout(Duration::from_secs(12), async {
+            let (proxy, listener, tls) = setup(version, b"h2", 0).await;
+            let upstream = proxy
+                .upstream()
+                .clone()
+                .with_total_connection_timeout(Some(Duration::from_millis(700)));
+            let origin = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut h2 = h2::server::handshake(tls.accept(socket).await.unwrap())
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    let (_, mut reply) = h2.accept().await.unwrap().unwrap();
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    reply
+                        .send_response(
+                            http::Response::builder().status(204).body(()).unwrap(),
+                            true,
+                        )
+                        .unwrap();
+                }
+                h2.graceful_shutdown();
+                let _ = std::future::poll_fn(|cx| h2.poll_closed(cx)).await;
+            };
+            let client = async {
+                for _ in 0..2 {
+                    assert_eq!(upstream.send(&mut request()).await.unwrap().status(), 204);
+                }
+            };
+            tokio::join!(client, origin);
+        })
+        .await
+        .expect("bounded cold and warm response test");
+    }
+}
+
+#[tokio::test]
+async fn stalled_tls_handshake_is_not_allowed_the_response_budget() {
+    for version in [
+        UpstreamHttpVersion::Http2,
+        UpstreamHttpVersion::Http1AndHttp2,
+    ] {
+        let (proxy, _listener, _tls) = setup(version, b"h2", 0).await;
+        let upstream = proxy
+            .upstream()
+            .clone()
+            .with_total_connection_timeout(Some(Duration::from_millis(150)));
+        let err = timeout(Duration::from_secs(3), upstream.send(&mut request()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("total connection timeout"),
+            "{err}"
+        );
     }
 }
 

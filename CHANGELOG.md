@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- HTTP/2 upstreams now apply the total connection timeout only to setup.
+  The first request on a connection gets the same response-header timeout as
+  later requests, including when mixed TLS negotiates H2.
+
 - Mixed HTTP/1.1 and HTTP/2 TLS upstreams now reuse negotiated connections.
   When ALPN selects H2, `upstream_h2_max_streams` limits active streams per
   upstream transport pool; it does not cap HTTP/1 traffic. Plaintext mixed mode

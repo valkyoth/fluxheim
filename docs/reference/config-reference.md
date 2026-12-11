@@ -1899,8 +1899,8 @@ streaming. See the [gRPC limits](../guides/grpc.md) before deployment.
 handshake phase.
 `upstream_total_connection_timeout_secs` wraps full upstream establishment,
 including protocol/TLS setup where the selected connector exposes it. It is
-not a request-wide deadline. The first pooled H2 response-header wait is also
-shortened by this setting, unlike reused H2 requests.
+not a request-wide deadline. Both the first and subsequent requests on a
+pooled H2 connection use the response-header read timeout after setup.
 `upstream_idle_timeout_secs` controls how long reusable idle upstream
 connections remain in the native HTTP/1.1 upstream pool before they are closed.
 `upstream_tcp_keepalive_idle_secs`, `upstream_tcp_keepalive_interval_secs`, and

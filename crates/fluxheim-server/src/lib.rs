@@ -343,6 +343,12 @@ mod native_http1_proxy_tls_tests;
     test,
     any(feature = "tls-rustls-backend", feature = "tls-openssl-backend")
 ))]
+mod native_proxy_transport_contract_tests;
+
+#[cfg(all(
+    test,
+    any(feature = "tls-rustls-backend", feature = "tls-openssl-backend")
+))]
 #[path = "native_http1_proxy_mtls_tests.rs"]
 mod native_http1_proxy_mtls_tests;
 

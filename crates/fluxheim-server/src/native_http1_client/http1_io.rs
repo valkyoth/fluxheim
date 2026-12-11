@@ -295,7 +295,7 @@ impl NativeHttp1Upstream {
         self.connect_negotiated_stream_inner(request).await
     }
 
-    async fn connect_negotiated_stream_inner(
+    pub(super) async fn connect_negotiated_stream_inner(
         &self,
         request: &NativeHttp1Request,
     ) -> Result<(NativeHttp1Stream, NativeNegotiatedHttpProtocol), NativeHttp1Error> {

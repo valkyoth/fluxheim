@@ -155,12 +155,7 @@ async fn native_proxy_http2_upstream_total_connection_timeout_includes_h2_handsh
     }
     let events = capture.events();
     assert_eq!(events.len(), 1, "{events:?}");
-    // h2 may return its sender before peer SETTINGS arrives. The same deadline
-    // can then expire waiting for a response rather than establishing the sender.
-    assert!(matches!(
-        events[0]["data"]["reason"].as_str(),
-        Some("connection_timeout" | "read_timeout")
-    ));
+    assert_eq!(events[0]["data"]["reason"], "connection_timeout");
 }
 
 #[tokio::test]
