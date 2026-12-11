@@ -37,6 +37,7 @@ impl NativeHttp1RouteProxy {
         fallback: Option<NativeHttp1Proxy>,
     ) -> Self {
         Self {
+            metrics_vhost: "root".into(),
             routes,
             fallback,
             fallback_web: None,
@@ -490,6 +491,7 @@ impl NativeHttp1RouteProxy {
         }
 
         Ok(Self {
+            metrics_vhost: vhost.name.clone(),
             routes,
             fallback,
             fallback_web,

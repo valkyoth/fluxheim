@@ -211,11 +211,12 @@ the generic HTTP/1 reason phrase. Ordinary HTTP/1 rejection closes the connectio
 The early-response policy gap the documented limitation still applies. Do not assume a custom
 error page or every response header is applied before admission.
 
-The legacy `fluxheim_edge_policy_events_total` has no native production producer
-for these decisions. Shared the local follow-up now covers auth, ACL and admission metric
-wiring. Bounded operational security observations for rejected work are separate
-from per-scope legacy policy counts; they are not proof that every allowed/delayed
-decision was recorded. Inspect actual response codes and upstream contact as well
+With metrics enabled outside privacy mode, `fluxheim_edge_policy_events_total`
+counts each enabled scope evaluated: `rate_limit` reports `allow`, `delay` or
+`reject`; `concurrency` reports `allow` after acquisition or `reject` for a
+full/expired queue. Cancellation while queued is not a rejection. A rate delay
+is counted when decided, even if the request later disconnects. Vhost and route
+counts are separate decisions, not unique requests. Inspect response codes as well
 as [operational metrics](observability.md).
 
 ## Test and Troubleshoot
@@ -253,7 +254,7 @@ load benchmark, native-platform qualification or denial-of-service guarantee.
 | 503 while another route is busy | Shared vhost concurrency, including its delayed or route-waiting requests. |
 | Delayed client retries too soon | Retry-After is fixed, scopes are independent, and consumed tokens are not refunded. |
 | More than one tunnel with max_in_flight = 1 | the documented limitation; do not rely on handler permits for tunnel lifetime. |
-| Counters stay empty | Missing legacy native producers; the local follow-up, not evidence that admission was unused. |
+| Counters stay empty | Check metrics, privacy mode and whether the request reached the enabled policy. |
 
 The [coverage ledger](../reference/documentation-coverage.md) separates new Linux
 HTTP/1.1/WebSocket proof from still-required HTTP/2, TLS, container and native

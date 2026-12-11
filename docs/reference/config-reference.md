@@ -2428,9 +2428,8 @@ admin, and recovery work. Valid per-service values are `1..=256` and the default
 FIPS/ISO-required mode, auth subrequests are limited to numeric local
 `http://127.0.0.1/...` or `http://[::1]/...` sidecars until outbound TLS client
 evidence is routed through the selected validated provider. The native auth
-hook does not currently emit the previously advertised `auth_request` decision
-samples in `fluxheim_edge_policy_events_total`; an accepted metric
-label is not a wired producer.
+hook records completed [authorization decisions](../guides/external-authorization.md)
+in `fluxheim_edge_policy_events_total` when metrics are enabled outside privacy mode.
 
 `[[proxy.error_pages]]` entries are internal static fallback pages for proxy
 failures. The `path` is an internal request path resolved below the entry's
@@ -3825,9 +3824,8 @@ a nonempty allowlist when missing identities must be rejected.
 currently validate but do not match normalized IPv4 clients. Use ordinary IPv4
 CIDRs (`192.0.2.10/32`) for those clients until corrected. Native IPv6 CIDRs
 remain separate. Ordinary native ACL rejection calls the bounded operational
-security producer, but the legacy `fluxheim_edge_policy_events_total` helper
-has no production callers; its missing native decision wiring is tracked with
-the documented limitation in the local follow-up. Do not treat absent counter samples as proof of no denials.
+security producer. With metrics enabled outside privacy mode, each evaluated
+[ACL](../guides/access-control.md) also records a scoped allow or deny decision.
 
 When Fluxheim is built with the optional `geoip` feature, `[geoip]` enables
 local MMDB Geo-Context lookup for access policy:
@@ -3917,8 +3915,7 @@ effective client IP, the request uses one shared anonymous bucket for that
 vhost or route; do not rely on anonymous-IP rate limiting as the only
 protection for sensitive internal paths. Set `reject_indeterminate = true` to
 reject those requests instead of placing them in the shared bucket.
-The legacy `fluxheim_edge_policy_events_total` currently has no native production
-producer for these decisions; shared the local follow-up covers this wiring gap.
+For scoped decision counts see [rate and concurrency metrics](../guides/rate-and-concurrency-limits.md).
 In delay mode, delayed native requests are intentionally counted against
 vhost/route concurrency limits while they sleep. This prevents unbounded delayed
 tasks from parking outside the configured concurrency budget; use a conservative

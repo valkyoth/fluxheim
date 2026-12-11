@@ -20,6 +20,7 @@ use crate::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp1RouteProxy {
+    pub(crate) metrics_vhost: String,
     pub(crate) routes: Vec<NativeHttp1RouteProxyRoute>,
     pub(crate) fallback: Option<NativeHttp1Proxy>,
     pub(crate) fallback_web: Option<NativeHttp1StaticWeb>,

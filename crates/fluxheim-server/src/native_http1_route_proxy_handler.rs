@@ -65,14 +65,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     .close_connection();
             }
             let client_ip = self.access_client_ip(&request);
-            let tls_identity = request.tls_identity.as_ref();
-            let geo_context = request.geo_context.as_ref();
-            if !self.access.allows(client_ip, tls_identity, geo_context)
-                || selected_route
-                    .is_some_and(|route| !route.access.allows(client_ip, tls_identity, geo_context))
-                || decoded_policy_route
-                    .is_some_and(|route| !route.access.allows(client_ip, tls_identity, geo_context))
-            {
+            if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
                 );
@@ -125,7 +118,17 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 {
                     NativeWasmRouteResolution::Continue => selected_route,
                     NativeWasmRouteResolution::Select(route) => {
-                        if !route.access.allows(client_ip, tls_identity, geo_context) {
+                        if ![selected_route, decoded_policy_route]
+                            .into_iter()
+                            .flatten()
+                            .any(|checked| std::ptr::eq(checked, route))
+                            && !route.access.allows_scoped(
+                                &self.metrics_vhost,
+                                Some(&route.name),
+                                client_ip,
+                                &request,
+                            )
+                        {
                             fluxheim_observability::operational::security(fluxheim_observability::event::SecurityReason::AuthorizationRejected);
                             return NativeHttp1Response::new(403, "Forbidden", b"forbidden\n")
                                 .close_connection();
@@ -496,14 +499,7 @@ impl NativeHttp1RouteProxy {
             return write_takeover_rejection(&mut stream, 404, "Not Found", b"not found\n").await;
         }
         let client_ip = self.access_client_ip(&request);
-        let tls_identity = request.tls_identity.as_ref();
-        let geo_context = request.geo_context.as_ref();
-        if !self.access.allows(client_ip, tls_identity, geo_context)
-            || selected_route
-                .is_some_and(|route| !route.access.allows(client_ip, tls_identity, geo_context))
-            || decoded_policy_route
-                .is_some_and(|route| !route.access.allows(client_ip, tls_identity, geo_context))
-        {
+        if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
             return write_takeover_rejection(&mut stream, 403, "Forbidden", b"forbidden\n").await;
         }
         #[cfg(feature = "wasm")]

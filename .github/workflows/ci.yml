@@ -296,6 +296,8 @@ jobs:
           cargo test --locked -p fluxheim --lib --no-default-features --features profile-privacy admin::tests::events
           cargo test --locked -p fluxheim --lib --no-default-features --features profile-privacy admin::tests::audit_admission
           cargo test --locked -p fluxheim-server --lib --features wasm,php-fpm,tls-rustls,load-balancer
+          cargo test --locked -p fluxheim-server --features auth-request --test edge_policy_metrics
+          cargo test --locked -p fluxheim-server --features auth-request,privacy-mode --test edge_policy_metrics
           cargo test --locked -p fluxheim-load-balancer --features tls-rustls-backend
           cargo test --locked -p fluxheim-load-balancer --features tls-openssl-backend
           python3 scripts/test_load_balancer_tcp_health.py
@@ -303,6 +305,7 @@ jobs:
           python3 scripts/smoke_operational_events.py --binary target/debug/fluxheim
           python3 scripts/smoke_logging_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_metrics_examples.py --binary target/debug/fluxheim
+          python3 scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim --certificates
           python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_collector_guide.py --binary target/debug/fluxheim
           python3 scripts/smoke_admin_examples.py --binary target/debug/fluxheim
@@ -587,6 +590,7 @@ jobs:
           python3 scripts/smoke_operational_events.py --binary target/debug/fluxheim
           python3 scripts/smoke_logging_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_metrics_examples.py --binary target/debug/fluxheim
+          python3 scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim
           python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_collector_guide.py --binary target/debug/fluxheim
           python3 scripts/smoke_admin_examples.py --binary target/debug/fluxheim
@@ -729,6 +733,7 @@ jobs:
           python scripts/test_log_rotation_fixture.py
           python scripts/smoke_logging_examples.py --binary target/debug/fluxheim.exe
           python scripts/smoke_metrics_examples.py --binary target/debug/fluxheim.exe
+          python scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim.exe
           python scripts/smoke_tracing_examples.py --binary target/debug/fluxheim.exe
           python scripts/smoke_collector_guide.py --binary target/debug/fluxheim.exe
           python scripts/smoke_admin_examples.py --binary target/debug/fluxheim.exe

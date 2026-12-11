@@ -68,6 +68,23 @@ impl Default for NativeConcurrencyLimit {
 }
 
 impl NativeConcurrencyLimit {
+    pub(crate) async fn acquire_scoped(
+        &self,
+        vhost: &str,
+        route: Option<&str>,
+    ) -> Result<Option<NativeConcurrencyPermit>, u16> {
+        let result = self.acquire().await;
+        if self.enabled {
+            crate::native_http1_proxy_metrics::record_edge_policy(
+                vhost,
+                route,
+                "concurrency",
+                if result.is_ok() { "allow" } else { "reject" },
+            );
+        }
+        result
+    }
+
     pub(crate) fn from_config(config: &fluxheim_config::ConcurrencyLimitConfig) -> Self {
         let max_queue = if config.max_queue == 0 {
             config

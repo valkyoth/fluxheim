@@ -262,12 +262,11 @@ the selected action/redirect. The current early-error response-header limitation
 the documented limitation still applies. Some requests with no route/action return 404
 before ACL evaluation; TLS verification failures do not produce an HTTP status.
 
-Do not assume `fluxheim_edge_policy_events_total` records each native ACL denial:
-its helper currently has no production callers. Ordinary ACL rejection does
-invoke the separate bounded operational security producer, but that is not a
-durable audit guarantee or proof of the legacy counter. The shared native-policy
-metrics correction is tracked under the local follow-up. Never infer authorization worked
-solely from an empty metric or log stream.
+With metrics enabled outside privacy mode, `fluxheim_edge_policy_events_total`
+counts one `access` decision (`allow` or `deny`) per enabled policy evaluated,
+not per matching rule. Vhost, selected route and distinct decoded route checks
+stop at the first denial, including on WebSocket upgrades. A failed TLS handshake
+does not reach HTTP ACL evaluation. These counters are not an audit trail.
 
 | Symptom | Check |
 | --- | --- |

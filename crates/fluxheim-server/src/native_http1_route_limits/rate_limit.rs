@@ -104,6 +104,29 @@ impl Default for NativeRateLimit {
 }
 
 impl NativeRateLimit {
+    pub(crate) fn check_scoped(
+        &self,
+        vhost: &str,
+        route: Option<&str>,
+        ip: Option<IpAddr>,
+    ) -> NativeRateLimitDecision {
+        let decision = self.check(ip);
+        if self.enabled {
+            let outcome = match decision {
+                NativeRateLimitDecision::Allow => "allow",
+                NativeRateLimitDecision::Reject(_) => "reject",
+                NativeRateLimitDecision::Delay(_) => "delay",
+            };
+            crate::native_http1_proxy_metrics::record_edge_policy(
+                vhost,
+                route,
+                "rate_limit",
+                outcome,
+            );
+        }
+        decision
+    }
+
     pub(crate) fn from_config(config: &fluxheim_config::RateLimitConfig) -> Self {
         let burst = if config.burst == 0 {
             config.requests_per_second.max(1)

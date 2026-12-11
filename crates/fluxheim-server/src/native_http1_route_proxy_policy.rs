@@ -25,6 +25,22 @@ use crate::{
 };
 
 impl NativeHttp1RouteProxy {
+    pub(crate) fn access_allows(
+        &self,
+        request: &NativeHttp1Request,
+        ip: Option<IpAddr>,
+        selected: Option<&NativeHttp1RouteProxyRoute>,
+        decoded: Option<&NativeHttp1RouteProxyRoute>,
+    ) -> bool {
+        self.access
+            .allows_scoped(&self.metrics_vhost, None, ip, request)
+            && unique_route_pair(selected, decoded).all(|route| {
+                route
+                    .access
+                    .allows_scoped(&self.metrics_vhost, Some(&route.name), ip, request)
+            })
+    }
+
     pub(crate) fn select_route(
         &self,
         method: &str,
@@ -156,13 +172,16 @@ impl NativeHttp1RouteProxy {
         client_ip: Option<IpAddr>,
     ) -> NativeRateLimitDecision {
         let mut delay = None;
-        match self.rate_limit.check(client_ip) {
+        match self.check_vhost_rate_limit(client_ip) {
             NativeRateLimitDecision::Allow => {}
             NativeRateLimitDecision::Delay(vhost_delay) => delay = Some(vhost_delay),
             decision => return decision,
         }
         if let Some(route) = route {
-            match route.rate_limit.check(client_ip) {
+            match route
+                .rate_limit
+                .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
+            {
                 NativeRateLimitDecision::Allow => {}
                 NativeRateLimitDecision::Delay(route_delay) => {
                     delay = Some(
@@ -182,7 +201,8 @@ impl NativeHttp1RouteProxy {
         &self,
         client_ip: Option<IpAddr>,
     ) -> NativeRateLimitDecision {
-        self.rate_limit.check(client_ip)
+        self.rate_limit
+            .check_scoped(&self.metrics_vhost, None, client_ip)
     }
 
     pub(crate) fn check_route_rate_limits(
@@ -193,7 +213,10 @@ impl NativeHttp1RouteProxy {
     ) -> NativeRateLimitDecision {
         let mut delay = None;
         for route in unique_route_pair(first, second) {
-            match route.rate_limit.check(client_ip) {
+            match route
+                .rate_limit
+                .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
+            {
                 NativeRateLimitDecision::Allow => {}
                 NativeRateLimitDecision::Delay(route_delay) => {
                     delay = Some(
@@ -213,11 +236,14 @@ impl NativeHttp1RouteProxy {
         route: Option<&NativeHttp1RouteProxyRoute>,
     ) -> Result<Vec<NativeConcurrencyPermit>, u16> {
         let mut permits = Vec::with_capacity(2);
-        if let Some(permit) = self.concurrency.acquire().await? {
+        if let Some(permit) = self.acquire_vhost_concurrency_permit().await? {
             permits.push(permit);
         }
         if let Some(route) = route
-            && let Some(permit) = route.concurrency.acquire().await?
+            && let Some(permit) = route
+                .concurrency
+                .acquire_scoped(&self.metrics_vhost, Some(&route.name))
+                .await?
         {
             permits.push(permit);
         }
@@ -227,7 +253,9 @@ impl NativeHttp1RouteProxy {
     pub(crate) async fn acquire_vhost_concurrency_permit(
         &self,
     ) -> Result<Option<NativeConcurrencyPermit>, u16> {
-        self.concurrency.acquire().await
+        self.concurrency
+            .acquire_scoped(&self.metrics_vhost, None)
+            .await
     }
 
     pub(crate) async fn acquire_route_concurrency_permits(
@@ -237,7 +265,11 @@ impl NativeHttp1RouteProxy {
     ) -> Result<Vec<NativeConcurrencyPermit>, u16> {
         let mut permits = Vec::with_capacity(2);
         for route in unique_route_pair(first, second) {
-            if let Some(permit) = route.concurrency.acquire().await? {
+            if let Some(permit) = route
+                .concurrency
+                .acquire_scoped(&self.metrics_vhost, Some(&route.name))
+                .await?
+            {
                 permits.push(permit);
             }
         }

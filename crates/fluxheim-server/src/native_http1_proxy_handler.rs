@@ -120,19 +120,36 @@ impl NativeHttp1Proxy {
         request: &mut NativeHttp1Request,
     ) -> Option<NativeHttp1Response> {
         let auth_request = self.auth_request.as_ref()?;
+        let observe = |outcome| {
+            crate::native_http1_proxy_metrics::record_edge_policy(
+                &self.metrics_vhost,
+                self.metrics_route.as_deref(),
+                "auth_request",
+                outcome,
+            )
+        };
         match auth_request.authorize(request).await {
-            Ok(NativeAuthRequestDecision::Allow { headers }) => auth_request
-                .apply_response_headers(request, &headers)
-                .err()
-                .map(|_| {
-                    NativeHttp1Response::new(
-                        502,
-                        "Bad Gateway",
-                        b"authorization identity unavailable\n".as_slice(),
+            Ok(NativeAuthRequestDecision::Allow { headers }) => {
+                if auth_request
+                    .apply_response_headers(request, &headers)
+                    .is_err()
+                {
+                    observe("error");
+                    Some(
+                        NativeHttp1Response::new(
+                            502,
+                            "Bad Gateway",
+                            b"authorization identity unavailable\n".as_slice(),
+                        )
+                        .close_connection(),
                     )
-                    .close_connection()
-                }),
+                } else {
+                    observe("allow");
+                    None
+                }
+            }
             Ok(NativeAuthRequestDecision::Deny { status, body }) => {
+                observe("deny");
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
                 );
@@ -142,6 +159,7 @@ impl NativeHttp1Proxy {
                 )
             }
             Err(error) => {
+                observe("error");
                 log::debug!(
                     target: "fluxheim::auth_request",
                     "native auth_request failed: {error}"

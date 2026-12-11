@@ -206,11 +206,12 @@ Use verified HTTPS outside a trusted same-host sidecar. Configuration can accept
 remote HTTP; it does not enforce that recommendation. FIPS/ISO-required mode
 restricts the hook to numeric loopback HTTP sidecars; see [FIPS](fips.md).
 
-**Current limitation:** the reference previously promised allow/deny/error
-samples in `fluxheim_edge_policy_events_total`. The native hook does not call
-that producer. An accepted `auth_request` label and helper test are not runtime
-emission. Missing series do not prove zero auth failures; producer wiring and
-live scrape proof are planned.
+With metrics enabled outside privacy mode, query
+`fluxheim_edge_policy_events_total{policy="auth_request"}`. Each completed
+check produces one result: `allow` after identity headers are applied, `deny`
+for a denial, or `error` for failures including saturation. A cancelled check
+without a decision adds nothing. Ordinary requests and WebSocket upgrades use
+the same counter; retries to the application do not repeat the auth decision.
 
 ## Test The Integration
 

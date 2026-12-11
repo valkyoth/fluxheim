@@ -64,6 +64,29 @@ impl NativeIpAccessPolicy {
         self.allows_client_certificate(tls_identity) && self.allows_geo(geo_context)
     }
 
+    pub(crate) fn allows_scoped(
+        &self,
+        vhost: &str,
+        route: Option<&str>,
+        ip: Option<IpAddr>,
+        request: &crate::NativeHttp1Request,
+    ) -> bool {
+        let allowed = self.allows(
+            ip,
+            request.tls_identity.as_ref(),
+            request.geo_context.as_ref(),
+        );
+        if self.enabled {
+            crate::native_http1_proxy_metrics::record_edge_policy(
+                vhost,
+                route,
+                "access",
+                if allowed { "allow" } else { "deny" },
+            );
+        }
+        allowed
+    }
+
     fn allows_client_certificate(
         &self,
         tls_identity: Option<&crate::NativeHttp1TlsClientIdentity>,

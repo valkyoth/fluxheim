@@ -146,7 +146,9 @@ impl fluxheim_server::NativeCacheMetricsRecorder for NativeCachePrometheusRecord
 }
 
 #[cfg(feature = "proxy")]
-struct NativeProxyPrometheusRecorder;
+struct NativeProxyPrometheusRecorder {
+    edge_enabled: bool,
+}
 
 #[cfg(feature = "proxy")]
 impl fluxheim_server::NativeProxyMetricsRecorder for NativeProxyPrometheusRecorder {
@@ -156,6 +158,18 @@ impl fluxheim_server::NativeProxyMetricsRecorder for NativeProxyPrometheusRecord
 
     fn record_host_routing_rejection(&self, reason: &str) {
         crate::metrics::record_host_routing_rejection(reason);
+    }
+
+    fn record_edge_policy(
+        &self,
+        vhost: &str,
+        route: Option<&str>,
+        policy: &'static str,
+        outcome: &'static str,
+    ) {
+        if self.edge_enabled {
+            crate::metrics::record_edge_policy_event(vhost, route, policy, outcome);
+        }
     }
 }
 
@@ -174,7 +188,7 @@ impl fluxheim_server::NativeWasmMetricsRecorder for NativeWasmPrometheusRecorder
 }
 
 #[cfg(feature = "proxy")]
-pub fn install_native_cache_metrics_recorder() {
+pub fn install_native_cache_metrics_recorder(edge_enabled: bool) {
     #[cfg(feature = "php-fpm")]
     let _ =
         fluxheim_server::install_native_php_metrics_recorder(Arc::new(NativePhpPrometheusRecorder));
@@ -182,7 +196,7 @@ pub fn install_native_cache_metrics_recorder() {
         NativeCachePrometheusRecorder,
     ));
     let _ = fluxheim_server::install_native_proxy_metrics_recorder(Arc::new(
-        NativeProxyPrometheusRecorder,
+        NativeProxyPrometheusRecorder { edge_enabled },
     ));
     #[cfg(feature = "wasm")]
     let _ = fluxheim_server::install_native_wasm_metrics_recorder(Arc::new(
