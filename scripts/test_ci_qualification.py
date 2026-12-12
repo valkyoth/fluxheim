@@ -111,11 +111,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(scope["outputs"]["full"], "${{ steps.scope.outputs.full }}")
         self.assertEqual(scope["steps"][1]["run"], "python3 scripts/ci_qualification.py")
 
-    def test_only_release_work_is_gated(self):
+    def test_only_listed_release_rehearsals_and_artifacts_are_deferred(self):
         self.assertEqual(self.jobs["linux-native-archives"]["if"], FULL)
         gated = {"Install SBOM tool", "Generate SBOM", "Verify reproducible release build",
                  "Build 1.0 core release matrix", "Build all macOS portable archives",
                  "Build and test Windows portable archives"}
+        gated.update({
+            "Validate panic policy on feature profiles", "Run incubator feature build tests",
+            "Clean build artifacts before config validation", "Validate example configs",
+            "Validate OpenSSL FIPS-capable profile", "Validate rustls/AWS-LC FIPS-capable profile",
+            "Run localhost smoke tests", "Check macOS portable profiles",
+            "Run macOS native parity smoke", "Compile Windows portable profiles",
+            "Run Windows native runtime parity smoke", "Test Windows protected log rotation",
+            "Test macOS bounded logging and real pipe backpressure",
+        })
+        for platform in ("macOS", "Windows"):
+            for suite in ("privacy guide", "load-balancer retry and latency policy",
+                          "stale-cache failure policy", "live request and trace correlation",
+                          "operational API contract"):
+                gated.add(f"Test {platform} {suite}")
         found = set()
         for name in ("checks", "macos-portable", "windows-x86_64-portable"):
             job = self.jobs[name]
@@ -132,6 +146,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(found, gated)
         for job in ("collectors", "acme-operation-scope", "container-refresh-policy"):
             self.assertNotIn("if", self.jobs[job])
+
+    def test_development_runs_native_workspace_and_security_gates(self):
+        for name in ("checks", "macos-portable", "windows-x86_64-portable"):
+            commands = [s.get("run") for s in self.jobs[name]["steps"] if "if" not in s]
+            self.assertIn("cargo test --workspace --locked", commands, name)
+        linux = "\n".join(s.get("run", "") for s in self.jobs["checks"]["steps"] if "if" not in s)
+        for command in ("cargo fmt --all --check", "cargo clippy --all-targets -- -D warnings",
+                        "cargo deny check", "cargo audit", "--features tls-openssl --lib contract_tests",
+                        "scripts/smoke_linux_overlay_acl.sh", "scripts/smoke_acme_mount_boundary.sh"):
+            self.assertIn(command, linux)
+        self.assertIn("v*", self.workflow["on"]["push"]["tags"])
 
     def test_slice_smoke_builds_required_profile_after_cache_smoke(self):
         steps = self.jobs["checks"]["steps"]

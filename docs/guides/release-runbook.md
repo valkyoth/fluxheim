@@ -145,13 +145,17 @@ evidence, but the final commit still needs its own CI run before tagging.
 
 ### Development And Full CI Qualification
 
-Ordinary pushes and pull requests retain formatting, Clippy, dependency/security
-checks, feature compilation, native Linux/macOS/Windows tests and live smoke
-checks. CodeQL remains a separate, unchanged required security check. Collector
-and ACME container checks also continue on every commit.
+Ordinary pushes and pull requests run the locked workspace tests on Linux,
+macOS and Windows. Linux also runs formatting, Clippy, RustSec, cargo-deny,
+feature-specific regression tests (including the OpenSSL transport contracts)
+and selected live security and API checks. Collector and ACME container checks
+continue in parallel. GitHub-managed CodeQL is separate from Rust CI: Windows
+packaging is not part of code scanning.
 
-The expensive optimized release matrix, extracted archives for all three native
-platforms, SBOM generation and reproducibility build are deferred unless:
+The full gate additionally runs the portable and specialized feature matrices,
+the complete example-config and localhost smoke suites, extended Windows and
+macOS deployment tests, and optimized builds. It builds and tests the native
+archives, generates the SBOM and checks reproducibility. It runs when:
 
 - A version tag is pushed.
 - Rust CI is started manually (always a full run).

@@ -248,6 +248,7 @@ jobs:
           cargo test --locked -p fluxheim-config --lib --features tls-rustls-fips,metrics-otlp,otel-otlp,otel-tracing fips_guide
 
       - name: Validate panic policy on feature profiles
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo clippy --no-default-features --features proxy,tls-rustls,acme --all-targets -- -D warnings
           cargo clippy --no-default-features --features proxy,tls-rustls,acme-client --all-targets -- -D warnings
@@ -270,7 +271,7 @@ jobs:
         run: scripts/validate-native-web-tls.sh check
 
       - name: Run default tests
-        run: cargo test
+        run: cargo test --workspace --locked
 
       - name: Check bodyless traffic mirror eligibility and wire projection
         run: cargo test --locked -p fluxheim-server --features auth-request,traffic-mirror,fluxheim-config/traffic-mirror,load-balancer --lib mirror
@@ -375,6 +376,7 @@ jobs:
         run: scripts/validate-1-0-core.sh release
 
       - name: Run incubator feature build tests
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           scripts/validate-features.sh tls-rustls
           # These incubator profile permutations are build coverage. Use
@@ -413,9 +415,11 @@ jobs:
           cargo check --no-default-features --features proxy,tls-rustls
 
       - name: Clean build artifacts before config validation
+        if: needs.qualification-scope.outputs.full == 'true'
         run: cargo clean
 
       - name: Validate example configs
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo run --quiet -- --check-config --config examples/fluxheim.toml
           cargo run --quiet -- --check-config --config examples/admin.toml
@@ -458,12 +462,15 @@ jobs:
           python3 scripts/smoke_privacy_examples.py --binary target/debug/fluxheim --tls
 
       - name: Validate OpenSSL FIPS-capable profile
+        if: needs.qualification-scope.outputs.full == 'true'
         run: scripts/validate-fips-openssl.sh check
 
       - name: Validate rustls/AWS-LC FIPS-capable profile
+        if: needs.qualification-scope.outputs.full == 'true'
         run: scripts/validate-fips-rustls.sh check
 
       - name: Run localhost smoke tests
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           FLUXHEIM_SMOKE_SKIP_CORE_MATRIX=1 sh scripts/smoke_1_0_core.sh
           sh scripts/smoke_admin_listener.sh
@@ -556,7 +563,11 @@ jobs:
           target="$(rustc -vV | sed -n 's/^host: //p')"
           test "${target}" = "aarch64-apple-darwin"
 
+      - name: Run macOS workspace tests
+        run: cargo test --workspace --locked
+
       - name: Check macOS portable profiles
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           scripts/validate_portable_release_plan.py
           cargo check --locked --no-default-features --features web --lib
@@ -567,6 +578,7 @@ jobs:
           cargo check --locked --no-default-features --features profile-development --bin fluxheim --bin fluxheim-acme --bin fluxheim-config-tester
 
       - name: Run macOS native parity smoke
+        if: needs.qualification-scope.outputs.full == 'true'
         run: sh scripts/smoke_macos_native_parity.sh
 
       - name: Verify macOS ACME account outcomes across companion restarts
@@ -584,6 +596,7 @@ jobs:
         run: cargo test --locked -p fluxheim --lib --features tls-rustls,acme-client reload
 
       - name: Test macOS bounded logging and real pipe backpressure
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo test --locked -p fluxheim-common fatal::tests
           cargo test --locked -p fluxheim --lib --no-default-features --features profile-observability runtime::runtime_logging
@@ -604,11 +617,13 @@ jobs:
           python3 scripts/smoke_fatal_listener_failures.py --binary target/debug/fluxheim
 
       - name: Test macOS privacy guide
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo build --locked --no-default-features --features profile-privacy --bin fluxheim
           python3 scripts/smoke_privacy_examples.py --binary target/debug/fluxheim
 
       - name: Test macOS load-balancer retry and latency policy
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo test --locked -p fluxheim-load-balancer --features tls-rustls-backend
           python3 scripts/test_load_balancer_tcp_health.py
@@ -619,6 +634,7 @@ jobs:
           python3 scripts/smoke_load_balancer_examples.py "$HOME/.fluxheim-lb-smoke"
 
       - name: Test macOS stale-cache failure policy
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo build --locked --no-default-features --features profile-load-balancer,acme-client --bin fluxheim
           python3 scripts/test_cache_error_phase.py
@@ -633,6 +649,7 @@ jobs:
           python3 scripts/smoke_slice_upstreams.py "$HOME/.fluxheim-lb-smoke"
 
       - name: Test macOS live request and trace correlation
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           python3 -m venv target/correlation-venv
           target/correlation-venv/bin/python -m pip install -r scripts/request_correlation_requirements.txt
@@ -645,6 +662,7 @@ jobs:
           target/correlation-venv/bin/python scripts/smoke_otlp_lifecycle.py --binary target/debug/fluxheim
 
       - name: Test macOS operational API contract
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           target/correlation-venv/bin/python -m pip install --require-hashes --only-binary=:all: --force-reinstall -r scripts/operational_status_requirements.txt
           target/correlation-venv/bin/python scripts/test_operational_status_contract.py
@@ -713,6 +731,7 @@ jobs:
         run: cargo test --locked -p fluxheim --lib --features tls-rustls,acme-client reload
 
       - name: Compile Windows portable profiles
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           cargo check --locked --no-default-features --features profile-full,acme-client,metrics,metrics-otlp,otel-tracing,otel-otlp --bin fluxheim --bin fluxheim-acme
           cargo check --locked --no-default-features --features profile-wasm,acme-client,metrics,metrics-otlp,otel-tracing,otel-otlp --bin fluxheim --bin fluxheim-acme
@@ -723,10 +742,12 @@ jobs:
           cargo check --locked --no-default-features --features profile-development --bin fluxheim --bin fluxheim-acme --bin fluxheim-config-tester
 
       - name: Run Windows native runtime parity smoke
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: scripts/smoke_windows_native.ps1
 
       - name: Test Windows protected log rotation
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -744,6 +765,7 @@ jobs:
           python scripts/smoke_log_file_rotation.py --binary target/debug/fluxheim.exe
 
       - name: Test Windows privacy guide
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -752,6 +774,7 @@ jobs:
           python scripts/smoke_privacy_examples.py --binary target/debug/fluxheim.exe
 
       - name: Test Windows load-balancer retry and latency policy
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: |
           cargo test --locked -p fluxheim-load-balancer --features tls-rustls-backend
@@ -766,6 +789,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'load-balancer smoke failed' }
 
       - name: Test Windows stale-cache failure policy
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -783,6 +807,7 @@ jobs:
           python scripts/smoke_slice_upstreams.py $env:TEMP
 
       - name: Test Windows live request and trace correlation
+        if: needs.qualification-scope.outputs.full == 'true'
         run: |
           python -m venv target/correlation-venv
           target/correlation-venv/Scripts/python.exe -m pip install -r scripts/request_correlation_requirements.txt
@@ -795,6 +820,7 @@ jobs:
           target/correlation-venv/Scripts/python.exe scripts/smoke_otlp_lifecycle.py --binary target/debug/fluxheim.exe
 
       - name: Test Windows operational API contract
+        if: needs.qualification-scope.outputs.full == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
