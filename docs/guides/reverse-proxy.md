@@ -204,6 +204,12 @@ For example, if the first address refuses the connection, the second is tried
 immediately. Once TCP connects, address fallback stops: a TLS verification
 error or a failed application request does not trigger it. This is separate
 from load-balancer member selection and request retries.
+
+HTTP upstream DNS may return private addresses so you can proxy to internal
+origins. Unlike the [TCP stream proxy](tcp-streams.md), the HTTP proxy does not
+filter private DNS answers. Use a resolver you trust and enable upstream TLS
+certificate and hostname verification when the network is not trusted.
+
 Use operational events/metrics and origin logs together; avoid leaking raw
 request headers or credentials when collecting diagnostics.
 

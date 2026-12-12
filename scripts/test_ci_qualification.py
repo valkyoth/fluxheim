@@ -154,7 +154,8 @@ class WorkflowTests(unittest.TestCase):
         linux = "\n".join(s.get("run", "") for s in self.jobs["checks"]["steps"] if "if" not in s)
         for command in ("cargo fmt --all --check", "cargo clippy --all-targets -- -D warnings",
                         "cargo deny check", "cargo audit", "--features tls-openssl --lib contract_tests",
-                        "scripts/smoke_linux_overlay_acl.sh", "scripts/smoke_acme_mount_boundary.sh"):
+                        "scripts/smoke_linux_overlay_acl.sh", "scripts/smoke_acme_mount_boundary.sh",
+                        "bash scripts/check_dns_fallback_tls.sh docker"):
             self.assertIn(command, linux)
         self.assertIn("v*", self.workflow["on"]["push"]["tags"])
 

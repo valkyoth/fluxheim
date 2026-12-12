@@ -319,6 +319,9 @@ jobs:
           cargo build --locked --no-default-features --features profile-observability,stream-proxy,udp-proxy --bin fluxheim
           python3 scripts/smoke_fatal_listener_failures.py --binary target/debug/fluxheim
 
+      - name: Verify DNS address fallback and upstream TLS identity
+        run: bash scripts/check_dns_fallback_tls.sh docker
+
       - name: Verify Linux non-dumpable startup and fail-closed errors
         run: |
           sudo apt-get update
