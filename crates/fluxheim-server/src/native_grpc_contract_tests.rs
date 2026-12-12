@@ -13,8 +13,38 @@ use crate::{
     serve_native_http2_connection,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Success,
+    Denied,
+    TrailersOnly,
+    EmptyBody,
+    Missing,
+    Oversized,
+    Reset,
+}
+
 #[tokio::test]
-async fn routed_h2_grpc_response_loses_origin_status_trailers() {
+async fn routed_h2_grpc_preserves_response_metadata() {
+    for case in [
+        Case::Success,
+        Case::Denied,
+        Case::EmptyBody,
+        Case::TrailersOnly,
+        Case::Missing,
+    ] {
+        routed_response(case).await;
+    }
+}
+
+#[tokio::test]
+async fn routed_h2_grpc_rejects_excessive_trailers_and_resets() {
+    for case in [Case::Oversized, Case::Reset] {
+        routed_response(case).await;
+    }
+}
+
+async fn routed_response(case: Case) {
     timeout(Duration::from_secs(10), async {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let directory = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
@@ -67,18 +97,42 @@ async fn routed_h2_grpc_response_loses_origin_status_trailers() {
             let mut connection = h2::server::handshake(stream).await.unwrap();
             let (request, mut respond) = connection.accept().await.unwrap().unwrap();
             assert_eq!(request.uri().path(), "/example.Greeter/Hello");
+            assert_eq!(request.headers()["te"], "trailers");
             let response = http::Response::builder()
                 .status(200)
-                .header("content-type", "application/grpc")
-                .body(())
-                .unwrap();
-            let mut body = respond.send_response(response, false).unwrap();
-            body.send_data(Bytes::from_static(&[0, 0, 0, 0, 0]), false)
-                .unwrap();
-            let mut trailers = http::HeaderMap::new();
-            trailers.insert("grpc-status", "7".parse().unwrap());
-            trailers.insert("grpc-message", "permission denied".parse().unwrap());
-            body.send_trailers(trailers).unwrap();
+                .header("content-type", "application/grpc");
+            if case == Case::TrailersOnly {
+                let head = response
+                    .header("grpc-status", "7")
+                    .header("grpc-message", "denied")
+                    .body(())
+                    .unwrap();
+                respond.send_response(head, true).unwrap();
+            } else if case == Case::Reset {
+                respond.send_reset(h2::Reason::CANCEL);
+            } else {
+                let mut body = respond
+                    .send_response(response.body(()).unwrap(), false)
+                    .unwrap();
+                if case != Case::EmptyBody {
+                    body.send_data(Bytes::from_static(&[0, 0, 0, 0, 0]), case == Case::Missing)
+                        .unwrap();
+                }
+                if case != Case::Missing {
+                    let mut trailers = http::HeaderMap::new();
+                    let status = if case == Case::Success { "0" } else { "7" };
+                    trailers.insert("grpc-status", status.parse().unwrap());
+                    trailers.insert("grpc-message", "detail%20here".parse().unwrap());
+                    trailers.append("trace-bin", "AAE=".parse().unwrap());
+                    trailers.append("trace-bin", "/w==".parse().unwrap());
+                    if case == Case::Oversized {
+                        for _ in 0..101 {
+                            trailers.append("extra", "one".parse().unwrap());
+                        }
+                    }
+                    body.send_trailers(trailers).unwrap();
+                }
+            }
             connection.graceful_shutdown();
             let _ = timeout(
                 Duration::from_secs(2),
@@ -110,8 +164,19 @@ async fn routed_h2_grpc_response_loses_origin_status_trailers() {
             .unwrap();
         let (response, _) = client.send_request(request, true).unwrap();
         let response = response.await.unwrap();
+        if matches!(case, Case::Oversized | Case::Reset) {
+            assert_eq!(response.status(), 502);
+            assert!(!response.headers().contains_key("grpc-status"));
+            return;
+        }
         assert_eq!(response.status(), 200);
-        assert!(!response.headers().contains_key("grpc-status"));
+        if case == Case::TrailersOnly {
+            assert_eq!(response.headers()["grpc-status"], "7");
+            assert_eq!(response.headers()["grpc-message"], "denied");
+            assert!(response.body().is_end_stream());
+        } else {
+            assert!(!response.headers().contains_key("grpc-status"));
+        }
         let mut body = response.into_body();
         let mut bytes = Vec::new();
         while let Some(data) = body.data().await {
@@ -120,9 +185,26 @@ async fn routed_h2_grpc_response_loses_origin_status_trailers() {
             body.flow_control().release_capacity(data.len()).unwrap();
             bytes.extend_from_slice(&data);
         }
-        assert_eq!(bytes, [0, 0, 0, 0, 0]);
-        // documented contract: HTTP 200/body survived, but the RPC failure disappeared.
-        assert!(body.trailers().await.unwrap().is_none());
+        if matches!(case, Case::EmptyBody | Case::TrailersOnly) {
+            assert!(bytes.is_empty());
+        } else {
+            assert_eq!(bytes, [0, 0, 0, 0, 0]);
+        }
+        let trailers = body.trailers().await.unwrap();
+        if matches!(case, Case::TrailersOnly | Case::Missing) {
+            assert!(trailers.is_none());
+        } else {
+            let trailers = trailers.unwrap();
+            assert_eq!(
+                trailers["grpc-status"],
+                if case == Case::Success { "0" } else { "7" }
+            );
+            assert_eq!(trailers["grpc-message"], "detail%20here");
+            assert_eq!(
+                trailers.get_all("trace-bin").iter().collect::<Vec<_>>(),
+                ["AAE=", "/w=="]
+            );
+        }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     })

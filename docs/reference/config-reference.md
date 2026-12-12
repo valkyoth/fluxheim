@@ -1891,10 +1891,9 @@ downstream delivery or cache admission.
 For explicit gRPC routes, set route-scoped `[vhosts.routes.grpc] enabled =
 true`; Fluxheim then requires the route proxy to allow upstream HTTP/2, rejects
 non-`POST` requests, accepts only `application/grpc` or `application/grpc+*`
-content types, and leaves gRPC-Web/JSON transcoding out of scope. This is only
-a route filter: the routed proxy currently loses response trailers
- and buffers bodies rather than implementing bidirectional
-streaming. See the [gRPC limits](../guides/grpc.md) before deployment.
+content types, and leaves gRPC-Web/JSON transcoding out of scope. HTTP/2 routes
+preserve response trailers when both sides use H2. Request and response bodies
+are buffered. See the [gRPC limits](../guides/grpc.md) before deployment.
 `connect_timeout_secs` bounds DNS plus socket connect and, separately, the TLS
 handshake phase.
 `upstream_total_connection_timeout_secs` wraps full upstream establishment,
@@ -4187,9 +4186,8 @@ route owns its own proxy action.
 routes. When enabled, the route proxy must set `upstream_http_version = "http2"`
 or `"http1-and-http2"`, cache must remain disabled for that route, and
 `require_content_type` must stay `true`. It rejects obvious non-gRPC requests,
-but is not a production-qualified general gRPC pass-through contract: response
-trailers are lost by the proxy adapter and bodies are buffered. See
-[gRPC configuration and corrections](../guides/grpc.md). It does not transcode
+but does not enable bidirectional streaming. See
+[gRPC configuration and limits](../guides/grpc.md). It does not transcode
 gRPC-Web or JSON to gRPC.
 
 Managed PHP-FPM validates `php_fpm_binary` at config load and again immediately

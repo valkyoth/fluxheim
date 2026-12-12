@@ -18,6 +18,8 @@ pub struct NativeHttp1Response {
     status: u16,
     reason: String,
     headers: Vec<(String, String)>,
+    // Kept separate for H2 routes. The fixed-length HTTP/1 writer never promotes trailers.
+    pub(crate) trailers: Option<Box<http::HeaderMap>>,
     content_length: Option<u64>,
     body: Vec<u8>,
     body_sha256: Option<Arc<[u8; 32]>>,
@@ -55,6 +57,7 @@ impl NativeHttp1Response {
             upstream_header_latency_nanos: None,
             reason: reason.into(),
             headers: Vec::new(),
+            trailers: None,
             content_length: None,
             body: body.into(),
             body_sha256: None,
@@ -125,6 +128,9 @@ impl NativeHttp1Response {
     }
 
     pub(crate) fn remove_header(&mut self, name: &str) {
+        if let Some(trailers) = &mut self.trailers {
+            trailers.remove(name);
+        }
         self.headers
             .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
     }
@@ -452,6 +458,25 @@ mod tests {
             Some(Duration::from_secs(300))
         );
         assert_eq!(policy.min_send_rate_bytes_per_sec(), Some(8 * 1024));
+    }
+
+    #[tokio::test]
+    async fn http1_does_not_promote_h2_trailers_and_removal_covers_duplicates() {
+        let mut response = NativeHttp1Response::new(200, "OK", b"data");
+        let mut fields = http::HeaderMap::new();
+        fields.append("x-remove", "one".parse().unwrap());
+        fields.append("x-remove", "two".parse().unwrap());
+        fields.insert("grpc-status", "7".parse().unwrap());
+        response.trailers = Some(Box::new(fields));
+        response.remove_header("X-Remove");
+        let fields = response.trailers.as_ref().unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields["grpc-status"], "7");
+        let mut output = Vec::new();
+        write_response(&mut output, response, false).await.unwrap();
+        let wire = String::from_utf8(output).unwrap();
+        assert!(!wire.to_ascii_lowercase().contains("grpc-status"));
+        assert!(wire.ends_with("\r\n\r\ndata"));
     }
 
     #[tokio::test]

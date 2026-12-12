@@ -235,7 +235,8 @@ impl NativeProxyMemoryCache {
         bounds: CacheSliceBounds,
         response: &NativeHttp1Response,
     ) -> Option<NativeCacheSliceObject> {
-        if response.status() == 416
+        if response.trailers.is_some()
+            || response.status() == 416
             || self
                 .config
                 .hide_response_headers

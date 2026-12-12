@@ -37,7 +37,7 @@ fn native_grpc_unsupported_media_type_response() -> NativeHttp1Response {
         .close_connection()
 }
 
-fn native_grpc_content_type(value: &str) -> bool {
+pub(crate) fn native_grpc_content_type(value: &str) -> bool {
     let media_type = value
         .split_once(';')
         .map(|(media_type, _)| media_type)

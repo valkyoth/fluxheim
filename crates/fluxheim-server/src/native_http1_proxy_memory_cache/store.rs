@@ -208,6 +208,10 @@ impl NativeProxyMemoryCache {
         mode: NativeCacheStoreMode,
         metadata: NativeProxyCacheStoreMetadata,
     ) -> Result<(), &'static str> {
+        // Cache records have no trailer section; never store a partial representation.
+        if response.trailers.is_some() {
+            return Err("response-trailers");
+        }
         let body_len = response.body().len() as u64;
         if body_len > self.config.max_object_bytes.as_u64() {
             return Err("object-too-large");

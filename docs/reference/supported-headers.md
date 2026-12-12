@@ -40,7 +40,7 @@ and feature restrictions; see [privacy mode](../guides/zero-retention-privacy-mo
 | `Connection` | Options for this connection | Read; remove hop-local fields, including names listed by this field | Upgrade handling is separate; [WebSocket](../guides/websocket.md) |
 | `Keep-Alive` | HTTP/1 connection hints | Remove from ordinary proxied requests | Does not configure Fluxheim's pool; [transport options](proxy-transport-options.md) |
 | `Proxy-Connection` | Legacy proxy connection hints | Remove from ordinary proxied requests | Not an end-to-end application field; [transport options](proxy-transport-options.md) |
-| `TE` | Transfer/trailer capability | Hop-by-hop handling, not unrestricted pass-through | Do not infer RPC trailer support; [gRPC limits](../guides/grpc.md) |
+| `TE` | Transfer/trailer capability | Hop-by-hop; Fluxheim generates `te: trailers` for gRPC POSTs to H2 origins | [gRPC limits](../guides/grpc.md) |
 | `Trailer` | Names expected in a trailer section | Hop-by-hop filtering | Trailer availability depends on protocol/path; [gRPC limits](../guides/grpc.md) |
 | `Upgrade` | Request a protocol change | Read by eligible WebSocket takeover; remove from ordinary proxy forwarding | Requires route support; [WebSocket](../guides/websocket.md) |
 | `Allow` | Methods a resource permits | Local handlers can write it; otherwise application data | A response field, not route authorization; [routing](../guides/routing.md) |
@@ -197,7 +197,7 @@ managed-cookie affinity can generate Set-Cookie. These are opt-in
 | `Sec-WebSocket-Accept` | Origin handshake response | Tunnel handshake response handling; do not infer complete negotiation validation; [WebSocket](../guides/websocket.md) |
 | `Sec-WebSocket-Protocol` | Application subprotocol negotiation | Handshake forwarding, with current negotiation limits; [WebSocket](../guides/websocket.md) |
 | `Sec-WebSocket-Extensions` | WebSocket extension negotiation | Handshake data, not Fluxheim frame/extension processing; [WebSocket](../guides/websocket.md) |
-| `Grpc-Status` | RPC result status | Local gRPC rejection paths write it; routed trailer delivery remains limited; [gRPC](../guides/grpc.md) |
+| `Grpc-Status` | RPC result status | Preserved on H2-to-H2 responses, including trailers-only errors; local rejection paths also write it; [gRPC](../guides/grpc.md) |
 | `Grpc-Message` | RPC result explanation | Local rejection metadata or origin data; not proof of complete gRPC support; [gRPC](../guides/grpc.md) |
 | `Grpc-Timeout` | RPC deadline | No dedicated native deadline contract; ordinary pass-through is not enforcement; [gRPC](../guides/grpc.md) |
 | `Status` | CGI response status | PHP response parser input, not a replacement for an HTTP status line supplied by a client; [PHP runtime](../guides/php-runtime-support.md) |

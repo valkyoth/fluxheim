@@ -121,6 +121,10 @@ impl NativeHttp2UpstreamResponse {
     pub const fn trailers(&self) -> Option<&HeaderMap> {
         self.trailers.as_ref()
     }
+
+    pub(crate) fn into_trailers(self) -> Option<HeaderMap> {
+        self.trailers
+    }
 }
 
 pub async fn send_native_http2_upstream_on_io<T>(

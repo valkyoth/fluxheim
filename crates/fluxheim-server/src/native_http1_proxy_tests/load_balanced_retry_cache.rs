@@ -21,6 +21,37 @@ fn cache_status(response: &crate::NativeHttp1Response) -> Option<&str> {
 }
 
 #[tokio::test]
+async fn cache_never_stores_a_response_without_its_trailers() {
+    let origins = origins(&[reply(200, "")]).await;
+    let proxy = proxy(&config(&origins))
+        .with_proxy_cache_config(&cache_config())
+        .unwrap();
+    let cache = proxy.cache.as_ref().unwrap();
+    let request = native_proxy_test_request_for("/asset.png");
+    let NativeProxyCacheLookup::Miss { key, .. } =
+        cache.lookup_with_key_components(&request, &[]).await
+    else {
+        panic!("expected cache miss")
+    };
+    let mut response = crate::NativeHttp1Response::new(200, "OK", b"data")
+        .with_header("content-type", "image/png")
+        .with_header("cache-control", "max-age=60");
+    let mut fields = http::HeaderMap::new();
+    fields.insert("content-digest", "test".parse().unwrap());
+    response.trailers = Some(Box::new(fields));
+    assert_eq!(
+        cache.store(&key, &request, &response).await,
+        Err("response-trailers")
+    );
+    assert!(matches!(
+        cache.lookup_with_key_components(&request, &[]).await,
+        NativeProxyCacheLookup::Miss { .. }
+    ));
+    response.trailers = None;
+    cache.store(&key, &request, &response).await.unwrap();
+}
+
+#[tokio::test]
 async fn native_load_balanced_retry_caches_only_the_final_success() {
     let origins = origins(&[
         reply(503, ""),

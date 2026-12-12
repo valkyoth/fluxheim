@@ -68,6 +68,16 @@ pub(super) fn native_http2_upstream_request(
             .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue)?;
         headers.append(name, value);
     }
+    // TE is hop-specific. Advertise this H2 client's own trailer support
+    // rather than forwarding a downstream field.
+    if method == Method::POST
+        && headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(crate::native_http1_route_grpc::native_grpc_content_type)
+    {
+        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
+    }
     let via = request
         .headers
         .iter()
@@ -139,6 +149,25 @@ pub(super) fn native_http2_response_to_http1(
             .to_str()
             .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue)?;
         native = native.with_header(name.as_str(), value);
+    }
+    if let Some(mut trailers) = response.into_trailers() {
+        // The H2 client already bounded and validated this field section. Do
+        // not let trailing metadata redefine routing, framing or payload type.
+        for name in [
+            "content-length",
+            "content-type",
+            "content-encoding",
+            "content-range",
+            "host",
+            "date",
+            "te",
+            "trailer",
+            "proxy-authenticate",
+            "proxy-authorization",
+        ] {
+            trailers.remove(name);
+        }
+        native.trailers = Some(Box::new(trailers));
     }
     Ok(native)
 }

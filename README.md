@@ -55,7 +55,7 @@ corrections and qualification; a table entry is not release approval.
 | HTTP-to-HTTPS redirects | ✅ | [Listeners and redirects](docs/reference/config-reference.md#server) |
 | Reverse proxy with HTTP/1.1 and HTTP/2 origins | ✅ | [Connections, deadlines and gateway pages](docs/guides/reverse-proxy.md) |
 | HTTP/1.1 WebSocket upgrades | Limited | [Configuration and open authorization/handshake limits](docs/guides/websocket.md) |
-| gRPC route filtering and H2 transport primitives | Limited | [Trailer and streaming gaps; not general gRPC pass-through](docs/guides/grpc.md) |
+| Buffered unary gRPC over HTTP/2 | Limited | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
 | gzip, Zstandard and Brotli response compression | Limited | [Configuration, negotiation gaps and CPU limits](docs/guides/compression.md) |
 | Request header forwarding and mutation | Limited | [Request headers and identity limitations](docs/guides/request-headers.md) |
 | Response headers, browser policy and redirect/cookie rewriting | Limited | [Response headers and current limits](docs/guides/response-headers.md) |

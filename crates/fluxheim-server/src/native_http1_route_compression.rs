@@ -52,6 +52,7 @@ fn selected_route_compression(
     config: &fluxheim_config::CompressionConfig,
 ) -> Option<ResponseCompressionEncoder> {
     if !(config.enabled
+        && response.trailers.is_none()
         && request.method == "GET"
         && response.status() == 200
         && !response_has_content_encoding(response)

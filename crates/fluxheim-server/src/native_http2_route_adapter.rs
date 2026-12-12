@@ -146,6 +146,7 @@ fn native_http1_response_to_http2(response: NativeHttp1Response) -> NativeHttp2R
         };
         converted = converted.append_header(name, value);
     }
+    converted.trailers = response.trailers.map(|fields| *fields);
     converted
 }
 
