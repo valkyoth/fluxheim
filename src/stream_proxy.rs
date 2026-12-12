@@ -20,9 +20,9 @@ use fluxheim_stream::{
 };
 
 mod connect;
-use connect::{StreamProxyConnectionOptions, connect_upstream, proxy_connected_stream_connection};
 #[cfg(test)]
-use connect::{proxy_stream_connection, resolve_upstream_socket_addr};
+use connect::proxy_stream_connection;
+use connect::{StreamProxyConnectionOptions, connect_upstream, proxy_connected_stream_connection};
 
 pub(crate) trait StreamIo: AsyncRead + AsyncWrite + Unpin + Send {}
 

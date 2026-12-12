@@ -92,9 +92,13 @@ upstream = "database.internal.example:5432"
 upstream_dns_allow_private_addresses = true
 ```
 
-Only the first permitted resolved address is connected; failure does not try
-later addresses of that hostname. Another configured upstream can still be tried.
-This extends **Current limitation:**, not a new independent finding.
+Fluxheim inspects up to 32 DNS answers, filters each through the private-address
+policy, and tries up to eight distinct permitted addresses in resolver order.
+The attempts are sequential and share the connect timeout; a slow address only
+gets its share of the remaining time. After TCP connects, Fluxheim uses the
+configured TLS identity, not the fallback IP. A TLS failure does not cause
+another address of that hostname to be tried. Selection of another configured
+upstream is separate.
 
 ## Admission, Time And Byte Budgets
 

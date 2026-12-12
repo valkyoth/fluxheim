@@ -1,7 +1,6 @@
 use std::fmt;
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
 use std::net::IpAddr;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::config::StreamRouteConfig;
@@ -56,15 +55,15 @@ impl StreamUpstreamTlsConnector {
     pub(crate) async fn connect(
         &self,
         upstream_authority: &str,
-        socket_addr: SocketAddr,
+        stream: tokio::net::TcpStream,
     ) -> FluxResult<FluxStream> {
         #[cfg(feature = "tls-rustls-backend")]
         {
-            self.connect_rustls(upstream_authority, socket_addr).await
+            self.connect_rustls(upstream_authority, stream).await
         }
         #[cfg(all(feature = "tls-openssl", not(feature = "tls-rustls-backend")))]
         {
-            self.connect_openssl(upstream_authority, socket_addr).await
+            self.connect_openssl(upstream_authority, stream).await
         }
     }
 
@@ -72,11 +71,11 @@ impl StreamUpstreamTlsConnector {
     async fn connect_rustls(
         &self,
         upstream_authority: &str,
-        socket_addr: SocketAddr,
+        stream: tokio::net::TcpStream,
     ) -> FluxResult<FluxStream> {
-        let stream = tokio::net::TcpStream::connect(socket_addr)
-            .await
-            .map_err(|error| FluxError::io("connect stream TLS upstream", error))?;
+        let socket_addr = stream
+            .peer_addr()
+            .map_err(|err| FluxError::io("stream TLS peer address", err))?;
         let server_name =
             stream_upstream_tls_server_name(self.sni.as_deref(), upstream_authority, socket_addr)?;
         let stream = self
@@ -93,11 +92,8 @@ impl StreamUpstreamTlsConnector {
     async fn connect_openssl(
         &self,
         upstream_authority: &str,
-        socket_addr: SocketAddr,
+        stream: tokio::net::TcpStream,
     ) -> FluxResult<FluxStream> {
-        let stream = tokio::net::TcpStream::connect(socket_addr)
-            .await
-            .map_err(|error| FluxError::io("connect stream TLS upstream", error))?;
         let sni = stream_upstream_tls_sni(self.sni.as_deref(), upstream_authority);
         let mut config = self.openssl.configure().map_err(|error| {
             FluxError::invalid_input(format!("stream upstream TLS configure failed: {error}"))

@@ -15,6 +15,73 @@ use crate::native_http1_client_tests::request;
 use crate::native_http1_proxy_tls_tests::native_tls_fixture;
 use crate::{DownstreamHttp1Policy, NativeHttp1Proxy};
 
+// Supply the two loopback answers in an isolated container's hosts file.
+#[tokio::test]
+#[ignore = "requires fluxheim-fallback.test mapped to two distinct IPv4 loopback addresses"]
+async fn dns_fallback_tls_contract() {
+    let host = "fluxheim-fallback.test";
+    let answers = tokio::net::lookup_host((host, 0))
+        .await
+        .unwrap()
+        .map(|addr| addr.ip())
+        .collect::<Vec<_>>();
+    assert_eq!(answers.len(), 2);
+    assert_ne!(answers[0], answers[1]);
+    assert!(answers.iter().all(|ip| ip.is_loopback() && ip.is_ipv4()));
+    let listener = TcpListener::bind((answers[1], 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Reserve the first answer's port without listening, so it must refuse.
+    let first = tokio::net::TcpSocket::new_v4().unwrap();
+    first.bind((answers[0], port).into()).unwrap();
+    let cert = native_tls_fixture();
+    let tls = acceptor(&cert, b"http/1.1");
+    timeout(Duration::from_secs(12), async {
+        for valid in [true, false] {
+            let config = ProxyConfig {
+                upstream: Some(format!("{host}:{port}")),
+                upstream_tls: true,
+                upstream_sni: Some(if valid { "localhost" } else { "wrong.test" }.into()),
+                upstream_ca_path: Some(cert.ca_path.clone()),
+                ..Default::default()
+            };
+            let proxy =
+                NativeHttp1Proxy::from_proxy_config(&config, DownstreamHttp1Policy::default())
+                    .unwrap()
+                    .unwrap();
+            let origin = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let stream = tls.accept(tcp).await;
+                if valid {
+                    let mut stream = BufReader::new(stream.unwrap());
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        assert_ne!(stream.read_line(&mut head).await.unwrap(), 0);
+                        assert!(head.len() < 8192);
+                    }
+                    assert!(head.starts_with("GET "));
+                    stream
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                    stream.get_mut().flush().await.unwrap();
+                } else {
+                    assert!(stream.is_err());
+                }
+            };
+            let mut req = request();
+            let (response, _) = tokio::join!(proxy.upstream().send(&mut req), origin);
+            if valid {
+                assert_eq!(response.unwrap().status(), 204);
+            } else {
+                assert!(response.is_err());
+            }
+        }
+    })
+    .await
+    .expect("bounded TLS fallback qualification");
+}
+
 #[test]
 fn plaintext_mixed_requires_explicit_upgrade_before_dial() {
     let mut config = ProxyConfig {

@@ -299,24 +299,7 @@ impl NativeHttp1Upstream {
         &self,
         request: &NativeHttp1Request,
     ) -> Result<(NativeHttp1Stream, NativeNegotiatedHttpProtocol), NativeHttp1Error> {
-        let mut stream = timeout(
-            self.connect_timeout,
-            connect_upstream(
-                &self.authority,
-                self.recv_buffer_size,
-                self.dscp,
-                self.tcp_keepalive,
-                self.tcp_user_timeout,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            timeout_error(
-                "native HTTP/1 upstream connect timeout",
-                fluxheim_observability::event::FailureReason::ConnectionTimeout,
-            )
-        })?
-        .map_err(|error| error.with_upstream_phase(UpstreamPhase::Connect))?;
+        let mut stream = self.connect_tcp_stream().await?;
         self.write_proxy_protocol_header(&mut stream, request)
             .await?;
         #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
@@ -362,6 +345,7 @@ impl NativeHttp1Upstream {
             self.connect_timeout,
             connect_upstream(
                 &self.authority,
+                self.connect_timeout,
                 self.recv_buffer_size,
                 self.dscp,
                 self.tcp_keepalive,

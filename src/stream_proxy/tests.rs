@@ -1,4 +1,4 @@
-use super::{StreamProxyApp, proxy_stream_connection, resolve_upstream_socket_addr};
+use super::{StreamProxyApp, proxy_stream_connection};
 use crate::config::{DownstreamProxyProtocol, StreamRouteConfig, UpstreamProxyProtocol};
 use std::io;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -199,17 +199,18 @@ fn stream_dns_rebind_guard_rejects_private_resolved_addresses() {
 #[test]
 fn stream_dns_rebind_guard_allows_explicit_ip_literal_upstreams() {
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
+        .enable_all()
         .build()
         .unwrap();
 
     runtime.block_on(async {
-        assert_eq!(
-            resolve_upstream_socket_addr("127.0.0.1:5432", false)
-                .await
-                .unwrap(),
-            "127.0.0.1:5432".parse().unwrap()
-        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let options = plain_options(std::time::Duration::from_secs(1), None);
+        let _connected = super::connect::connect_upstream(&address.to_string(), &options)
+            .await
+            .unwrap();
+        assert!(listener.accept().await.is_ok());
     });
 }
 

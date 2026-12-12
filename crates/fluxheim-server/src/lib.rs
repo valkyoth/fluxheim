@@ -119,6 +119,7 @@ mod response_retention;
 mod service;
 #[cfg(unix)]
 mod unix_listener;
+pub mod upstream_addresses;
 
 pub use control::CertificateReloadControlPlan;
 pub use http1::DownstreamHttp1Policy;

@@ -83,8 +83,6 @@ application execution pipeline.
   does not disable H2 multiplexing.
 - Explicit H2 and mixed TLS share the same H2 setup deadline. The first and
   reused streams use the same response timeout, independent of setup time.
-- Hostname connection attempts use only the first resolved socket address.
-  DNS address fallback is tracked as the documented limitation, the local follow-up; a deterministic
-  multi-address reproducer is still required before correction acceptance.
-
-These are existing limitations, not runtime fixes or new support promises.
+- Hostname upstreams try up to eight distinct addresses from the first 32 DNS
+  answers in resolver order under one DNS/TCP deadline. Address fallback
+  finishes before TLS, PROXY protocol, or application data is sent.

@@ -288,8 +288,8 @@ upstream_dns_allow_private_addresses = false
   stream upstreams are not selected while a primary is available, but are tried
   as connect-fallback candidates before the downstream stream starts copying.
 - `connect_timeout_secs` bounds DNS/TCP/TLS setup per candidate and defaults to
-  `5`. Only the first permitted DNS address of each hostname is tried; later
-  addresses are not retried.
+  `5`. Up to eight distinct permitted TCP addresses from the first 32 DNS
+  answers share this budget. TLS does not restart the timer.
 - `idle_timeout_secs` is a true stream idle timer and defaults to `300`. The
   timer resets whenever either direction transfers bytes. Both copy directions
   retain their read/write state across dispatcher polls, so simultaneous
@@ -1912,8 +1912,8 @@ macOS. `upstream_tcp_recv_buffer_bytes` requests a receive-buffer
 size for new upstream sockets, capped at 256MiB. `upstream_dscp` accepts a DSCP
 value from 0 through 63; OS/address-family restrictions still apply.
 `upstream_tcp_fast_open = true` remains an explicit native transport-policy
-blocker, not a usable native optimization. The connector currently tries only
-the first DNS address; later addresses are not automatic fallback.
+blocker, not a usable native optimization. DNS/TCP setup tries at most eight
+distinct addresses from the first 32 answers, sequentially in resolver order.
 `upstream_weights` is optional and, when set, must contain one positive weight
 for each `upstreams` entry. It enables weighted selection in `load-balancer`
 builds. Each weight must be at most 1000 and the total configured weight must

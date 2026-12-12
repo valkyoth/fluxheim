@@ -1,4 +1,3 @@
-use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -79,112 +78,100 @@ pub(super) async fn connect_upstream(
     upstream_authority: &str,
     options: &StreamProxyConnectionOptions,
 ) -> FluxResult<FluxStream> {
-    if options.upstream_tls {
-        return connect_tls_upstream(upstream_authority, options).await;
-    }
+    let connect = async {
+        #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl")))]
+        if options.upstream_tls {
+            return Err(FluxError::InvalidInput(
+                "stream upstream TLS requires a TLS backend feature",
+            ));
+        }
+        let started = tokio::time::Instant::now();
+        let explicit = upstream_authority.parse::<SocketAddr>().is_ok();
+        let addresses = tokio::net::lookup_host(upstream_authority)
+            .await
+            .map_err(|error| FluxError::io("resolve stream upstream", error))?;
+        let stream = connect_stream_addresses(
+            addresses,
+            explicit || options.upstream_dns_allow_private_addresses,
+            started,
+            options.connect_timeout,
+        )
+        .await?;
+        #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
+        if options.upstream_tls {
+            let connector =
+                options
+                    .upstream_tls_connector
+                    .as_ref()
+                    .ok_or(FluxError::InvalidInput(
+                        "stream upstream TLS connector is not initialized",
+                    ))?;
+            return connector.connect(upstream_authority, stream).await;
+        }
+        Ok(Box::new(stream) as FluxStream)
+    };
+    tokio::time::timeout(options.connect_timeout, connect)
+        .await
+        .map_err(|_| {
+            FluxError::timeout(
+                "stream upstream connect timeout",
+                "stream upstream connect timeout elapsed",
+            )
+        })?
+}
 
-    match tokio::time::timeout(
-        options.connect_timeout,
-        connect_upstream_inner(
-            upstream_authority,
-            options.upstream_dns_allow_private_addresses,
-        ),
+async fn connect_stream_addresses(
+    addresses: impl Iterator<Item = SocketAddr>,
+    allow_private: bool,
+    started: tokio::time::Instant,
+    budget: Duration,
+) -> FluxResult<tokio::net::TcpStream> {
+    fluxheim_server::upstream_addresses::connect_candidates(
+        addresses,
+        |addr| allow_private || stream_dns_resolved_address_allowed(addr.ip()),
+        started,
+        budget,
+        |addr| Ok(tokio::net::TcpStream::connect(addr)),
     )
     .await
-    {
-        Ok(Ok(stream)) => Ok(Box::new(stream)),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(FluxError::timeout(
-            "stream upstream connect timeout",
-            "stream upstream connect timeout elapsed",
-        )),
-    }
+    .map_err(|err| FluxError::io("connect stream upstream", err))
 }
 
-async fn connect_tls_upstream(
-    #[cfg_attr(
-        not(any(feature = "tls-rustls-backend", feature = "tls-openssl")),
-        allow(unused_variables)
-    )]
-    upstream_authority: &str,
-    #[cfg_attr(
-        not(any(feature = "tls-rustls-backend", feature = "tls-openssl")),
-        allow(unused_variables)
-    )]
-    options: &StreamProxyConnectionOptions,
-) -> FluxResult<FluxStream> {
-    #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-    {
-        let connect = async {
-            let socket_addr = resolve_upstream_socket_addr(
-                upstream_authority,
-                options.upstream_dns_allow_private_addresses,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn stream_address_fallback_never_dials_filtered_dns_answers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = listener.local_addr().unwrap();
+        let answers = [live, live];
+        let budget = Duration::from_secs(8);
+        assert!(
+            connect_stream_addresses(
+                answers.into_iter(),
+                false,
+                tokio::time::Instant::now(),
+                budget
             )
-            .await?;
-            let Some(connector) = &options.upstream_tls_connector else {
-                return Err(FluxError::InvalidInput(
-                    "stream upstream TLS connector is not initialized",
-                ));
-            };
-            connector.connect(upstream_authority, socket_addr).await
-        };
-
-        match tokio::time::timeout(options.connect_timeout, connect).await {
-            Ok(result) => result,
-            Err(_) => Err(FluxError::timeout(
-                "stream upstream TLS connect timeout",
-                "stream upstream TLS connect timeout elapsed",
-            )),
-        }
-    }
-    #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl")))]
-    {
-        Err(FluxError::InvalidInput(
-            "stream upstream TLS requires a TLS backend feature",
-        ))
-    }
-}
-
-async fn connect_upstream_inner(
-    upstream_authority: &str,
-    allow_private_dns_addresses: bool,
-) -> FluxResult<tokio::net::TcpStream> {
-    let socket_addr =
-        resolve_upstream_socket_addr(upstream_authority, allow_private_dns_addresses).await?;
-    tokio::net::TcpStream::connect(socket_addr)
+            .await
+            .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                .await
+                .is_err()
+        );
+        let refused = tokio::net::TcpSocket::new_v4().unwrap();
+        refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let trusted = [refused.local_addr().unwrap(), live];
+        let stream = connect_stream_addresses(
+            trusted.into_iter(),
+            true,
+            tokio::time::Instant::now(),
+            budget,
+        )
         .await
-        .map_err(|error| FluxError::io("connect stream upstream", error))
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) async fn resolve_upstream_socket_addr(
-    upstream_authority: &str,
-    allow_private_dns_addresses: bool,
-) -> FluxResult<SocketAddr> {
-    if let Ok(socket_addr) = upstream_authority.parse::<SocketAddr>() {
-        return Ok(socket_addr);
+        .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), live);
     }
-
-    let resolved = tokio::net::lookup_host(upstream_authority)
-        .await
-        .map_err(|error| FluxError::io("resolve stream upstream", error))?;
-    let mut saw_rejected_address = false;
-    for socket_addr in resolved {
-        if allow_private_dns_addresses || stream_dns_resolved_address_allowed(socket_addr.ip()) {
-            return Ok(socket_addr);
-        }
-        saw_rejected_address = true;
-    }
-    if saw_rejected_address {
-        return Err(FluxError::InvalidInput(
-            "stream upstream DNS resolved only to private or reserved addresses; set upstream_dns_allow_private_addresses = true for trusted internal DNS upstreams",
-        ));
-    }
-    Err(FluxError::io(
-        "resolve stream upstream",
-        io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            "stream upstream resolved to no socket addresses",
-        ),
-    ))
 }

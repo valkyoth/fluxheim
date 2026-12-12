@@ -196,10 +196,14 @@ If a request fails, distinguish:
 3. 504: a transport phase or capacity wait timed out.
 4. Origin-produced error: inspect the origin logs; a gateway page is not used.
 
-The socket connector currently tries only the first resolved address of a
-hostname; it is not Happy Eyeballs or automatic fallback through every DNS
-answer. Explicit healthy pool members/discovery
-are a different mechanism. Deterministic multi-address runtime proof is pending.
+For a hostname upstream, Fluxheim inspects up to 32 DNS answers and tries up
+to eight distinct addresses in resolver order, including IPv4 and IPv6. It
+tries one TCP socket at a time. DNS and all attempts share the connect budget;
+each address gets an equal share of the time remaining among untried addresses.
+For example, if the first address refuses the connection, the second is tried
+immediately. Once TCP connects, address fallback stops: a TLS verification
+error or a failed application request does not trigger it. This is separate
+from load-balancer member selection and request retries.
 Use operational events/metrics and origin logs together; avoid leaking raw
 request headers or credentials when collecting diagnostics.
 

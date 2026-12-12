@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- HTTP and TCP stream proxies now try later DNS addresses when the first TCP
+  connection fails, within the existing connect timeout. The stream proxy
+  filters each DNS address before dialing; TLS identity and request retry
+  policy are unchanged.
+
 - HTTP/2 upstreams now apply the total connection timeout only to setup.
   The first request on a connection gets the same response-header timeout as
   later requests, including when mixed TLS negotiates H2.
