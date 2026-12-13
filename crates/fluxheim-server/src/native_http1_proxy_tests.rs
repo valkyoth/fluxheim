@@ -45,6 +45,8 @@ mod runtime_behavior_tests;
 mod standards_metadata_tests;
 #[path = "native_http1_proxy_tests/static_upstream.rs"]
 mod static_upstream_tests;
+#[path = "native_http1_proxy_tests/websocket_handshake.rs"]
+mod websocket_handshake;
 #[path = "native_http1_proxy_tests/websocket.rs"]
 mod websocket_tests;
 

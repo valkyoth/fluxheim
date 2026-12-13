@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- [WebSocket proxying](docs/guides/websocket.md) now returns bounded origin
+  rejections instead of closing without a reply. Handshakes require a valid
+  key, matching accept and an offered subprotocol if selected. Extension
+  offers are stripped; origins must not require compression.
+
 - HTTP/2 proxy routes now preserve response trailers, including unary gRPC
   status, messages and repeated binary metadata. Fluxheim advertises trailer
   support on H2 gRPC POSTs. Bodies remain buffered; see [gRPC limits](docs/guides/grpc.md).

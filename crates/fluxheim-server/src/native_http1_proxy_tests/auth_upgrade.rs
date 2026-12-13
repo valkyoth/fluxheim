@@ -1,7 +1,7 @@
 use super::*;
 use std::net::SocketAddr;
 
-const UPGRADE: &str = "GET /ws/chat HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13\r\n";
+const UPGRADE: &str = "GET /ws/chat HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
 
 #[test]
 fn protected_websocket_missing_authorizer_is_not_constructed() {
@@ -143,7 +143,7 @@ async fn protected_websocket_at_each_scope_requires_allow_and_relays_identity_an
                 let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
                 assert!(head.starts_with(&format!("get {target} http/1.1\r\n")));
                 assert!(head.contains("\r\nx-auth-request-user: alice\r\n"));
-                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: test-accept\r\n\r\n").await.unwrap();
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").await.unwrap();
                 let mut payload = [0; 4];
                 stream.read_exact(&mut payload).await.unwrap();
                 assert_eq!(&payload, b"ping");

@@ -10,7 +10,7 @@ use crate::native_http1_proxy_mirror::{
     native_request_has_valid_mirror_marker, strip_native_traffic_mirror_headers,
 };
 use crate::native_http1_proxy_peer_fill::strip_native_peer_fill_header;
-use crate::native_http1_proxy_request::native_request_is_websocket_upgrade;
+use crate::native_http1_proxy_request::{native_request_is_websocket_upgrade, websocket_offer};
 #[cfg(feature = "wasm")]
 use crate::native_http1_route_wasm::NativeWasmHooks;
 use crate::{
@@ -47,25 +47,26 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         mut stream: NativeHttp1ConnectionStream,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
         Box::pin(async move {
-            if !request.body.is_empty() {
+            let Some(offer) = websocket_offer(&request) else {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     &mut stream,
                     400,
                     "Bad Request",
-                    b"unexpected upgrade body\n",
+                    b"invalid WebSocket handshake\n",
                 )
                 .await;
-            }
+            };
             #[cfg(feature = "auth-request")]
             if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
-                return crate::native_http1::write_response(
+                return crate::native_http1_route_action::write_takeover_response(
                     &mut stream,
                     rejection.with_write_policy(self.response_write_policy),
-                    true,
                 )
                 .await;
             }
-            if !self.apply_proxy_headers(&mut request) {
+            if !self.apply_proxy_headers(&mut request)
+                || websocket_offer(&request).as_ref() != Some(&offer)
+            {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     &mut stream,
                     400,
@@ -77,10 +78,10 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
             #[cfg(feature = "load-balancer")]
             if self.load_balancer.is_some() {
                 return self
-                    .handle_load_balanced_connection_takeover(request, prebuffered, stream)
+                    .handle_load_balanced_connection_takeover(request, &offer, prebuffered, stream)
                     .await;
             }
-            self.handle_static_connection_takeover(request, prebuffered, stream)
+            self.handle_static_connection_takeover(request, &offer, prebuffered, stream)
                 .await
         })
     }

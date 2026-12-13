@@ -24,13 +24,13 @@ async fn native_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
                 .any(|line| line.starts_with("connection:") && line.contains("upgrade"))
         );
         assert!(lower_request.contains("upgrade: websocket\r\n"));
-        assert!(lower_request.contains("sec-websocket-key: test-key\r\n"));
+        assert!(lower_request.contains("sec-websocket-key: dghlihnhbxbszsbub25jzq==\r\n"));
         stream
             .write_all(
                 b"HTTP/1.1 101 Switching Protocols\r\n\
                   Connection: Upgrade\r\n\
                   Upgrade: websocket\r\n\
-                  Sec-WebSocket-Accept: test-accept\r\n\r\n",
+                  Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
             )
             .await
             .unwrap();
@@ -52,7 +52,7 @@ async fn native_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
               Host: proxy.test\r\n\
               Connection: keep-alive, Upgrade\r\n\
               Upgrade: websocket\r\n\
-              Sec-WebSocket-Key: test-key\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
               Sec-WebSocket-Version: 13\r\n\r\nping",
         )
         .await
@@ -76,7 +76,7 @@ async fn native_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
     let response_head = String::from_utf8(response[..response_head_len].to_vec()).unwrap();
     assert!(response_head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
     assert!(response_head.contains("upgrade: websocket\r\n"));
-    assert!(response_head.contains("sec-websocket-accept: test-accept\r\n"));
+    assert!(response_head.contains("sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
     while tunneled.len() < 4 {
         let mut byte = [0u8; 1];
         client.read_exact(&mut byte).await.unwrap();
@@ -103,7 +103,7 @@ async fn native_proxy_websocket_upgrade_uses_native_load_balancer_selection() {
                     b"HTTP/1.1 101 Switching Protocols\r\n\
                   Connection: Upgrade\r\n\
                   Upgrade: websocket\r\n\
-                  Sec-WebSocket-Accept: test-accept\r\n\r\n",
+                  Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
                 )
                 .await
                 .unwrap();
@@ -126,7 +126,7 @@ async fn native_proxy_websocket_upgrade_uses_native_load_balancer_selection() {
                     b"HTTP/1.1 101 Switching Protocols\r\n\
                   Connection: Upgrade\r\n\
                   Upgrade: websocket\r\n\
-                  Sec-WebSocket-Accept: test-accept\r\n\r\n",
+                  Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
                 )
                 .await
                 .unwrap();
@@ -168,7 +168,7 @@ async fn native_proxy_websocket_upgrade_uses_native_load_balancer_selection() {
               Host: proxy.test\r\n\
               Connection: Upgrade\r\n\
               Upgrade: websocket\r\n\
-              Sec-WebSocket-Key: test-key\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
               Sec-WebSocket-Version: 13\r\n\r\nping",
         )
         .await

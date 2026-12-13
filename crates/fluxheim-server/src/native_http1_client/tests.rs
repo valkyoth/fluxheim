@@ -291,7 +291,7 @@ fn websocket_downstream_upgrade_response_strips_untrusted_headers() {
         b"HTTP/1.1 101 Switching Protocols\r\n\
           Connection: upgrade\r\n\
           Upgrade: websocket\r\n\
-          Sec-WebSocket-Accept: abc\r\n\
+          Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\
           Sec-WebSocket-Protocol: chat\r\n\
           Set-Cookie: sid=leak\r\n\
           Server: origin\r\n\
@@ -300,13 +300,20 @@ fn websocket_downstream_upgrade_response_strips_untrusted_headers() {
     )
     .unwrap();
 
-    let response = websocket_downstream_upgrade_response_head(&head).unwrap();
+    let response = websocket_downstream_upgrade_response_head(
+        &head,
+        &crate::native_http1_proxy_request::WebSocketOffer {
+            key: "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            protocols: vec!["chat".into()],
+        },
+    )
+    .unwrap();
     let response = String::from_utf8(response).unwrap();
 
     assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
     assert!(response.contains("connection: Upgrade\r\n"));
     assert!(response.contains("upgrade: websocket\r\n"));
-    assert!(response.contains("sec-websocket-accept: abc\r\n"));
+    assert!(response.contains("sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
     assert!(response.contains("sec-websocket-protocol: chat\r\n"));
     assert!(!response.contains("Set-Cookie"));
     assert!(!response.contains("Server:"));

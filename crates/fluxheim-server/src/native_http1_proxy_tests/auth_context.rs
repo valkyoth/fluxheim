@@ -93,7 +93,7 @@ async fn exercise(scope: &str, trusted: bool) {
         .collect::<String>();
     for connection in [
         "Connection: close",
-        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13",
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13",
     ] {
         let response = exchange(
             addr,

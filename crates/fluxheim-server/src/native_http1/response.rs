@@ -127,6 +127,10 @@ impl NativeHttp1Response {
         &self.headers
     }
 
+    pub(crate) fn retain_headers(&mut self, keep: impl Fn(&str) -> bool) {
+        self.headers.retain(|(name, _)| keep(name));
+    }
+
     pub(crate) fn remove_header(&mut self, name: &str) {
         if let Some(trailers) = &mut self.trailers {
             trailers.remove(name);
@@ -291,18 +295,20 @@ where
         policy,
     )
     .await?;
-    write_all_with_policy(
-        stream,
-        format!(
-            "Content-Length: {}\r\n",
-            response
-                .content_length
-                .unwrap_or(response.body.len() as u64)
+    if response.status != 204 && (response.status != 304 || response.content_length.is_some()) {
+        write_all_with_policy(
+            stream,
+            format!(
+                "Content-Length: {}\r\n",
+                response
+                    .content_length
+                    .unwrap_or(response.body.len() as u64)
+            )
+            .as_bytes(),
+            policy,
         )
-        .as_bytes(),
-        policy,
-    )
-    .await?;
+        .await?;
+    }
     write_all_with_policy(
         stream,
         if close {

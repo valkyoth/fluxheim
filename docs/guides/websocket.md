@@ -16,8 +16,7 @@ on a WebSocket-enabled proxy scope, including vhost-wide hooks when any proxy
 route enables WebSocket. Keep those hooks on HTTP-only routes. This applies to
 both fail-open and fail-closed header policies. Programmatic configurations
 also receive a 503 before origin contact if an unsupported hook applies to the
-raw or decoded route. [the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-implements this restriction; native qualification and acceptance remain pending.
+raw or decoded route.
 The [ABI reference](../reference/wasm-policy-abi.md) describes its scope.
 
 **Concurrency limitation:** the takeover path releases vhost/route permits
@@ -58,62 +57,78 @@ WebSockets are not supported by this HTTP/1 upgrade path.
 
 ## Upgrade And Message Behavior
 
-The native selector requires GET, a `Connection` token of `Upgrade`,
-`Upgrade: websocket`, exactly one `Sec-WebSocket-Key` field and version 13.
-The origin receives canonical Connection/Upgrade fields. Fluxheim requires
-101 plus upgrade confirmation and a present `Sec-WebSocket-Accept` before
-starting the tunnel. Initial bytes already read on either side are retained.
-The client and origin remain responsible for valid frame masking, message
-format, subprotocol semantics, application authentication and close frames.
+Use an HTTP/1.1 GET with `Upgrade: websocket`, `Connection: Upgrade`, a
+single `Sec-WebSocket-Version: 13` and one `Sec-WebSocket-Key` containing
+16 random bytes encoded in standard Base64. Use a fresh key per connection.
+Do not send a request body or trailers. Fluxheim rejects malformed offers on
+the upgrade path with 400 before contacting the WebSocket origin. Request
+header rules must not replace the key or change the offered subprotocols.
 
-After takeover:
+Fluxheim checks the origin's HTTP/1.1 101, Connection and Upgrade fields and
+computes the expected `Sec-WebSocket-Accept` from the client key. This check
+confirms the handshake, **not** the user's identity. Keep application
+authentication and origin checks enabled.
 
-- Proxy cache, mirror and ordinary response processing are not the same path as
-  a normal HTTP response. Do not assume HTTP-body limits are WebSocket-message
-  limits, or that normal response header additions are applied to the 101.
-- Static upstream selection chooses one member. Managed load-balancer selection
-  can choose a member when that feature is built; it does not move an open
-  connection to another origin. Design application reconnect behavior.
-- The downstream handshake is rebuilt with Connection/Upgrade plus only
-  `Sec-WebSocket-Accept`, `Sec-WebSocket-Protocol` and `Sec-WebSocket-Extensions`
-  from the origin. Arbitrary headers, including Set-Cookie, are not copied.
-- The current validator checks presence, not the request-key/accept relationship
-  or all selected subprotocol/extension relationships. A browser still validates
-  its own handshake; do not treat Fluxheim as a complete handshake verifier.
+- A client may offer up to 32 distinct subprotocol tokens. For example, with
+  `Sec-WebSocket-Protocol: chat, binary`, the origin may select `chat`, select
+  `binary`, or select neither. `Chat` and a list of both are invalid answers.
+- Extension offers such as `permessage-deflate` are stripped. The origin must
+  not select an extension. Clients that require compression cannot use this
+  tunnel.
+- Fluxheim rebuilds the 101 with Connection, Upgrade, the verified accept and
+  any selected subprotocol. It does not forward `Set-Cookie`, other origin
+  fields or ordinary response-header rewrites. Establish cookies on a normal
+  HTTP route before opening the socket.
+- The proxy uses one origin per handshake, with no redirect following, retry
+  or failover mid-tunnel. It retains bytes read ahead in both directions and
+  forwards them only after a valid upgrade. Cache, mirror and HTTP body
+  processing do not apply to frames. The endpoints handle masking, message
+  limits, close frames and reconnects.
 
 ## Timeouts Are Not All Idle Timers
 
 `connect_timeout_secs` controls connection setup. `send_timeout_secs` bounds
-the HTTP upgrade request write. `read_timeout_secs` bounds the origin's upgrade
-reply and then separately wraps the entire bidirectional copy operation.
-Thus the example's **active tunnel closes after roughly 30 seconds**, even if
-messages are flowing. It is not a 30-second inactivity timeout. The native
-default is also 30 seconds; pick a deliberate value, at most 86400 seconds,
-and account for reconnects. Do not assume downstream ordinary-response write
-settings cover every pre-tunnel upgrade write.
+the request write and separately the transfer of any initial client bytes.
+`read_timeout_secs` covers the origin's complete handshake reply, including
+any rejection body. Sending the handshake to the client is bounded by the
+shorter of the downstream write and total response timeouts (a missing write
+timeout falls back to 30 seconds).
+
+After setup, `read_timeout_secs` starts again as an **absolute tunnel lifetime**.
+The example's active tunnel closes after roughly 30 seconds even if messages
+are flowing. That is also the default. Choose a value up to 86400 seconds and
+plan for reconnects.
 
 ## Rejection And Troubleshooting
 
-The origin may reject an upgrade for valid reasons, such as an expired session.
-Currently a non-101 origin response, including 401/403, is treated as a takeover
-error and the downstream connection closes without forwarding that HTTP reply.
-This is **Current limitation:**, planned the local follow-up. The same correction will define strict
-negotiation validation and explicit allowed handshake-header behavior. Do not
-depend on an origin rejection body, redirect, Set-Cookie or WWW-Authenticate
-reaching the browser through the current upgrade path.
+A valid non-101 reply stays HTTP. Fluxheim returns the status and body,
+adds `Cache-Control: no-store`, and closes the client connection. It preserves
+only end-to-end `WWW-Authenticate`, `Retry-After`, `Location`, `Content-Type`,
+`Content-Encoding`, `Content-Language` and `Sec-WebSocket-Version` fields,
+with fresh HTTP framing. The same cookie and response-rewrite restrictions
+apply as for a 101. Browser WebSocket APIs may hide rejection details from
+JavaScript even when the HTTP response arrived.
+
+| Result | What to check |
+| --- | --- |
+| 401 or 403 | Check the user's session and the authorization service or origin decision. |
+| 3xx | Fluxheim relays the redirect, not a second upgrade. Connect directly to the intended WebSocket URL. |
+| 502 | Check origin connectivity, accept and subprotocol values, framing and rejection size. The body limit is the smaller of 64 KiB and the upstream body limit. |
+| 503 | Check pool membership, readiness and capacity. |
+| 504 | Check setup timeouts, including a stalled origin rejection body. |
 
 Check these separately:
 
 1. The route matched and `websocket = true` is on that route's proxy.
 2. Both public and origin TLS policies match their respective endpoints.
 3. The client really uses HTTP/1.1 upgrade and the origin accepts that path.
-4. Distinguish an auth-service denial (its HTTP status and bounded body reach
-   the client) from an origin handshake rejection (the connection closes).
+4. Check whether the origin was contacted: external authorization can deny
+   the handshake before that point.
 5. Disconnect timing matches the absolute tunnel lifetime, not an idle timer.
 
 The [live protocol smoke](../../scripts/smoke_protocol_examples.py) sends a
 valid handshake and a fixed masked text frame through the actual local binary,
-verifies the echo and characterizes the lost 403. It is a bounded wire fixture,
+verifies the echo and checks the origin's 403 status and body. It is a bounded wire fixture,
 not a complete WebSocket interoperability or browser conformance suite.
 See the [coverage ledger](../reference/documentation-coverage.md) for remaining
 platform and correction qualification.

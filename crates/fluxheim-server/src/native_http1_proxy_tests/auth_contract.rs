@@ -60,7 +60,7 @@ async fn auth_websocket_and_ordinary_request_each_require_authorization() {
     )
     .await;
     assert!(denied.starts_with("HTTP/1.1 403 "));
-    let upgraded = exchange(proxy, b"GET /ws HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13\r\n\r\n").await;
+    let upgraded = exchange(proxy, b"GET /ws HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").await;
     auth_task.abort();
     let _ = auth_task.await;
     assert!(upgraded.starts_with("HTTP/1.1 403 "), "{upgraded}");
@@ -93,7 +93,7 @@ async fn check_missing_identity(upgrade: bool) {
         tx.lock().unwrap().take().unwrap().send(request).unwrap();
         async move {
             let reply: &[u8] = if upgrade {
-                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: test-accept\r\n\r\n"
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
             } else {
                 b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
             };
@@ -120,7 +120,7 @@ async fn check_missing_identity(upgrade: bool) {
         .unwrap();
     let proxy = proxy_listener_for(proxy).await;
     let connection = if upgrade {
-        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: test-key\r\nSec-WebSocket-Version: 13"
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13"
     } else {
         "Connection: close"
     };

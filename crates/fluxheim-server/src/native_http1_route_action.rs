@@ -14,7 +14,6 @@ use crate::{
     NativeHttp1ConnectionStream, NativeHttp1Error, NativeHttp1Handler, NativeHttp1Proxy,
     NativeHttp1Request, NativeHttp1Response, NativeHttp1StaticWeb,
 };
-use tokio::io::AsyncWriteExt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum NativeHttp1RouteAction {
@@ -159,21 +158,11 @@ pub(crate) async fn write_takeover_rejection<S>(
 where
     S: tokio::io::AsyncWrite + Unpin,
 {
-    stream
-        .write_all(
-            format!(
-                "HTTP/1.1 {status} {reason}\r\n\
-                 Connection: close\r\n\
-                 Content-Length: {}\r\n\
-                 Content-Type: text/plain\r\n\r\n",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await?;
-    stream.write_all(body).await?;
-    stream.flush().await?;
-    Ok(())
+    write_takeover_response(
+        stream,
+        NativeHttp1Response::new(status, reason, body).with_header("Content-Type", "text/plain"),
+    )
+    .await
 }
 
 pub(crate) async fn write_takeover_limit_rejection<S>(
@@ -185,20 +174,23 @@ pub(crate) async fn write_takeover_limit_rejection<S>(
 where
     S: tokio::io::AsyncWrite + Unpin,
 {
-    stream
-        .write_all(
-            format!(
-                "HTTP/1.1 {status} {reason}\r\n\
-                 Connection: close\r\n\
-                 Content-Length: {}\r\n\
-                 Content-Type: text/plain\r\n\
-                 Retry-After: 1\r\n\r\n",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await?;
-    stream.write_all(body).await?;
-    stream.flush().await?;
-    Ok(())
+    write_takeover_response(
+        stream,
+        NativeHttp1Response::new(status, reason, body)
+            .with_header("Content-Type", "text/plain")
+            .with_header("Retry-After", "1"),
+    )
+    .await
+}
+
+pub(crate) async fn write_takeover_response<S: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    response: NativeHttp1Response,
+) -> Result<(), NativeHttp1Error> {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::native_http1::write_response(stream, response, true),
+    )
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
 }

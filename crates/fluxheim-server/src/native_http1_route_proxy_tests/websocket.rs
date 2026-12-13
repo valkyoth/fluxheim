@@ -33,7 +33,7 @@ async fn native_route_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
                 b"HTTP/1.1 101 Switching Protocols\r\n\
                   Connection: Upgrade\r\n\
                   Upgrade: websocket\r\n\
-                  Sec-WebSocket-Accept: test-accept\r\n\r\n",
+                  Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
             )
             .await
             .unwrap();
@@ -56,7 +56,7 @@ async fn native_route_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
               Host: route.test\r\n\
               Connection: Upgrade\r\n\
               Upgrade: websocket\r\n\
-              Sec-WebSocket-Key: test-key\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
               Sec-WebSocket-Version: 13\r\n\r\nping",
         )
         .await

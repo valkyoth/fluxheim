@@ -18,6 +18,7 @@ mod socket;
 #[cfg(test)]
 mod tests;
 mod upgrade;
+mod websocket;
 #[cfg(test)]
 #[path = "native_websocket_contract_tests.rs"]
 mod websocket_contract_tests;

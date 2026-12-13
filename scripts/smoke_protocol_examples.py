@@ -155,8 +155,10 @@ def main():
                 assert events.get(timeout=3) == b"echo"
             with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
                 stream.sendall(websocket_request("/socket/deny"))
-                # documented contract: origin rejection is lost rather than forwarded.
-                assert stream.recv(1024) == b""
+                response = http.client.HTTPResponse(stream)
+                response.begin()
+                assert response.status == 403 and response.read(8) == b"denied\n"
+                assert response.will_close
         for version in ("v1", "v2"):
             source = (EXAMPLES / "proxy-protocol.toml").read_text().replace('= "v1"', f'= "{version}"')
             with origin_fixture(version) as (origin, events), gateway(root, source, origin) as port:

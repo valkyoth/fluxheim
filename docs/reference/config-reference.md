@@ -2330,9 +2330,10 @@ workers indefinitely.
 `websocket = true` enables HTTP/1.1 WebSocket upgrade forwarding on that proxy
 block. Fluxheim validates this with `upstream_http_version = "http1"` because
 HTTP/2 origins do not use the same hop-by-hop upgrade mechanism.
-See the [WebSocket guide](../guides/websocket.md) for the open authorization
-bypass, lost origin rejection replies and incomplete handshake
-validation. These are not fixed by enabling the setting.
+Configured external authorization runs before origin contact. Fluxheim verifies
+the accept value and protocol selection, strips extension offers and relays
+bounded HTTP rejections. See the [WebSocket guide](../guides/websocket.md)
+for the handshake header rules and absolute tunnel lifetime.
 `downstream_read_timeout_secs`,
 `downstream_write_timeout_secs`,
 `downstream_total_response_timeout_secs`, and

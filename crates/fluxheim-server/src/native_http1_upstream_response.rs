@@ -89,6 +89,23 @@ where
         max_head_bytes,
         ..Http1HeadLimits::default()
     };
+    let buffer = read_final_response_head(stream, limits).await?;
+    finish_upstream_response(
+        stream,
+        buffer,
+        limits,
+        max_body_bytes,
+        request_method,
+        want_reusable,
+        started,
+    )
+    .await
+}
+
+pub(crate) async fn read_final_response_head<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    limits: Http1HeadLimits,
+) -> Result<Vec<u8>, NativeHttp1Error> {
     let mut buffer = Vec::with_capacity(UPSTREAM_READ_CHUNK_BYTES);
     let mut informational_responses = 0usize;
     loop {
@@ -98,11 +115,8 @@ where
                 .ok_or(Http1ParseError::InvalidResponseLine)?;
             (head.status, head.head_len)
         };
-        if status == 101 {
-            return Err(Http1ParseError::InvalidResponseLine.into());
-        }
-        if status >= 200 {
-            break;
+        if status == 101 || status >= 200 {
+            return Ok(buffer);
         }
         informational_responses = informational_responses.saturating_add(1);
         if informational_responses > MAX_INFORMATIONAL_RESPONSES {
@@ -110,8 +124,21 @@ where
         }
         buffer.drain(..head_len);
     }
-    let head =
-        parse_http1_response_head(&buffer, limits)?.ok_or(Http1ParseError::InvalidResponseLine)?;
+}
+
+pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    mut buffer: Vec<u8>,
+    limits: Http1HeadLimits,
+    max_body_bytes: usize,
+    request_method: &str,
+    want_reusable: bool,
+    started: Instant,
+) -> Result<(NativeHttp1Response, bool), NativeHttp1Error> {
+    let head = parsed_upstream_response_head(&buffer, limits)?;
+    if head.status == 101 {
+        return Err(Http1ParseError::InvalidResponseLine.into());
+    }
     let header_latency = started.elapsed();
     let head_len = head.head_len;
     let status = head.status;

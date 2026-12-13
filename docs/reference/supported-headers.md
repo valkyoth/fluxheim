@@ -192,11 +192,11 @@ managed-cookie affinity can generate Set-Cookie. These are opt-in
 
 | Header | What it does | Fluxheim behavior / detail |
 | --- | --- | --- |
-| `Sec-WebSocket-Key` | Client handshake key | Upgrade request processing/forwarding; not application authentication; [WebSocket](../guides/websocket.md) |
-| `Sec-WebSocket-Version` | Requested WebSocket handshake version | Handshake input; review supported path and validation limits; [WebSocket](../guides/websocket.md) |
-| `Sec-WebSocket-Accept` | Origin handshake response | Tunnel handshake response handling; do not infer complete negotiation validation; [WebSocket](../guides/websocket.md) |
-| `Sec-WebSocket-Protocol` | Application subprotocol negotiation | Handshake forwarding, with current negotiation limits; [WebSocket](../guides/websocket.md) |
-| `Sec-WebSocket-Extensions` | WebSocket extension negotiation | Handshake data, not Fluxheim frame/extension processing; [WebSocket](../guides/websocket.md) |
+| `Sec-WebSocket-Key` | Client handshake key | One canonical Base64-encoded 16-byte nonce; not authentication; [WebSocket](../guides/websocket.md) |
+| `Sec-WebSocket-Version` | Requested WebSocket handshake version | Exactly one request field, value `13`; [WebSocket](../guides/websocket.md) |
+| `Sec-WebSocket-Accept` | Origin handshake response | Exactly one value matching the client key required on 101; [WebSocket](../guides/websocket.md) |
+| `Sec-WebSocket-Protocol` | Application subprotocol negotiation | Up to 32 unique offers; at most one exact, case-sensitive selection; [WebSocket](../guides/websocket.md) |
+| `Sec-WebSocket-Extensions` | WebSocket extension negotiation | Offers stripped; a 101 selecting an extension is rejected; [WebSocket](../guides/websocket.md) |
 | `Grpc-Status` | RPC result status | Preserved on H2-to-H2 responses, including trailers-only errors; local rejection paths also write it; [gRPC](../guides/grpc.md) |
 | `Grpc-Message` | RPC result explanation | Local rejection metadata or origin data; not proof of complete gRPC support; [gRPC](../guides/grpc.md) |
 | `Grpc-Timeout` | RPC deadline | No dedicated native deadline contract; ordinary pass-through is not enforcement; [gRPC](../guides/grpc.md) |

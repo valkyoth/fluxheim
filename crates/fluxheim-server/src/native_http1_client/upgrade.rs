@@ -1,7 +1,7 @@
 use fluxheim_protocol::{Http1HeadLimits, Http1Header, Http1ResponseHead};
 
 use crate::NativeHttp1Error;
-use crate::native_http1_forwarded::valid_upstream_header_value;
+use crate::native_http1_proxy_request::{WebSocketOffer, websocket_connection_valid};
 use crate::native_http1_upstream_response::parsed_upstream_response_head;
 
 const MAX_H2C_UPGRADE_RESPONSE_HEAD_BYTES: usize = 8192;
@@ -31,27 +31,6 @@ pub(super) fn websocket_upgrade_response_head_limits(max_head_bytes: usize) -> H
         max_head_bytes,
         ..Http1HeadLimits::default()
     }
-}
-
-pub(super) fn validate_websocket_upgrade_response(
-    head: &[u8],
-    limits: Http1HeadLimits,
-) -> Result<(), NativeHttp1Error> {
-    validate_switching_protocols_response(
-        head,
-        limits,
-        "websocket",
-        "native WebSocket upgrade was not accepted",
-        "native WebSocket upgrade response did not confirm websocket",
-    )?;
-    let head = parsed_upstream_response_head(head, limits)?;
-    if !http1_headers_contain_token(&head.headers, "connection", "upgrade") {
-        return Err(NativeHttp1Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "native WebSocket upgrade response did not confirm connection upgrade",
-        )));
-    }
-    Ok(())
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -92,45 +71,54 @@ fn http1_headers_contain_token(headers: &[Http1Header<'_>], name: &str, token: &
 
 pub(super) fn websocket_downstream_upgrade_response_head(
     head: &Http1ResponseHead<'_>,
+    offer: &WebSocketOffer,
 ) -> Result<Vec<u8>, NativeHttp1Error> {
-    let mut response = Vec::new();
-    response.extend_from_slice(b"HTTP/1.1 101 Switching Protocols\r\n");
-    response.extend_from_slice(b"connection: Upgrade\r\n");
-    response.extend_from_slice(b"upgrade: websocket\r\n");
-    let mut accept_seen = false;
-    for header in &head.headers {
-        let Some(name) = websocket_downstream_response_header_name(header.name()) else {
-            continue;
-        };
-        if !valid_upstream_header_value(header.value()) {
-            return Err(fluxheim_protocol::Http1ParseError::InvalidHeaderValue.into());
+    let values = |name| {
+        head.headers
+            .iter()
+            .filter(move |h| h.name().eq_ignore_ascii_case(name))
+            .map(|h| h.value())
+    };
+    let invalid = fluxheim_protocol::Http1ParseError::InvalidResponseLine;
+    if head.status != 101
+        || head.version != fluxheim_protocol::Http1Version::Http11
+        || !websocket_connection_valid(values("connection"))
+        || !values("upgrade")
+            .map(str::to_ascii_lowercase)
+            .eq(["websocket"])
+        || [
+            "content-length",
+            "transfer-encoding",
+            "trailer",
+            "sec-websocket-extensions",
+            "sec-websocket-version",
+            "sec-websocket-key",
+        ]
+        .iter()
+        .any(|name| values(name).next().is_some())
+    {
+        return Err(invalid.into());
+    }
+    // RFC 6455 specifies SHA-1 over the encoded nonce and this literal GUID.
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    digest.update(offer.key.as_bytes());
+    digest.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    let accept = base64_ng::STANDARD.encode_string_infallible(digest.finish().as_ref());
+    if !values("sec-websocket-accept").eq([accept.as_str()]) {
+        return Err(invalid.into());
+    }
+    let mut response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: {accept}\r\n"
+    );
+    let mut selections = values("sec-websocket-protocol");
+    if let Some(selected) = selections.next() {
+        if selections.next().is_some() || !offer.protocols.iter().any(|p| p == selected) {
+            return Err(invalid.into());
         }
-        if name.eq_ignore_ascii_case("sec-websocket-accept") {
-            accept_seen = true;
-        }
-        response.extend_from_slice(name.as_bytes());
-        response.extend_from_slice(b": ");
-        response.extend_from_slice(header.value().as_bytes());
-        response.extend_from_slice(b"\r\n");
+        response.push_str("sec-websocket-protocol: ");
+        response.push_str(selected);
+        response.push_str("\r\n");
     }
-    if !accept_seen {
-        return Err(NativeHttp1Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "native WebSocket upgrade response missing Sec-WebSocket-Accept",
-        )));
-    }
-    response.extend_from_slice(b"\r\n");
-    Ok(response)
-}
-
-fn websocket_downstream_response_header_name(name: &str) -> Option<&'static str> {
-    if name.eq_ignore_ascii_case("sec-websocket-accept") {
-        Some("sec-websocket-accept")
-    } else if name.eq_ignore_ascii_case("sec-websocket-protocol") {
-        Some("sec-websocket-protocol")
-    } else if name.eq_ignore_ascii_case("sec-websocket-extensions") {
-        Some("sec-websocket-extensions")
-    } else {
-        None
-    }
+    response.push_str("\r\n");
+    Ok(response.into_bytes())
 }

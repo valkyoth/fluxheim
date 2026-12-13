@@ -10,23 +10,16 @@ use tokio::time::timeout;
 use super::pool::{
     IdleNativeHttp1Connection, native_http1_retry_method_allowed, pooled_connection_error_can_retry,
 };
-use super::request::{write_upstream_request, write_websocket_upgrade_request};
+use super::request::write_upstream_request;
 use super::socket::connect_upstream;
-use super::upgrade::{
-    validate_websocket_upgrade_response, websocket_downstream_upgrade_response_head,
-    websocket_upgrade_response_head_limits,
-};
 use super::{
     NativeHttp1Stream, NativeHttp1Upstream, NativeNegotiatedHttpProtocol,
     NativeUpstreamHttpProtocol, timeout_error,
 };
 use crate::native_http1_upstream_response::{
-    parsed_upstream_response_head, read_upstream_response, read_upstream_response_for_pool,
-    read_upstream_response_head,
+    read_upstream_response, read_upstream_response_for_pool,
 };
-use crate::{
-    NativeHttp1ConnectionStream, NativeHttp1Error, NativeHttp1Request, NativeHttp1Response,
-};
+use crate::{NativeHttp1Error, NativeHttp1Request, NativeHttp1Response};
 
 impl NativeHttp1Upstream {
     pub async fn send(
@@ -112,84 +105,6 @@ impl NativeHttp1Upstream {
         .map_err(|error| error.with_upstream_phase(UpstreamPhase::Read))
     }
 
-    pub(crate) async fn websocket_tunnel(
-        &self,
-        request: &NativeHttp1Request,
-        prebuffered: Vec<u8>,
-        downstream: NativeHttp1ConnectionStream,
-    ) -> Result<(), NativeHttp1Error> {
-        crate::native_request_telemetry::transport_attempt(
-            self.websocket_tunnel_inner(request, prebuffered, downstream),
-            |_| None,
-        )
-        .await
-    }
-
-    async fn websocket_tunnel_inner(
-        &self,
-        request: &NativeHttp1Request,
-        prebuffered: Vec<u8>,
-        mut downstream: NativeHttp1ConnectionStream,
-    ) -> Result<(), NativeHttp1Error> {
-        let mut upstream = self.connect_stream(request).await?;
-        timeout(
-            self.write_timeout,
-            write_websocket_upgrade_request(&mut upstream, &self.authority, request),
-        )
-        .await
-        .map_err(|_| {
-            timeout_error(
-                "native WebSocket upstream write timeout",
-                fluxheim_observability::event::FailureReason::WriteTimeout,
-            )
-        })??;
-        let response_head = timeout(
-            self.read_timeout,
-            read_upstream_response_head(
-                &mut upstream,
-                websocket_upgrade_response_head_limits(self.max_head_bytes),
-            ),
-        )
-        .await
-        .map_err(|_| {
-            timeout_error(
-                "native WebSocket upstream upgrade response timeout",
-                fluxheim_observability::event::FailureReason::ReadTimeout,
-            )
-        })??;
-        validate_websocket_upgrade_response(
-            &response_head,
-            websocket_upgrade_response_head_limits(self.max_head_bytes),
-        )?;
-        let parsed = parsed_upstream_response_head(
-            &response_head,
-            websocket_upgrade_response_head_limits(self.max_head_bytes),
-        )?;
-        let head_len = parsed.head_len;
-        let downstream_head = websocket_downstream_upgrade_response_head(&parsed)?;
-        downstream.write_all(&downstream_head).await?;
-        if response_head.len() > head_len {
-            downstream.write_all(&response_head[head_len..]).await?;
-        }
-        downstream.flush().await?;
-        if !prebuffered.is_empty() {
-            upstream.write_all(&prebuffered).await?;
-            upstream.flush().await?;
-        }
-        timeout(
-            self.read_timeout,
-            tokio::io::copy_bidirectional(&mut upstream, &mut downstream),
-        )
-        .await
-        .map_err(|_| {
-            timeout_error(
-                "native WebSocket tunnel timeout",
-                fluxheim_observability::event::FailureReason::ReadTimeout,
-            )
-        })??;
-        Ok(())
-    }
-
     pub(super) async fn send_on_pooled_stream(
         &self,
         stream: &mut NativeHttp1Stream,
@@ -258,7 +173,7 @@ impl NativeHttp1Upstream {
         }
     }
 
-    async fn connect_stream(
+    pub(super) async fn connect_stream(
         &self,
         request: &NativeHttp1Request,
     ) -> Result<NativeHttp1Stream, NativeHttp1Error> {

@@ -91,6 +91,7 @@ where
         };
         if upstream_hop_by_hop_header(name, &connection_tokens)
             || upstream_websocket_owned_header_for_request(name, request)
+            || name.eq_ignore_ascii_case("sec-websocket-extensions")
         {
             continue;
         }
