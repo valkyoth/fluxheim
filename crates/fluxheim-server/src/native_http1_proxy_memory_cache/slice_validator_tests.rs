@@ -118,6 +118,52 @@ async fn slice_admission_requires_one_valid_strong_etag() {
     }
 }
 
+async fn restart_slice_cache(
+    mut cache: NativeProxyMemoryCache,
+    config: &CacheConfig,
+) -> NativeProxyMemoryCache {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    // Parallel purge scans can temporarily pin this cache through the global
+    // registry. Take the last reference atomically so the checkpoint and lease
+    // release finish here, before the next open can reuse the old allocator.
+    let mut disk = cache.disk.take().expect("disk cache enabled");
+    drop(cache);
+    tokio::time::timeout(Duration::from_secs(5), async move {
+        while let Err(shared) = Arc::try_unwrap(disk) {
+            disk = shared;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("disk cache still referenced during slice restart");
+
+    NativeProxyMemoryCache::try_from_config_with_metrics(config, "native", None)
+        .expect("reopen slice cache after restart")
+        .expect("disk cache enabled")
+}
+
+#[tokio::test]
+async fn slice_restart_waits_for_outstanding_disk_reference() {
+    for encrypted in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let config = config(root.path(), CacheDiskBackend::StorageBin, true, encrypted);
+        let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+        let held = cache.disk.as_ref().unwrap().clone();
+        let previous = std::sync::Arc::downgrade(&held);
+        let (reopened, ()) = tokio::join!(biased;
+            restart_slice_cache(cache, &config),
+            async move {
+                tokio::task::yield_now().await;
+                drop(held);
+            }
+        );
+        assert!(previous.upgrade().is_none(), "restart reused a live cache");
+        assert!(reopened.disk.is_some());
+    }
+}
+
 #[tokio::test]
 async fn slice_legacy_invalid_validators_are_removed_from_memory_and_recovered_disk() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
@@ -152,8 +198,7 @@ async fn slice_legacy_invalid_validators_are_removed_from_memory_and_recovered_d
                         .await;
                     assert_eq!(cache.disk.as_ref().unwrap().stats().entries, 1);
                     if restart {
-                        drop(cache);
-                        cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+                        cache = restart_slice_cache(cache, &config).await;
                     }
                     assert!(
                         cache
