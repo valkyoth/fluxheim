@@ -90,6 +90,43 @@ async fn websocket_invalid_offers_return_400_without_connecting() {
     );
 }
 
+#[tokio::test]
+async fn websocket_rejects_unauthenticated_peer_fill_before_origin_contact() {
+    use crate::native_http1_proxy_peer_fill_auth::NativePeerFillAuth;
+    use std::sync::Arc;
+
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cache = fluxheim_config::CacheConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    cache.memory.enabled = true;
+    let mut proxy = NativeHttp1Proxy::new(NativeHttp1Upstream::new(
+        origin.local_addr().unwrap().to_string(),
+    ))
+    .with_websocket_enabled(true)
+    .with_proxy_cache_config(&cache)
+    .unwrap();
+    proxy.cache.as_mut().unwrap().peer_fill_auth = Some(Arc::new(NativePeerFillAuth {
+        secret: Arc::new(sanitization::SecretVec::from_vec(vec![7; 32])),
+    }));
+    let mut client = TcpStream::connect(proxy_listener_for(proxy).await)
+        .await
+        .unwrap();
+    client.write_all(format!("GET /ws HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: {KEY}\r\nSec-WebSocket-Version: 13\r\nX-Fluxheim-Peer-Fill: 1\r\n\r\n").as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    timeout(WAIT, client.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 403 "));
+    assert!(
+        timeout(Duration::from_millis(50), origin.accept())
+            .await
+            .is_err()
+    );
+}
+
 async fn exchange(reply: &str) -> String {
     let reply = reply.to_owned();
     let origin = upstream(move |request, mut stream| {

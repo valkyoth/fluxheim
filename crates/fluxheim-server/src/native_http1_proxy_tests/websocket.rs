@@ -24,6 +24,9 @@ async fn native_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
                 .any(|line| line.starts_with("connection:") && line.contains("upgrade"))
         );
         assert!(lower_request.contains("upgrade: websocket\r\n"));
+        assert!(!lower_request.contains("x-fluxheim-peer-fill"));
+        assert!(!lower_request.contains("x-fluxheim-mirror"));
+        assert!(lower_request.contains("x-app-header: preserved\r\n"));
         assert!(lower_request.contains("sec-websocket-key: dghlihnhbxbszsbub25jzq==\r\n"));
         stream
             .write_all(
@@ -53,7 +56,20 @@ async fn native_proxy_websocket_upgrade_tunnels_prebuffered_bytes() {
               Connection: keep-alive, Upgrade\r\n\
               Upgrade: websocket\r\n\
               Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-              Sec-WebSocket-Version: 13\r\n\r\nping",
+              Sec-WebSocket-Version: 13\r\n\
+              X-Fluxheim-Peer-Fill: 1\r\n\
+              x-fluxheim-PEER-fill: 1\r\n\
+              X-Fluxheim-Peer-Fill-Nonce: test\r\n\
+              X-Fluxheim-Peer-Fill-Request-Signature: test\r\n\
+              X-Fluxheim-Peer-Fill-Response-Signature: test\r\n\
+              X-Fluxheim-Peer-Fill-Version: test\r\n\
+              X-Fluxheim-Peer-Fill-Context: test\r\n\
+              X-Fluxheim-Peer-Fill-Vary: test\r\n\
+              X-Fluxheim-Peer-Fill-Date: test\r\n\
+              X-Fluxheim-Peer-Fill-Future: test\r\n\
+              X-Fluxheim-Mirror: 1\r\n\
+              x-FLUXHEIM-Mirror-Signature: test\r\n\
+              X-App-Header: preserved\r\n\r\nping",
         )
         .await
         .unwrap();

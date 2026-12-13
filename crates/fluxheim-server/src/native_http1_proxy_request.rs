@@ -20,6 +20,17 @@ pub(crate) fn native_request_is_websocket_upgrade(request: &NativeHttp1Request) 
         .any(|token| token.trim().eq_ignore_ascii_case("websocket"))
 }
 
+// A WebSocket upgrade is never a cache peer exchange or a mirror request.
+pub(crate) fn websocket_internal_header(name: &str) -> bool {
+    const PEER_PREFIX: &str = "x-fluxheim-peer-fill-";
+    name.eq_ignore_ascii_case("x-fluxheim-peer-fill")
+        || name
+            .get(..PEER_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PEER_PREFIX))
+        || name.eq_ignore_ascii_case("x-fluxheim-mirror")
+        || name.eq_ignore_ascii_case("x-fluxheim-mirror-signature")
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct WebSocketOffer {
     pub(crate) key: String,

@@ -254,6 +254,11 @@ async fn websocket_upgrade_request_strips_hop_by_hop_headers() {
             ("keep-alive".to_owned(), "timeout=5".to_owned()),
             ("x-secret-hop".to_owned(), "remove-me".to_owned()),
             ("sec-websocket-key".to_owned(), "abc".to_owned()),
+            ("X-Fluxheim-Peer-Fill".into(), "1".into()),
+            ("x-fluxheim-peer-fill-context".into(), "context".into()),
+            ("X-Fluxheim-Peer-Fill-Future".into(), "future".into()),
+            ("X-Fluxheim-Mirror".into(), "1".into()),
+            ("X-Fluxheim-Mirror-Signature".into(), "marker".into()),
         ],
         body: crate::NativeHttp1RequestBody::empty(),
         trailers: Vec::new(),
@@ -279,6 +284,7 @@ async fn websocket_upgrade_request_strips_hop_by_hop_headers() {
     assert!(request.contains("connection: Upgrade\r\n"));
     assert!(request.contains("upgrade: websocket\r\n"));
     assert!(request.contains("sec-websocket-key: abc\r\n"));
+    assert!(!request.to_ascii_lowercase().contains("x-fluxheim-"));
     assert!(request.contains("x-keep: yes\r\n"));
     assert!(!request.contains("proxy-authorization:"));
     assert!(!request.contains("keep-alive:"));

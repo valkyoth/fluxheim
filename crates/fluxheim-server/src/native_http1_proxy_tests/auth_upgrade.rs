@@ -61,7 +61,7 @@ pub(super) fn configured_router(
     let process_dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let process_path = |name: &str| serde_json::to_string(&process_dir.path().join(name)).unwrap();
     let text = format!(
-        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri','x-forwarded-uri','x-auth-request-redirect','x-forwarded-proto','x-forwarded-host','x-real-ip','x-forwarded-for','x-test-context']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
+        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri','x-forwarded-uri','x-auth-request-redirect','x-forwarded-proto','x-forwarded-host','x-real-ip','x-forwarded-for','x-test-context','x-fluxheim-peer-fill-context','x-fluxheim-mirror']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
         process_path("test.pid"),
         process_path("test.upgrade"),
         process_path("test.reload"),
@@ -120,12 +120,10 @@ async fn protected_websocket_at_each_scope_requires_allow_and_relays_identity_an
                 ] {
                     let (mut client, _) = auth.accept().await.unwrap();
                     let head = crate::native_http1_test_utils::read_request_head(&mut client).await;
-                    assert!(
-                        String::from_utf8(head)
-                            .unwrap()
-                            .to_ascii_lowercase()
-                            .contains(&format!("\r\nx-original-uri: {target}\r\n"))
-                    );
+                    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+                    assert!(head.contains(&format!("\r\nx-original-uri: {target}\r\n")));
+                    assert!(!head.contains("x-fluxheim-peer-fill-context:"));
+                    assert!(!head.contains("x-fluxheim-mirror:"));
                     assert!(
                         tokio::time::timeout(Duration::from_millis(20), origin.accept())
                             .await
@@ -143,13 +141,17 @@ async fn protected_websocket_at_each_scope_requires_allow_and_relays_identity_an
                 let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
                 assert!(head.starts_with(&format!("get {target} http/1.1\r\n")));
                 assert!(head.contains("\r\nx-auth-request-user: alice\r\n"));
+                assert!(!head.contains("x-fluxheim-peer-fill-context:"));
+                assert!(!head.contains("x-fluxheim-mirror:"));
                 stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").await.unwrap();
                 let mut payload = [0; 4];
                 stream.read_exact(&mut payload).await.unwrap();
                 assert_eq!(&payload, b"ping");
                 stream.write_all(b"pong").await.unwrap();
             });
-            let upgrade = format!("{UPGRADE}\r\nping");
+            let upgrade = format!(
+                "{UPGRADE}X-Fluxheim-Peer-Fill-Context: test\r\nX-Fluxheim-Mirror: 1\r\n\r\nping"
+            );
             let denied = exchange(addr, upgrade.as_bytes()).await;
             assert!(
                 denied.starts_with("HTTP/1.1 401 ") && denied.ends_with("no"),

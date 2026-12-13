@@ -90,7 +90,7 @@ where
             value
         };
         if upstream_hop_by_hop_header(name, &connection_tokens)
-            || upstream_websocket_owned_header_for_request(name, request)
+            || upstream_websocket_owned_header(name)
             || name.eq_ignore_ascii_case("sec-websocket-extensions")
         {
             continue;
@@ -142,14 +142,10 @@ pub(super) fn upstream_owned_header_for_request(name: &str, request: &NativeHttp
 
 fn upstream_websocket_owned_header(name: &str) -> bool {
     upstream_owned_header(name)
+        || crate::native_http1_proxy_request::websocket_internal_header(name)
         || name.eq_ignore_ascii_case("connection")
         || name.eq_ignore_ascii_case("upgrade")
         || name.eq_ignore_ascii_case("proxy-connection")
-}
-
-fn upstream_websocket_owned_header_for_request(name: &str, request: &NativeHttp1Request) -> bool {
-    upstream_websocket_owned_header(name)
-        || (!native_client_request_is_peer_fill(request) && native_peer_fill_internal_header(name))
 }
 
 fn native_peer_fill_internal_header(name: &str) -> bool {

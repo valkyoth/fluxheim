@@ -10,7 +10,9 @@ use crate::native_http1_proxy_mirror::{
     native_request_has_valid_mirror_marker, strip_native_traffic_mirror_headers,
 };
 use crate::native_http1_proxy_peer_fill::strip_native_peer_fill_header;
-use crate::native_http1_proxy_request::{native_request_is_websocket_upgrade, websocket_offer};
+use crate::native_http1_proxy_request::{
+    native_request_is_websocket_upgrade, websocket_internal_header, websocket_offer,
+};
 #[cfg(feature = "wasm")]
 use crate::native_http1_route_wasm::NativeWasmHooks;
 use crate::{
@@ -56,6 +58,21 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
                 )
                 .await;
             };
+            if self.rejects_invalid_authenticated_peer_fill(&request) {
+                fluxheim_observability::operational::security(
+                    fluxheim_observability::event::SecurityReason::AuthorizationRejected,
+                );
+                return crate::native_http1_route_action::write_takeover_rejection(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    b"invalid peer-fill authentication\n",
+                )
+                .await;
+            }
+            request
+                .headers
+                .retain(|(name, _)| !websocket_internal_header(name));
             #[cfg(feature = "auth-request")]
             if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
                 return crate::native_http1_route_action::write_takeover_response(

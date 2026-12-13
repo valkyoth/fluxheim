@@ -64,6 +64,13 @@ Do not send a request body or trailers. Fluxheim rejects malformed offers on
 the upgrade path with 400 before contacting the WebSocket origin. Request
 header rules must not replace the key or change the offered subprotocols.
 
+WebSocket upgrades never act as cache peer lookups or traffic mirrors.
+If peer authentication is required, an invalid peer request receives 403.
+Otherwise Fluxheim strips `X-Fluxheim-Peer-Fill`, all `X-Fluxheim-Peer-Fill-*`
+fields, `X-Fluxheim-Mirror` and `X-Fluxheim-Mirror-Signature` before external
+authorization. These fields cannot be forwarded to the WebSocket origin,
+even through request header rules.
+
 Fluxheim checks the origin's HTTP/1.1 101, Connection and Upgrade fields and
 computes the expected `Sec-WebSocket-Accept` from the client key. This check
 confirms the handshake, **not** the user's identity. Keep application
