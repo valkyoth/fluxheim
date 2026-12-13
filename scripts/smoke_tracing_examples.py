@@ -88,15 +88,22 @@ def check_native_attributes(span):
     return attrs
 
 
+def prepare_endpoints(source, *, public, metrics, origin, collector):
+    # Match complete settings: an assigned port such as 43181 also starts with 4318.
+    source = replace_once(source, 'listen = ["127.0.0.1:8080"]', f'listen = ["127.0.0.1:{public}"]')
+    source = replace_once(source, 'listen = "127.0.0.1:9091"', f'listen = "127.0.0.1:{metrics}"')
+    source = replace_once(source, 'upstreams = ["127.0.0.1:9001"]', f'upstreams = ["127.0.0.1:{origin}"]')
+    return replace_once(source, 'endpoint = "http://127.0.0.1:4318/v1/traces"',
+                        f'endpoint = "http://127.0.0.1:{collector}/v1/traces"')
+
+
 def run_case(binary, *, trusted=True, parent=PARENT, tracing=True, exporting=True, log_ids=True):
     with private_fixture(fixture_parent(False)) as root, fixture() as origin, fixture() as collector:
         public, metrics = port(), port()
         while metrics == public:
             metrics = port()
-        source = replace_once(EXAMPLE.read_text(), "127.0.0.1:8080", f"127.0.0.1:{public}")
-        source = replace_once(source, "127.0.0.1:9091", f"127.0.0.1:{metrics}")
-        source = replace_once(source, "127.0.0.1:9001", f"127.0.0.1:{origin.server_port}")
-        source = replace_once(source, "127.0.0.1:4318", f"127.0.0.1:{collector.server_port}")
+        source = prepare_endpoints(EXAMPLE.read_text(), public=public, metrics=metrics,
+                                   origin=origin.server_port, collector=collector.server_port)
         for old, new in [('[tracing]\nenabled = true', f'[tracing]\nenabled = {str(tracing).lower()}'),
                          ('[tracing.otlp]\nenabled = true', f'[tracing.otlp]\nenabled = {str(exporting).lower()}'),
                          ('log_trace_id = true', f'log_trace_id = {str(log_ids).lower()}')]:

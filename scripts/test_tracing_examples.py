@@ -4,7 +4,7 @@ import re
 import tomllib
 import unittest
 
-from smoke_tracing_examples import EXAMPLE, MISSING_ATTRIBUTES, ROOT, check_native_attributes, spans
+from smoke_tracing_examples import EXAMPLE, MISSING_ATTRIBUTES, ROOT, check_native_attributes, prepare_endpoints, spans
 
 
 class TracingGuideTests(unittest.TestCase):
@@ -15,6 +15,22 @@ class TracingGuideTests(unittest.TestCase):
         self.assertEqual(value["tracing"]["otlp"]["endpoint"], "http://127.0.0.1:4318/v1/traces")
         self.assertTrue(value["metrics"]["require_loopback"])
         self.assertNotIn("admin", value)
+
+    def test_dynamic_ports_do_not_match_the_collector_port_prefix(self):
+        source = prepare_endpoints(EXAMPLE.read_text(), public=43181, metrics=43182,
+                                   origin=43183, collector=43184)
+        config = tomllib.loads(source)
+        self.assertEqual(config["server"]["listen"], ["127.0.0.1:43181"])
+        self.assertEqual(config["metrics"]["listen"], "127.0.0.1:43182")
+        self.assertEqual(config["vhosts"][0]["routes"][0]["proxy"]["upstreams"], ["127.0.0.1:43183"])
+        self.assertEqual(config["tracing"]["otlp"]["endpoint"], "http://127.0.0.1:43184/v1/traces")
+
+    def test_missing_or_duplicate_collector_setting_still_fails(self):
+        source = EXAMPLE.read_text()
+        endpoint = 'endpoint = "http://127.0.0.1:4318/v1/traces"'
+        for invalid in (source.replace(endpoint, ""), source + "\n" + endpoint):
+            with self.assertRaisesRegex(ValueError, "example marker must occur once"):
+                prepare_endpoints(invalid, public=43181, metrics=43182, origin=43183, collector=43184)
 
     def test_all_eleven_options_have_a_reference_row(self):
         source = (ROOT / "crates/fluxheim-config/src/config_observability.rs").read_text()
