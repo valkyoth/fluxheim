@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Response compression uses up to four blocking jobs and weighted memory
+  admission. Saturation follows the same negotiated fallback as codec failure;
+  active jobs retain capacity across client cancellation.
+
 - GET and HEAD reject unacceptable content codings with an empty, non-cacheable
   406. An explicit identity preference can outrank compression. If using a
   range, HEAD or protected route, allow identity unless the origin supplies an

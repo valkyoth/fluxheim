@@ -347,7 +347,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 if let (Some(compression), Some(metadata)) =
                     (&self.fallback_compression, compression_request.as_ref())
                 {
-                    apply_native_response_compression(metadata, &mut response, compression);
+                    apply_native_response_compression(metadata, &mut response, compression).await;
                 }
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
@@ -659,7 +659,7 @@ impl NativeHttp1RouteProxy {
             feature = "compression-zstd"
         ))]
         if let Some(compression) = &self.fallback_compression {
-            apply_native_response_compression(request, &mut response, compression);
+            apply_native_response_compression(request, &mut response, compression).await;
         }
         Some(response)
     }

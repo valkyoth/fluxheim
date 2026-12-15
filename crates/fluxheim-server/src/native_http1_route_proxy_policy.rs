@@ -329,7 +329,7 @@ impl NativeHttp1RouteProxyRoute {
         if let Some(compression) = &self.compression
             && let Some(compression_request) = compression_request.as_ref()
         {
-            apply_route_compression(compression_request, &mut response, compression);
+            apply_route_compression(compression_request, &mut response, compression).await;
         }
         response
     }

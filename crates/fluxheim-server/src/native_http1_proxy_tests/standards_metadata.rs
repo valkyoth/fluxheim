@@ -97,6 +97,10 @@ async fn native_proxy_leaves_standards_metadata_disabled_by_default() {
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn native_proxy_digests_final_compressed_wire_content() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let body = "compressed metadata proof ".repeat(32);
     let upstream_body = body.clone();
     let upstream = upstream(move |_, mut stream| {

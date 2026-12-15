@@ -12,6 +12,12 @@ const MAX_WASM_BLOCKING_WORK: usize = 96;
 const MAX_WASM_PREVIEW_BLOCKING_WORK: usize = 32;
 const MAX_DISK_CACHE_BLOCKING_WORK: usize = 32;
 const MAX_STATIC_BLOCKING_WORK: usize = 8;
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+const MAX_COMPRESSION_WORK: usize = 4;
 #[cfg(any(test, all(feature = "traffic-mirror", not(feature = "privacy-mode"))))]
 const MAX_MIRROR_BLOCKING_WORK: usize = 8;
 const MAX_CRITICAL_BLOCKING_WORK: usize = 32;
@@ -28,6 +34,12 @@ pub(crate) enum NativeBlockingWorkClass {
     WasmPreview,
     DiskCache,
     Static,
+    #[cfg(any(
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd"
+    ))]
+    Compression,
     #[cfg(any(test, all(feature = "traffic-mirror", not(feature = "privacy-mode"))))]
     Mirror,
     Critical,
@@ -51,6 +63,12 @@ struct NativeRequestBlockingWorkBudgets {
     wasm_preview: Arc<Semaphore>,
     disk_cache: Arc<Semaphore>,
     static_web: Arc<Semaphore>,
+    #[cfg(any(
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd"
+    ))]
+    compression: Arc<Semaphore>,
     #[cfg(any(test, all(feature = "traffic-mirror", not(feature = "privacy-mode"))))]
     mirror: Arc<Semaphore>,
     critical: Arc<Semaphore>,
@@ -69,6 +87,12 @@ impl NativeRequestBlockingWorkBudgets {
             wasm_preview: Arc::new(Semaphore::new(MAX_WASM_PREVIEW_BLOCKING_WORK)),
             disk_cache: Arc::new(Semaphore::new(MAX_DISK_CACHE_BLOCKING_WORK)),
             static_web: Arc::new(Semaphore::new(MAX_STATIC_BLOCKING_WORK)),
+            #[cfg(any(
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd"
+            ))]
+            compression: Arc::new(Semaphore::new(MAX_COMPRESSION_WORK)),
             #[cfg(any(test, all(feature = "traffic-mirror", not(feature = "privacy-mode"))))]
             mirror: Arc::new(Semaphore::new(MAX_MIRROR_BLOCKING_WORK)),
             critical: Arc::new(Semaphore::new(MAX_CRITICAL_BLOCKING_WORK)),
@@ -85,6 +109,12 @@ impl NativeRequestBlockingWorkBudgets {
             NativeBlockingWorkClass::WasmPreview => &self.wasm_preview,
             NativeBlockingWorkClass::DiskCache => &self.disk_cache,
             NativeBlockingWorkClass::Static => &self.static_web,
+            #[cfg(any(
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd"
+            ))]
+            NativeBlockingWorkClass::Compression => &self.compression,
             #[cfg(any(test, all(feature = "traffic-mirror", not(feature = "privacy-mode"))))]
             NativeBlockingWorkClass::Mirror => &self.mirror,
             NativeBlockingWorkClass::Critical => &self.critical,

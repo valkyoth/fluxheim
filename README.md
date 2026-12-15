@@ -56,7 +56,7 @@ corrections and qualification; a table entry is not release approval.
 | Reverse proxy with HTTP/1.1 and HTTP/2 origins | ✅ | [Connections, deadlines and gateway pages](docs/guides/reverse-proxy.md) |
 | HTTP/1.1 WebSocket upgrades | Limited | [Configuration and open authorization/handshake limits](docs/guides/websocket.md) |
 | Unary and streaming gRPC over HTTP/2 | ✅ | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
-| gzip, Zstandard and Brotli response compression | Limited | [Configuration, negotiation gaps and CPU limits](docs/guides/compression.md) |
+| gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
 | Request header forwarding and mutation | Limited | [Request headers and identity limitations](docs/guides/request-headers.md) |
 | Response headers, browser policy and redirect/cookie rewriting | Limited | [Response headers and current limits](docs/guides/response-headers.md) |
 | CORS origin allowlists and local preflights | Limited | [CORS and current inheritance/wildcard limits](docs/guides/cors.md) |

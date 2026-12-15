@@ -25,35 +25,43 @@ fn header<'a>(response: &'a NativeHttp1Response, name: &str) -> Option<&'a str> 
         .map(|(_, value)| value.as_str())
 }
 
-#[test]
-fn identity_and_compressed_variants_both_vary() {
+#[tokio::test]
+async fn identity_and_compressed_variants_both_vary() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let mut req = request();
     req.headers
         .push(("accept-encoding".into(), "identity".into()));
     let mut plain = response();
-    apply_native_response_compression(&req, &mut plain, &policy());
+    apply_native_response_compression(&req, &mut plain, &policy()).await;
     assert_eq!(header(&plain, "vary"), Some("accept-encoding"));
     req.headers.retain(|(name, _)| name != "accept-encoding");
     req.headers.push(("accept-encoding".into(), "gzip".into()));
     let mut encoded = response();
-    apply_native_response_compression(&req, &mut encoded, &policy());
+    apply_native_response_compression(&req, &mut encoded, &policy()).await;
     assert_eq!(header(&encoded, "vary"), Some("accept-encoding"));
     assert_eq!(header(&encoded, "content-encoding"), Some("gzip"));
 }
 
-#[test]
-fn explicitly_forbidden_identity_returns_empty_406() {
+#[tokio::test]
+async fn explicitly_forbidden_identity_returns_empty_406() {
     for value in ["gzip;q=0, identity;q=0, *;q=0", "*;q=0"] {
         let mut req = request();
         req.headers.push(("accept-encoding".into(), value.into()));
         let mut actual = response();
-        apply_native_response_compression(&req, &mut actual, &policy());
+        apply_native_response_compression(&req, &mut actual, &policy()).await;
         assert_unacceptable(&actual);
     }
 }
 
-#[test]
-fn output_limit_failure_respects_identity_permission() {
+#[tokio::test]
+async fn output_limit_failure_respects_identity_permission() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let mut req = request();
     req.headers
         .push(("accept-encoding".into(), "gzip, identity;q=0".into()));
@@ -62,12 +70,12 @@ fn output_limit_failure_respects_identity_permission() {
     let mut config = policy();
     config.max_output_bytes = ByteSize::from_bytes(1);
     config.validate().unwrap();
-    apply_native_response_compression(&req, &mut actual, &config);
+    apply_native_response_compression(&req, &mut actual, &config).await;
     assert_unacceptable(&actual);
     req.headers.pop();
     req.headers.push(("accept-encoding".into(), "gzip".into()));
     actual = response().with_header("etag", "\"plain\"");
-    apply_native_response_compression(&req, &mut actual, &config);
+    apply_native_response_compression(&req, &mut actual, &config).await;
     assert_eq!(actual, expected);
 }
 
@@ -88,24 +96,28 @@ fn assert_unacceptable(actual: &NativeHttp1Response) {
     }
 }
 
-#[test]
-fn buffered_response_without_original_content_length_can_be_compressed() {
+#[tokio::test]
+async fn buffered_response_without_original_content_length_can_be_compressed() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let mut req = request();
     req.headers.push(("accept-encoding".into(), "gzip".into()));
     let mut actual = response();
     assert_eq!(actual.content_length(), None);
-    apply_native_response_compression(&req, &mut actual, &policy());
+    apply_native_response_compression(&req, &mut actual, &policy()).await;
     assert_eq!(header(&actual, "content-encoding"), Some("gzip"));
 }
 
-#[test]
-fn compression_vary_preserves_existing_fields_and_conservative_metadata() {
+#[tokio::test]
+async fn compression_vary_preserves_existing_fields_and_conservative_metadata() {
     for value in ["*", "Origin, ACCEPT-Encoding", "accept-encoding"] {
         let mut actual = response()
             .with_header("vary", "Accept-Language")
             .with_header("vary", value);
         let expected = actual.clone();
-        apply_native_response_compression(&request(), &mut actual, &policy());
+        apply_native_response_compression(&request(), &mut actual, &policy()).await;
         assert_eq!(actual, expected);
     }
     for (method, status) in [("HEAD", 200), ("GET", 304), ("HEAD", 304)] {
@@ -113,15 +125,15 @@ fn compression_vary_preserves_existing_fields_and_conservative_metadata() {
         req.method = method.to_owned();
         let mut actual =
             NativeHttp1Response::new(status, "status", b"").with_header("etag", "W/\"a\"");
-        apply_native_response_compression(&req, &mut actual, &policy());
+        apply_native_response_compression(&req, &mut actual, &policy()).await;
         assert_eq!(header(&actual, "vary"), Some("accept-encoding"));
         assert_eq!(header(&actual, "etag"), Some("W/\"a\""));
         assert_eq!(header(&actual, "content-encoding"), None);
     }
 }
 
-#[test]
-fn compression_vary_respects_ineligible_responses_and_request_no_transform() {
+#[tokio::test]
+async fn compression_vary_respects_ineligible_responses_and_request_no_transform() {
     for mut actual in [
         response().with_header("set-cookie", "a=1"),
         response().with_header("cache-control", "no-store"),
@@ -129,7 +141,7 @@ fn compression_vary_respects_ineligible_responses_and_request_no_transform() {
         response().with_header("cache-control", "no-transform"),
         NativeHttp1Response::new(200, "OK", b"pic").with_header("content-type", "image/png"),
     ] {
-        apply_native_response_compression(&request(), &mut actual, &policy());
+        apply_native_response_compression(&request(), &mut actual, &policy()).await;
         assert_eq!(header(&actual, "vary"), None);
     }
     let mut req = request();
@@ -138,7 +150,7 @@ fn compression_vary_respects_ineligible_responses_and_request_no_transform() {
         ("cache-control".into(), "max-age=0, No-Transform".into()),
     ]);
     let mut actual = response();
-    apply_native_response_compression(&req, &mut actual, &policy());
+    apply_native_response_compression(&req, &mut actual, &policy()).await;
     assert_eq!(header(&actual, "vary"), Some("accept-encoding"));
     assert_eq!(header(&actual, "content-encoding"), None);
 }
@@ -181,8 +193,12 @@ async fn route_compression_keeps_http2_head_and_validation_variation() {
     }
 }
 
-#[test]
-fn identity_quality_precedes_a_lower_ranked_codec_and_cannot_override_exclusions() {
+#[tokio::test]
+async fn identity_quality_precedes_a_lower_ranked_codec_and_cannot_override_exclusions() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     for (encoding, expected) in [
         ("gzip;q=0.3, identity;q=1", None),
         ("gzip;q=0.5, identity;q=0.5", Some("gzip")),
@@ -193,7 +209,7 @@ fn identity_quality_precedes_a_lower_ranked_codec_and_cannot_override_exclusions
         req.headers
             .push(("accept-encoding".into(), encoding.into()));
         let mut actual = response();
-        apply_native_response_compression(&req, &mut actual, &policy());
+        apply_native_response_compression(&req, &mut actual, &policy()).await;
         assert_eq!(actual.status(), 200);
         assert_eq!(header(&actual, "content-encoding"), expected);
     }
@@ -201,22 +217,22 @@ fn identity_quality_precedes_a_lower_ranked_codec_and_cannot_override_exclusions
     req.headers
         .push(("accept-encoding".into(), "gzip, identity;q=0".into()));
     let mut excluded = response().with_header("set-cookie", "fixture=1");
-    apply_native_response_compression(&req, &mut excluded, &policy());
+    apply_native_response_compression(&req, &mut excluded, &policy()).await;
     assert_unacceptable(&excluded);
     let mut range = NativeHttp1Response::new(206, "Partial Content", b"part")
         .with_header("content-range", "bytes 0-3/10");
-    apply_native_response_compression(&req, &mut range, &policy());
+    apply_native_response_compression(&req, &mut range, &policy()).await;
     assert_unacceptable(&range);
 }
 
-#[test]
-fn existing_content_coding_chain_requires_every_member() {
+#[tokio::test]
+async fn existing_content_coding_chain_requires_every_member() {
     for (value, status) in [("br,gzip", 200), ("gzip", 406), ("*;q=1,br;q=0", 406)] {
         let mut req = request();
         req.headers.push(("accept-encoding".into(), value.into()));
         let mut coded = response().with_header("content-encoding", "gzip, br");
         let body = coded.body().to_vec();
-        apply_native_response_compression(&req, &mut coded, &policy());
+        apply_native_response_compression(&req, &mut coded, &policy()).await;
         assert_eq!(coded.status(), status);
         if status == 200 {
             assert_eq!(coded.body(), body);
@@ -225,4 +241,29 @@ fn existing_content_coding_chain_requires_every_member() {
             assert_unacceptable(&coded);
         }
     }
+}
+
+#[tokio::test]
+async fn compression_saturation_preserves_only_permitted_identity_and_recovers() {
+    use crate::blocking_work::{NativeBlockingWorkClass, try_acquire_request_blocking_work};
+    let _exclusive = super::FIXTURES.acquire_many(4).await.unwrap();
+    let mut held = (0..4)
+        .map(|_| try_acquire_request_blocking_work(NativeBlockingWorkClass::Compression).unwrap())
+        .collect::<Vec<_>>();
+    assert!(try_acquire_request_blocking_work(NativeBlockingWorkClass::Compression).is_err());
+    let mut req = request();
+    req.headers.push(("accept-encoding".into(), "gzip".into()));
+    let mut fallback = response();
+    apply_native_response_compression(&req, &mut fallback, &policy()).await;
+    assert_eq!(fallback, response().with_header("vary", "accept-encoding"));
+    req.headers
+        .push(("accept-encoding".into(), "identity;q=0".into()));
+    let mut rejected = response();
+    apply_native_response_compression(&req, &mut rejected, &policy()).await;
+    assert_unacceptable(&rejected);
+    held.pop();
+    let mut recovered = response();
+    apply_native_response_compression(&req, &mut recovered, &policy()).await;
+    assert_eq!(header(&recovered, "content-encoding"), Some("gzip"));
+    assert!(recovered.retention().is_some());
 }

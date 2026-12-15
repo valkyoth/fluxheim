@@ -81,17 +81,19 @@ impl NativeHttp1Proxy {
                             format!("{reason}\n").into_bytes(),
                         )
                         .close_connection();
-                        return self.finish_response(
-                            &request,
-                            response,
-                            Some((&cache.config, "BYPASS", Some("wasm-deny"), None)),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                        return self
+                            .finish_response(
+                                &request,
+                                response,
+                                Some((&cache.config, "BYPASS", Some("wasm-deny"), None)),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
+                            )
+                            .await;
                     }
                 }
             }
@@ -106,43 +108,47 @@ impl NativeHttp1Proxy {
                     .await
                 {
                     Ok(Some(slice)) => {
-                        return self.finish_response(
-                            &request,
-                            slice.response,
-                            Some((
-                                &cache.config,
-                                if slice.filled { "MISS" } else { "HIT" },
-                                Some(if slice.filled { "slice-fill" } else { "slice" }),
-                                None,
-                            )),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                        return self
+                            .finish_response(
+                                &request,
+                                slice.response,
+                                Some((
+                                    &cache.config,
+                                    if slice.filled { "MISS" } else { "HIT" },
+                                    Some(if slice.filled { "slice-fill" } else { "slice" }),
+                                    None,
+                                )),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
+                            )
+                            .await;
                     }
                     Ok(None) => {}
                     Err(reason) => {
                         cache.record_policy_activity("error");
-                        return self.finish_response(
-                            &request,
-                            NativeHttp1Response::new(
-                                503,
-                                "Service Unavailable",
-                                b"slice cache unavailable\n",
+                        return self
+                            .finish_response(
+                                &request,
+                                NativeHttp1Response::new(
+                                    503,
+                                    "Service Unavailable",
+                                    b"slice cache unavailable\n",
+                                )
+                                .with_retry_after_secs(1)
+                                .close_connection(),
+                                Some((&cache.config, "BYPASS", Some(reason), None)),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
                             )
-                            .with_retry_after_secs(1)
-                            .close_connection(),
-                            Some((&cache.config, "BYPASS", Some(reason), None)),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                            .await;
                     }
                 }
             }
@@ -159,17 +165,19 @@ impl NativeHttp1Proxy {
                 {
                     NativeProxyCacheLookup::Hit { entry, range } => {
                         let response = native_cached_hit_response(&entry, &request, range);
-                        return self.finish_response(
-                            &request,
-                            response,
-                            Some((&cache.config, "HIT", None, Some(entry.age_secs()))),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                        return self
+                            .finish_response(
+                                &request,
+                                response,
+                                Some((&cache.config, "HIT", None, Some(entry.age_secs()))),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
+                            )
+                            .await;
                     }
                     NativeProxyCacheLookup::StaleWhileRevalidate { key, entry } => {
                         cache.record_policy_activity("stale");
@@ -179,22 +187,24 @@ impl NativeHttp1Proxy {
                             request.metadata_snapshot(),
                             entry.clone(),
                         );
-                        return self.finish_response(
-                            &request,
-                            entry.to_response(),
-                            Some((
-                                &cache.config,
-                                "STALE-UPDATING",
-                                Some("stale-while-revalidate"),
-                                Some(entry.age_secs()),
-                            )),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                        return self
+                            .finish_response(
+                                &request,
+                                entry.to_response(),
+                                Some((
+                                    &cache.config,
+                                    "STALE-UPDATING",
+                                    Some("stale-while-revalidate"),
+                                    Some(entry.age_secs()),
+                                )),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
+                            )
+                            .await;
                     }
                     NativeProxyCacheLookup::Miss {
                         key,
@@ -223,17 +233,19 @@ impl NativeHttp1Proxy {
                             b"cache temporarily unavailable\n",
                         )
                         .close_connection();
-                        return self.finish_response(
-                            &request,
-                            response,
-                            Some((&cache.config, "BYPASS", Some(reason), None)),
-                            #[cfg(any(
-                                feature = "compression-brotli",
-                                feature = "compression-gzip",
-                                feature = "compression-zstd"
-                            ))]
-                            compression_request,
-                        );
+                        return self
+                            .finish_response(
+                                &request,
+                                response,
+                                Some((&cache.config, "BYPASS", Some(reason), None)),
+                                #[cfg(any(
+                                    feature = "compression-brotli",
+                                    feature = "compression-gzip",
+                                    feature = "compression-zstd"
+                                ))]
+                                compression_request,
+                            )
+                            .await;
                     }
                 }
             }
@@ -242,48 +254,54 @@ impl NativeHttp1Proxy {
             if native_request_cache_only_if_cached(&request) {
                 let response = NativeHttp1Response::new(504, "Gateway Timeout", b"cache miss\n")
                     .close_connection();
-                return self.finish_response(
-                    &request,
-                    response,
-                    Some((&cache.config, "MISS", Some("only-if-cached-miss"), None)),
-                    #[cfg(any(
-                        feature = "compression-brotli",
-                        feature = "compression-gzip",
-                        feature = "compression-zstd"
-                    ))]
-                    compression_request,
-                );
-            }
-            match cache.peer_fill(key, &request).await {
-                NativePeerFillDecision::Skip => {}
-                NativePeerFillDecision::Hit(response) => {
-                    return self.finish_response(
+                return self
+                    .finish_response(
                         &request,
-                        *response,
-                        Some((&cache.config, "PEER-HIT", None, None)),
+                        response,
+                        Some((&cache.config, "MISS", Some("only-if-cached-miss"), None)),
                         #[cfg(any(
                             feature = "compression-brotli",
                             feature = "compression-gzip",
                             feature = "compression-zstd"
                         ))]
                         compression_request,
-                    );
+                    )
+                    .await;
+            }
+            match cache.peer_fill(key, &request).await {
+                NativePeerFillDecision::Skip => {}
+                NativePeerFillDecision::Hit(response) => {
+                    return self
+                        .finish_response(
+                            &request,
+                            *response,
+                            Some((&cache.config, "PEER-HIT", None, None)),
+                            #[cfg(any(
+                                feature = "compression-brotli",
+                                feature = "compression-gzip",
+                                feature = "compression-zstd"
+                            ))]
+                            compression_request,
+                        )
+                        .await;
                 }
                 NativePeerFillDecision::FailClosed(reason) => {
                     let response =
                         NativeHttp1Response::new(504, "Gateway Timeout", b"cache miss\n")
                             .close_connection();
-                    return self.finish_response(
-                        &request,
-                        response,
-                        Some((&cache.config, "MISS", Some(reason), None)),
-                        #[cfg(any(
-                            feature = "compression-brotli",
-                            feature = "compression-gzip",
-                            feature = "compression-zstd"
-                        ))]
-                        compression_request,
-                    );
+                    return self
+                        .finish_response(
+                            &request,
+                            response,
+                            Some((&cache.config, "MISS", Some(reason), None)),
+                            #[cfg(any(
+                                feature = "compression-brotli",
+                                feature = "compression-gzip",
+                                feature = "compression-zstd"
+                            ))]
+                            compression_request,
+                        )
+                        .await;
                 }
             }
         }
@@ -299,31 +317,35 @@ impl NativeHttp1Proxy {
                             .await
                         {
                             Ok(NativeCacheFillWaitResult::Hit(entry)) => {
-                                return self.finish_response(
-                                    &request,
-                                    entry.to_response(),
-                                    Some((&cache.config, "HIT", None, Some(entry.age_secs()))),
-                                    #[cfg(any(
-                                        feature = "compression-brotli",
-                                        feature = "compression-gzip",
-                                        feature = "compression-zstd"
-                                    ))]
-                                    compression_request,
-                                );
+                                return self
+                                    .finish_response(
+                                        &request,
+                                        entry.to_response(),
+                                        Some((&cache.config, "HIT", None, Some(entry.age_secs()))),
+                                        #[cfg(any(
+                                            feature = "compression-brotli",
+                                            feature = "compression-gzip",
+                                            feature = "compression-zstd"
+                                        ))]
+                                        compression_request,
+                                    )
+                                    .await;
                             }
                             Ok(NativeCacheFillWaitResult::Miss) => {}
                             Ok(NativeCacheFillWaitResult::TimedOut) => {
                                 cache.record_policy_activity("error");
-                                return self.finish_cache_fill_wait_timeout(
-                                    &request,
-                                    &cache.config,
-                                    #[cfg(any(
-                                        feature = "compression-brotli",
-                                        feature = "compression-gzip",
-                                        feature = "compression-zstd"
-                                    ))]
-                                    compression_request,
-                                );
+                                return self
+                                    .finish_cache_fill_wait_timeout(
+                                        &request,
+                                        &cache.config,
+                                        #[cfg(any(
+                                            feature = "compression-brotli",
+                                            feature = "compression-gzip",
+                                            feature = "compression-zstd"
+                                        ))]
+                                        compression_request,
+                                    )
+                                    .await;
                             }
                             Err(error) => {
                                 cache.record_policy_activity("error");
@@ -333,17 +355,19 @@ impl NativeHttp1Proxy {
                                     b"cache temporarily unavailable\n",
                                 )
                                 .close_connection();
-                                return self.finish_response(
-                                    &request,
-                                    response,
-                                    Some((&cache.config, "BYPASS", Some(error.reason()), None)),
-                                    #[cfg(any(
-                                        feature = "compression-brotli",
-                                        feature = "compression-gzip",
-                                        feature = "compression-zstd"
-                                    ))]
-                                    compression_request,
-                                );
+                                return self
+                                    .finish_response(
+                                        &request,
+                                        response,
+                                        Some((&cache.config, "BYPASS", Some(error.reason()), None)),
+                                        #[cfg(any(
+                                            feature = "compression-brotli",
+                                            feature = "compression-gzip",
+                                            feature = "compression-zstd"
+                                        ))]
+                                        compression_request,
+                                    )
+                                    .await;
                             }
                         }
                     }
@@ -362,17 +386,19 @@ impl NativeHttp1Proxy {
                         b"cache origin fill budget exhausted\n",
                     )
                     .close_connection();
-                    return self.finish_response(
-                        &request,
-                        response,
-                        Some((&cache.config, "BYPASS", Some("origin-protected"), None)),
-                        #[cfg(any(
-                            feature = "compression-brotli",
-                            feature = "compression-gzip",
-                            feature = "compression-zstd"
-                        ))]
-                        compression_request,
-                    );
+                    return self
+                        .finish_response(
+                            &request,
+                            response,
+                            Some((&cache.config, "BYPASS", Some("origin-protected"), None)),
+                            #[cfg(any(
+                                feature = "compression-brotli",
+                                feature = "compression-gzip",
+                                feature = "compression-zstd"
+                            ))]
+                            compression_request,
+                        )
+                        .await;
                 }
             }
         } else {
@@ -407,22 +433,24 @@ impl NativeHttp1Proxy {
                             .await
                         {
                             cache.record_policy_activity("stale");
-                            return self.finish_response(
-                                &request,
-                                stale.to_response(),
-                                Some((
-                                    &cache.config,
-                                    "STALE",
-                                    Some("upstream-status"),
-                                    Some(stale.age_secs()),
-                                )),
-                                #[cfg(any(
-                                    feature = "compression-brotli",
-                                    feature = "compression-gzip",
-                                    feature = "compression-zstd"
-                                ))]
-                                compression_request,
-                            );
+                            return self
+                                .finish_response(
+                                    &request,
+                                    stale.to_response(),
+                                    Some((
+                                        &cache.config,
+                                        "STALE",
+                                        Some("upstream-status"),
+                                        Some(stale.age_secs()),
+                                    )),
+                                    #[cfg(any(
+                                        feature = "compression-brotli",
+                                        feature = "compression-gzip",
+                                        feature = "compression-zstd"
+                                    ))]
+                                    compression_request,
+                                )
+                                .await;
                         }
                         let revalidated = if response.status() == 304 {
                             if let Some(entry) = stale_entry.as_ref() {
@@ -437,22 +465,24 @@ impl NativeHttp1Proxy {
                             None
                         };
                         if let Some(revalidated) = revalidated {
-                            return self.finish_response(
-                                &request,
-                                revalidated.to_response(),
-                                Some((
-                                    &cache.config,
-                                    "REVALIDATED",
-                                    None,
-                                    Some(revalidated.age_secs()),
-                                )),
-                                #[cfg(any(
-                                    feature = "compression-brotli",
-                                    feature = "compression-gzip",
-                                    feature = "compression-zstd"
-                                ))]
-                                compression_request,
-                            );
+                            return self
+                                .finish_response(
+                                    &request,
+                                    revalidated.to_response(),
+                                    Some((
+                                        &cache.config,
+                                        "REVALIDATED",
+                                        None,
+                                        Some(revalidated.age_secs()),
+                                    )),
+                                    #[cfg(any(
+                                        feature = "compression-brotli",
+                                        feature = "compression-gzip",
+                                        feature = "compression-zstd"
+                                    ))]
+                                    compression_request,
+                                )
+                                .await;
                         }
                         #[cfg(feature = "wasm")]
                         let store_result = if let Some(hooks) = wasm_hooks {
@@ -493,22 +523,24 @@ impl NativeHttp1Proxy {
                                         format!("{reason}\n").into_bytes(),
                                     )
                                     .close_connection();
-                                    return self.finish_response(
-                                        &request,
-                                        denied,
-                                        Some((
-                                            &cache.config,
-                                            "BYPASS",
-                                            Some("wasm-store-deny"),
-                                            None,
-                                        )),
-                                        #[cfg(any(
-                                            feature = "compression-brotli",
-                                            feature = "compression-gzip",
-                                            feature = "compression-zstd"
-                                        ))]
-                                        compression_request,
-                                    );
+                                    return self
+                                        .finish_response(
+                                            &request,
+                                            denied,
+                                            Some((
+                                                &cache.config,
+                                                "BYPASS",
+                                                Some("wasm-store-deny"),
+                                                None,
+                                            )),
+                                            #[cfg(any(
+                                                feature = "compression-brotli",
+                                                feature = "compression-gzip",
+                                                feature = "compression-zstd"
+                                            ))]
+                                            compression_request,
+                                        )
+                                        .await;
                                 }
                             }
                         } else if *status == "REVALIDATED" {
@@ -527,17 +559,19 @@ impl NativeHttp1Proxy {
                             Err(reason) => (&cache.config, "BYPASS", Some(reason), None),
                         });
                     }
-                    return self.finish_response(
-                        &request,
-                        response,
-                        cache_status,
-                        #[cfg(any(
-                            feature = "compression-brotli",
-                            feature = "compression-gzip",
-                            feature = "compression-zstd"
-                        ))]
-                        compression_request,
-                    );
+                    return self
+                        .finish_response(
+                            &request,
+                            response,
+                            cache_status,
+                            #[cfg(any(
+                                feature = "compression-brotli",
+                                feature = "compression-gzip",
+                                feature = "compression-zstd"
+                            ))]
+                            compression_request,
+                        )
+                        .await;
                 }
                 Err(error) if retry_allowed && unique_attempts < self.upstreams.len() => {
                     log::debug!(
@@ -571,22 +605,24 @@ impl NativeHttp1Proxy {
                 .await
         {
             cache.record_policy_activity("stale");
-            return self.finish_response(
-                &request,
-                stale.to_response(),
-                Some((
-                    &cache.config,
-                    "STALE",
-                    Some("upstream-error"),
-                    Some(stale.age_secs()),
-                )),
-                #[cfg(any(
-                    feature = "compression-brotli",
-                    feature = "compression-gzip",
-                    feature = "compression-zstd"
-                ))]
-                compression_request,
-            );
+            return self
+                .finish_response(
+                    &request,
+                    stale.to_response(),
+                    Some((
+                        &cache.config,
+                        "STALE",
+                        Some("upstream-error"),
+                        Some(stale.age_secs()),
+                    )),
+                    #[cfg(any(
+                        feature = "compression-brotli",
+                        feature = "compression-gzip",
+                        feature = "compression-zstd"
+                    ))]
+                    compression_request,
+                )
+                .await;
         }
         let mut error_response = native_error_page_response(
             &self.error_pages,
@@ -618,5 +654,6 @@ impl NativeHttp1Proxy {
             ))]
             compression_request,
         )
+        .await
     }
 }

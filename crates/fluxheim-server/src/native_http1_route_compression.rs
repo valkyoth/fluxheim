@@ -6,19 +6,26 @@ use fluxheim_compression::{
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
+// Functional tests must not compete with the deliberate saturation tests.
+#[cfg(all(test, feature = "compression-gzip"))]
+pub(crate) static FIXTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+#[path = "native_compression_work.rs"]
+mod work;
+
 #[cfg(all(test, feature = "compression-gzip"))]
 #[path = "native_compression_contract_tests.rs"]
 mod contract_tests;
 
-pub(crate) fn apply_route_compression(
+pub(crate) async fn apply_route_compression(
     request: &NativeHttp1Request,
     response: &mut NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
 ) {
-    apply_native_response_compression(request, response, config);
+    apply_native_response_compression(request, response, config).await;
 }
 
-pub(crate) fn apply_native_response_compression(
+pub(crate) async fn apply_native_response_compression(
     request: &NativeHttp1Request,
     response: &mut NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
@@ -28,23 +35,8 @@ pub(crate) fn apply_native_response_compression(
     };
     if representation_can_vary(request, response, config) {
         response.vary_on_encoding();
-        if let Some(encoding) = selected_route_compression(request, response, config, &policy)
-            && let Some(mut encoder) = route_compression_encoder(encoding, config)
-        {
-            match encoder.encode_chunk(Some(response.body()), true) {
-                Ok(encoded) => {
-                    response.remove_header("content-encoding");
-                    response.remove_header("content-length");
-                    response.remove_header("etag");
-                    response.remove_header("content-digest");
-                    response.remove_header("repr-digest");
-                    response.push_header("content-encoding", encoder.encoding);
-                    response.replace_body(encoded);
-                }
-                Err(error) => {
-                    log::debug!(target: "fluxheim::native", "native route response compression skipped: {error}");
-                }
-            }
+        if let Some(encoding) = selected_route_compression(request, response, config, &policy) {
+            work::compress(response, encoding, config).await;
         }
     }
     response.enforce_content_coding(&policy);
@@ -79,6 +71,11 @@ fn representation_can_vary(
         && !response_has_header(response, "content-range")
         && response_content_type_is_compressible(response)
         && response_content_length_in_compression_bounds(response, config)
+        && input_length_within_compression_bounds(
+            response.body().len() as u64,
+            config.min_bytes.as_u64(),
+            config.max_input_bytes.as_u64(),
+        )
 }
 
 fn request_forbids_transform(request: &NativeHttp1Request) -> bool {

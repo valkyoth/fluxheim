@@ -28,6 +28,10 @@ async fn downstream_request_bytes(proxy: std::net::SocketAddr, request: &str) ->
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn native_proxy_applies_gzip_compression_config() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let upstream = upstream(|_, mut stream| async move {
         stream
             .write_all(

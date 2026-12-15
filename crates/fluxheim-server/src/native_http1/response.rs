@@ -247,6 +247,15 @@ impl NativeHttp1Response {
         self.close
     }
 
+    #[cfg(any(
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd"
+    ))]
+    pub(crate) fn body_capacity(&self) -> usize {
+        self.body.capacity()
+    }
+
     pub fn body(&self) -> &[u8] {
         &self.body
     }

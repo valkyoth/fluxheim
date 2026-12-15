@@ -15,7 +15,7 @@ use crate::{NativeHttp1Request, NativeHttp1Response};
 use fluxheim_config::CacheConfig;
 
 impl NativeHttp1Proxy {
-    pub(crate) fn finish_response(
+    pub(crate) async fn finish_response(
         &self,
         request: &NativeHttp1Request,
         mut response: NativeHttp1Response,
@@ -48,7 +48,8 @@ impl NativeHttp1Proxy {
             if let Some(compression) = &self.compression
                 && let Some(compression_request) = compression_request
             {
-                apply_native_response_compression(compression_request, &mut response, compression);
+                apply_native_response_compression(compression_request, &mut response, compression)
+                    .await;
             }
         }
         self.response_headers
@@ -68,7 +69,7 @@ impl NativeHttp1Proxy {
         response
     }
 
-    pub(crate) fn finish_cache_fill_wait_timeout(
+    pub(crate) async fn finish_cache_fill_wait_timeout(
         &self,
         request: &NativeHttp1Request,
         cache: &CacheConfig,
@@ -92,6 +93,7 @@ impl NativeHttp1Proxy {
             ))]
             compression_request,
         )
+        .await
     }
 
     pub(crate) fn rejects_invalid_authenticated_peer_fill(

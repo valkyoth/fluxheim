@@ -7,6 +7,7 @@ import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -81,11 +82,11 @@ def origin():
 
 
 @contextmanager
-def gateway(source, upstream):
+def gateway(source, upstream, *, asset=BODY, require_shutdown=False):
     with private_fixture(fixture_parent(False)) as root:
         (root / "site").mkdir(mode=0o700)
         protect_directory(root / "site")
-        (root / "site/asset.txt").write_bytes(BODY)
+        (root / "site/asset.txt").write_bytes(asset)
         (root / "site/small.txt").write_bytes(b"small")
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -119,10 +120,14 @@ def gateway(source, upstream):
                 if process.poll() is None:
                     process.terminate()
                 try:
-                    process.wait(timeout=5)
+                    process.wait(timeout=15 if require_shutdown else 5)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+                    if require_shutdown:
+                        raise AssertionError("gateway did not stop in time") from None
+                if require_shutdown and os.name == "posix":
+                    assert process.returncode == 0, process.returncode
 
 
 def request(port, path, encoding="gzip", extra=None, method="GET"):

@@ -6,8 +6,9 @@ decompress uploads, optimize images or turn a buffered response into a stream.
 
 Fluxheim supports gzip, Brotli (`br`) and Zstandard (`zstd`). Compression is
 disabled by default in configuration. The native runtime buffers the body,
-encodes it synchronously and sends the completed result. The older design goal
-of a separate compression worker pool is **not implemented**.
+encodes it on a bounded blocking worker and sends the completed result.
+When there is no capacity for another job, Fluxheim serves the original
+representation if the client accepts it.
 
 ## Choose A Build
 
@@ -69,6 +70,7 @@ smoke starts its own bounded fixture and tests that route automatically:
 ```sh
 python3 scripts/test_compression_examples.py
 python3 scripts/smoke_compression_examples.py
+python3 scripts/smoke_compression_scheduling.py
 ```
 
 For deployment, change listener/host/root settings deliberately, use [TLS](tls.md)
@@ -271,13 +273,33 @@ the original response if acceptable, otherwise an empty 406. There is no
 partial encoded output. Encoded output can
 be larger than input; no saving is required.
 
-These are not RSS or CPU budgets. Original body, encoded output, allocator
-capacity and codec state can coexist. **Current limitation:** tracks synchronous
-full-body compression on request-executor threads, without dedicated worker
-admission or an enforceable compression deadline. This is source-confirmed;
-quantified concurrent latency/resource proof remains pending. Keep input caps
-and levels conservative and use route/vhost concurrency controls, recognizing
-they are not compression-worker isolation.
+Encoding runs outside the async request executor. There are two process-wide
+admission checks: at most **four jobs** and a **512 MiB scheduling budget**.
+Jobs also share the server's non-critical blocking-work capacity. Both checks
+are immediate: there is no unbounded compression queue. A busy server can
+return identity, or 406 if identity is excluded. No second codec is attempted.
+
+Each job reserves its input buffer capacity, twice the configured output limit
+for buffer growth, and a codec weight, rounded up to 64 KiB units:
+
+| Codec | Workspace weight |
+| --- | ---: |
+| gzip | 4 MiB |
+| Brotli quality 0-9 or Zstandard level 1-16 | 64 MiB |
+| Brotli quality 10-11 or Zstandard level 17-19 | 192 MiB |
+
+For example, even small responses at Brotli quality 11 can occupy at most
+two slots simultaneously. A successful response retains the encoded buffer's
+capacity charge through the downstream write; the worker slot is returned
+when encoding finishes. These weights are conservative scheduling choices,
+not guarantees about allocator overhead, RSS or CPU time. They are not
+configuration options. Keep input limits and quality levels modest for busy
+sites and measure both bandwidth and latency.
+
+A cancelled request drops queued work where possible. If a codec has already
+started, it runs to completion with its permits held, even if its client
+disconnects or the server starts draining. Shutdown can therefore wait for
+running jobs. There is no separate hard codec deadline.
 
 Size variation can leak information when secrets and attacker-controlled input
 share a compressed response. Header/cache-policy exclusions cannot recognize
@@ -294,8 +316,8 @@ listeners are separate control surfaces, not public compression examples.
 | Curl prints readable text | It decodes with --compressed; inspect headers |
 | Compression without origin Content-Length | Body was collected first; this is current native behavior |
 | 406 Not Acceptable | Check identity and wildcard exclusions, active codecs, no-transform and upstream Content-Encoding |
-| Identity after a codec attempt | Output cap or encoder failure; diagnose without logging bodies |
-| CPU spikes / delayed unrelated requests | Synchronous encoding and concurrent pressure; the documented limitation |
+| Identity after a codec attempt | Worker/byte budget busy, output cap or encoder failure; diagnose without logging bodies |
+| CPU spikes / delayed unrelated requests | Reduce high quality levels, check concurrent traffic and compare the scheduling smoke with your host limits |
 
 The live smoke verifies gzip byte-for-byte decoding and encoded length,
 static/proxy inheritance, route opt-out, exclusions, missing-origin-length

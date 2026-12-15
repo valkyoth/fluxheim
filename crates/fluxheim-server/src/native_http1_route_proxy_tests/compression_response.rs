@@ -15,6 +15,10 @@ use super::{downstream_request_bytes, proxy_for, upstream_response};
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn native_route_proxy_applies_gzip_route_compression() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
          content-type: text/plain\r\n\
@@ -68,6 +72,10 @@ async fn native_route_proxy_applies_gzip_route_compression() {
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn native_route_proxy_inherits_gzip_compression_config() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
          content-type: text/plain\r\n\r\n\
@@ -146,6 +154,10 @@ async fn native_route_proxy_inherits_gzip_compression_config() {
 #[cfg(all(feature = "compression-gzip", feature = "compression-zstd"))]
 #[tokio::test]
 async fn native_route_proxy_prefers_higher_accept_encoding_quality() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
          content-type: text/plain\r\n\r\n\

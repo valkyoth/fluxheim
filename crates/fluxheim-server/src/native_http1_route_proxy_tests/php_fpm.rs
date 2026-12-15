@@ -348,6 +348,10 @@ async fn native_route_proxy_vhost_php_denied_paths_do_not_fall_through_to_static
 #[cfg(all(feature = "php-fpm", feature = "compression-gzip"))]
 #[tokio::test]
 async fn vhost_php_and_static_compression_vary_on_http2_identity_and_gzip() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
     use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
     use std::{io::Read, sync::Arc};
     let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;

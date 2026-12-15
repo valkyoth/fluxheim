@@ -15,6 +15,14 @@ pub(crate) struct NativeResponseRetention {
     _permit: Arc<OwnedSemaphorePermit>,
 }
 
+impl From<OwnedSemaphorePermit> for NativeResponseRetention {
+    fn from(permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            _permit: Arc::new(permit),
+        }
+    }
+}
+
 impl fmt::Debug for NativeResponseRetention {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("NativeResponseRetention")
@@ -54,9 +62,7 @@ pub(crate) async fn acquire_static_response_retention_from(
     )
     .await
     .map_err(|_| std::io::Error::from(std::io::ErrorKind::WouldBlock))?
-    .map(|permit| NativeResponseRetention {
-        _permit: Arc::new(permit),
-    })
+    .map(NativeResponseRetention::from)
     .map_err(|_| std::io::Error::other("static response admission closed"))
 }
 

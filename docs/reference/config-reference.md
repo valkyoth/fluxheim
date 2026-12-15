@@ -2549,10 +2549,12 @@ rejects a write before its logical output length exceeds the limit. It is not
 an exact RSS ceiling: the allocator may reserve additional `Vec` capacity and
 codec-internal working memory is separate. An encoder is discarded after any
 output-limit or allocation failure. The configured input maximum cannot exceed
-64 MiB and the output maximum cannot exceed 128 MiB. Native full-body encoding
-runs synchronously on the request executor; dedicated CPU admission and worker
-isolation remain unimplemented. On encoding failure the original
-response is retained only when identity is acceptable.
+64 MiB and the output maximum cannot exceed 128 MiB. Native encoding uses up to
+four blocking jobs with a process-wide 512 MiB weighted admission budget.
+Input, output capacity and codec workspace contribute to admission. These
+are fixed scheduling limits, not RSS or CPU guarantees. Running jobs keep
+their permits across cancellation. On capacity or encoding failure, identity
+is retained only when acceptable. See the [budget and shutdown behavior](../guides/compression.md#resource-and-security-boundaries).
 `gzip_level` must be between `0` and `9`, `zstd_level` between `1` and `19`,
 and `brotli_quality` between `0` and `11`.
 
