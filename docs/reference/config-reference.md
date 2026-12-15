@@ -1516,7 +1516,7 @@ integrity metadata, not authentication or authorization.
 ### CORS
 
 See the [operator guide](../guides/cors.md) for every option, list-replacement
-semantics, a runnable recipe and current route-disable/wildcard limitations.
+semantics, a runnable recipe and current wildcard limitations.
 
 CORS is disabled by default and must use the dedicated request-aware policy.
 Static `Access-Control-Allow-*` response strings cannot safely implement origin
@@ -1543,8 +1543,8 @@ merges `Vary: Origin` for explicit-origin actual responses and all three
 `Origin`, `Access-Control-Request-Method`, `Access-Control-Request-Headers`
 tokens for successful preflights. Wildcard-origin actual responses currently
 omit Origin variation despite conditional allow-origin emission.
-Child CORS disable can fall back to parent preflight handling;
-use explicit method/header names rather than accepted-but-nonfunctional `*`
+A child opt-out never receives the parent's local grant. Include OPTIONS on
+that route to delegate preflights to its application. Use explicit method/header names rather than accepted-but-nonfunctional `*`
 entries. Early errors can bypass response policy. Response compression separately manages
 `Vary: Accept-Encoding`. Actual responses receive CORS authorization headers
 only when both the request origin and request method are allowed. CORS controls

@@ -41,6 +41,8 @@ mod cache_slice_storage;
 mod cache_storage_tests;
 #[path = "native_http1_route_proxy_tests/compression_response.rs"]
 mod compression_response_tests;
+#[path = "native_http1_route_proxy_tests/cors.rs"]
+mod cors;
 #[cfg(not(feature = "privacy-mode"))]
 #[path = "native_http1_route_proxy_tests/forwarded_headers.rs"]
 mod forwarded_header_tests;

@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Honor the target route's CORS preflight opt-out. To delegate CORS to
+  an application, route OPTIONS there too. Invalid or denied local preflights
+  return 403 without permission headers.
+
 - Response compression uses up to four blocking jobs and weighted memory
   admission. Saturation follows the same negotiated fallback as codec failure;
   active jobs retain capacity across client cancellation.

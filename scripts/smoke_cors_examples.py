@@ -2,6 +2,7 @@
 """Bounded loopback proof of the CORS recipe, ownership and open contract gaps."""
 
 from contextlib import contextmanager
+import argparse
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -12,6 +13,7 @@ import threading
 import time
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/headers/cors.toml"
@@ -80,13 +82,11 @@ def origin():
 
 @contextmanager
 def gateway(source, upstream):
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="cors-guide-", dir=parent) as directory:
+    with private_fixture(fixture_parent(False)) as directory:
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        config = Path(directory) / "fluxheim.toml"
+        config = directory / "fluxheim.toml"
         config.write_text(prepare(source, port, upstream))
         command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
         subprocess.run(command + ["--validate-config"], check=True, timeout=20,
@@ -187,7 +187,70 @@ def checks(port, hits):
     assert request(port, "POST", "/reports", REPORTS)[1]["access-control-allow-origin"] == REPORTS
 
 
+def route_scope(source, upstream, hits, php):
+    disabled = source + """
+[[vhosts.routes]]
+name = "disabled"
+path_prefix = "/disabled"
+[vhosts.routes.web]
+root = "."
+[vhosts.routes.headers.cors]
+enabled = false
+
+[[vhosts.routes]]
+name = "restricted"
+path_prefix = "/restricted"
+[vhosts.routes.access]
+allow = ["192.0.2.10/32"]
+[vhosts.routes.web]
+root = "."
+"""
+    if php:
+        disabled += f"""
+[[vhosts.routes]]
+name = "php"
+path_exact = "/index.php"
+methods = ["POST"]
+[vhosts.routes.php]
+enabled = true
+root = "."
+[vhosts.routes.php.fpm]
+mode = "external"
+tcp = "127.0.0.1:{upstream}"
+allow_private_tcp_upstreams = true
+"""
+    before = len(hits)
+    with gateway(disabled, upstream) as port:
+        status, fields, _ = preflight(port, path="/disabled")
+        assert status == 405 and "access-control-allow-origin" not in fields, (status, fields)
+        assert "access-control-allow-origin" not in request(port, path="/disabled/missing")[1]
+        assert preflight(port, path="/restricted")[0] == 403
+        if php:
+            assert preflight(port, path="/index.php")[0] == 204
+    if php:
+        with gateway(disabled + "\n[vhosts.routes.headers.cors]\nenabled = false\n", upstream) as port:
+            assert preflight(port, path="/index.php")[0] == 403
+    disabled = replace_once(source, "[vhosts.routes.headers.cors]",
+                            "[vhosts.routes.headers.cors]\nenabled = false")
+    with gateway(disabled, upstream) as port:
+        assert preflight(port, path="/reports")[0] == 403
+        assert preflight(port, REPORTS, path="/reports")[0] == 403
+        assert preflight(port, method="GET", path="/reports")[0] == 204
+        assert len(hits) == before
+        # The disabled proxy action delegates CORS to its origin.
+        assert request(port, "POST", "/reports")[1]["access-control-allow-origin"] == \
+            "https://origin.example.test"
+        assert hits[before:] == [("POST", "/reports")]
+    delegated = replace_once(disabled, '\nmethods = ["POST"]', '\nmethods = ["POST", "OPTIONS"]')
+    with gateway(delegated, upstream) as port:
+        assert preflight(port, path="/reports")[0] == 200
+        assert hits[before:] == [("POST", "/reports"), ("OPTIONS", "/reports")]
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--php", action="store_true", help="also check PHP-FPM route selection")
+    args = parser.parse_args()
     source = EXAMPLE.read_text()
     with origin() as (upstream, hits):
         with gateway(source, upstream) as port:
@@ -204,12 +267,8 @@ def main():
             assert status == 200 and len(hits) == before + 1
             assert fields["access-control-allow-origin"] == "https://origin.example.test"
         print("CORS: scoped recipe, local preflights, actual requests and header ownership: ok")
-        disabled = source + '\n[[vhosts.routes]]\nname = "disabled"\npath_prefix = "/disabled"\n' \
-            '[vhosts.routes.web]\nroot = "."\n[vhosts.routes.headers.cors]\nenabled = false\n'
-        with gateway(disabled, upstream) as port:
-            # documented contract: parent preflight survives route opt-out; not desired behavior.
-            assert preflight(port, path="/disabled")[0] == 204
-            assert "access-control-allow-origin" not in request(port, path="/disabled/missing")[1]
+        route_scope(source, upstream, hits, args.php)
+        print("CORS: scoped opt-out, delegated OPTIONS and early policy decisions: ok")
         wildcard = replace_once(source, 'allow_origins = ["https://app.example.test"]',
                                 'allow_origins = ["*"]')
         wildcard = replace_once(wildcard, "allow_credentials = true", "allow_credentials = false")
@@ -227,7 +286,7 @@ def main():
             with gateway(stars, upstream) as port:
                 # documented contract: accepted wildcard is compared as a literal token.
                 assert preflight(port)[0] == 403
-        print("CORS: route opt-out, wildcard Vary and wildcard-token gaps reproduced: ok")
+        print("CORS: wildcard Vary and wildcard-token gaps reproduced: ok")
 
 
 if __name__ == "__main__":

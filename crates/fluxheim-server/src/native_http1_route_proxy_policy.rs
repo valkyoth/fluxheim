@@ -25,6 +25,23 @@ use crate::{
 };
 
 impl NativeHttp1RouteProxy {
+    pub(crate) fn local_preflight_method<'a>(
+        &self,
+        request: &'a NativeHttp1Request,
+        path: &str,
+    ) -> Option<&'a str> {
+        let method = crate::native_http1_cors::cors_preflight_requested_method(request)?;
+        let managed = |method| {
+            self.select_route(method, path)
+                .map_or(&self.fallback_response_headers, |route| {
+                    &route.response_headers
+                })
+                .cors_enabled()
+        };
+        // When neither scope handles CORS, preserve ordinary OPTIONS dispatch.
+        (managed(method) || managed(&request.method)).then_some(method)
+    }
+
     pub(crate) fn access_allows(
         &self,
         request: &NativeHttp1Request,

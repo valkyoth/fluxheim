@@ -317,6 +317,9 @@ impl NativeRouteResponseHeaderPolicy {
         request: &NativeHttp1Request,
     ) -> Option<NativeHttp1Response> {
         let mut response = self.cors.preflight_response(request)?;
+        if response.status() != 204 {
+            return Some(response);
+        }
         self.apply(&mut response);
         if !self.cors.reapply_preflight_headers(request, &mut response) {
             return Some(

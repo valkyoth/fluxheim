@@ -11,6 +11,17 @@ pub(super) async fn request<H: crate::NativeHttp1Handler + 'static>(
     path: &str,
     h2: bool,
 ) -> (u16, String) {
+    let (status, _, body) = exchange(router, path, h2, "GET", &[]).await;
+    (status, body)
+}
+
+pub(super) async fn exchange<H: crate::NativeHttp1Handler + 'static>(
+    router: Arc<H>,
+    path: &str,
+    h2: bool,
+    method: &str,
+    headers: &[(&str, &str)],
+) -> (u16, http::HeaderMap, String) {
     tokio::time::timeout(Duration::from_secs(5), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -38,18 +49,18 @@ pub(super) async fn request<H: crate::NativeHttp1Handler + 'static>(
                 let _ = connection.await;
             });
             let mut client = client.ready().await.unwrap();
+            let mut request = http::Request::builder()
+                .method(method)
+                .uri(format!("http://route.test{path}"));
+            for &(name, value) in headers {
+                request = request.header(name, value);
+            }
             let (response, _) = client
-                .send_request(
-                    http::Request::builder()
-                        .uri(format!("http://route.test{path}"))
-                        .body(())
-                        .unwrap(),
-                    true,
-                )
+                .send_request(request.body(()).unwrap(), true)
                 .unwrap();
             let response = response.await.unwrap();
             let status = response.status().as_u16();
-            let mut body = response.into_body();
+            let (parts, mut body) = response.into_parts();
             let mut bytes = Vec::new();
             while let Some(chunk) = body.data().await {
                 let chunk = chunk.unwrap();
@@ -57,7 +68,7 @@ pub(super) async fn request<H: crate::NativeHttp1Handler + 'static>(
                 body.flow_control().release_capacity(chunk.len()).unwrap();
                 bytes.extend_from_slice(&chunk);
             }
-            (status, String::from_utf8(bytes).unwrap())
+            (status, parts.headers, String::from_utf8(bytes).unwrap())
         } else {
             tasks.spawn(async move {
                 let _ = serve_native_http1_listener(
@@ -68,12 +79,24 @@ pub(super) async fn request<H: crate::NativeHttp1Handler + 'static>(
                 )
                 .await;
             });
-            let response = downstream_get(address, path).await;
-            let status = response.split_whitespace().nth(1).unwrap().parse().unwrap();
-            (
-                status,
-                response.split_once("\r\n\r\n").unwrap().1.to_owned(),
-            )
+            let mut request =
+                format!("{method} {path} HTTP/1.1\r\nHost: route.test\r\nConnection: close\r\n");
+            for (name, value) in headers {
+                request.push_str(&format!("{name}: {value}\r\n"));
+            }
+            request.push_str("\r\n");
+            let response = downstream_request(address, &request).await;
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let mut fields = http::HeaderMap::new();
+            for line in head.lines().skip(1) {
+                let (name, value) = line.split_once(':').unwrap();
+                fields.append(
+                    name.parse::<http::HeaderName>().unwrap(),
+                    value.trim().parse().unwrap(),
+                );
+            }
+            (status, fields, body.to_owned())
         };
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}

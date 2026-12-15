@@ -37,7 +37,16 @@ impl NativeCorsPolicy {
         if !self.enabled || !request.method.eq_ignore_ascii_case("OPTIONS") {
             return None;
         }
-        let requested_method = single_request_header(request, "access-control-request-method")?;
+        if !request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("access-control-request-method"))
+        {
+            return None;
+        }
+        let Some(requested_method) = cors_preflight_requested_method(request) else {
+            return Some(cors_rejection());
+        };
         let origin = match self.allowed_origin(request) {
             Some(origin) => origin,
             None => return Some(cors_rejection()),
@@ -201,6 +210,7 @@ pub(crate) fn cors_preflight_requested_method(request: &NativeHttp1Request) -> O
         .eq_ignore_ascii_case("OPTIONS")
         .then(|| single_request_header(request, "access-control-request-method"))
         .flatten()
+        .filter(|name| fluxheim_config::config_header_validation::valid_http_header_name(name))
 }
 
 fn requested_header_names(request: &NativeHttp1Request) -> Option<Vec<&str>> {
@@ -233,12 +243,10 @@ fn single_request_header<'a>(request: &'a NativeHttp1Request, name: &str) -> Opt
     let mut values = request
         .headers
         .iter()
-        .filter(|(header_name, value)| {
-            header_name.eq_ignore_ascii_case(name) && !value.trim().is_empty()
-        })
+        .filter(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.trim());
     let first = values.next()?;
-    values.next().is_none().then_some(first)
+    (!first.is_empty() && values.next().is_none()).then_some(first)
 }
 
 fn ensure_vary_tokens(response: &mut NativeHttp1Response, required: &[&str]) {
@@ -270,6 +278,6 @@ fn set_response_header(response: &mut NativeHttp1Response, name: &str, value: St
     response.push_header(name.to_owned(), value);
 }
 
-fn cors_rejection() -> NativeHttp1Response {
+pub(crate) fn cors_rejection() -> NativeHttp1Response {
     NativeHttp1Response::new(403, "Forbidden", b"CORS request denied\n".to_vec()).close_connection()
 }

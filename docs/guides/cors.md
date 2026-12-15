@@ -10,7 +10,7 @@ OPTIONS preflight. See the [Fetch CORS protocol](https://fetch.spec.whatwg.org/#
 
 Fluxheim has a dedicated request-aware CORS policy. Prefer it to manually adding
 `Access-Control-*` strings. Explicit origin, method and header lists work;
-three current inheritance/wildcard gaps are listed below and remain open.
+the wildcard limitations are listed below.
 This guide covers the native routed HTTP implementation, not WebSocket Origin
 validation or an HTTP/3 implementation. CORS has no separate Cargo feature;
 the selected action still needs its normal proxy, web or PHP build support.
@@ -62,7 +62,7 @@ and `[vhosts.routes.headers.cors]`. Unknown fields fail validation.
 
 | Setting | Default at the global scope | Meaning and bounds |
 | --- | --- | --- |
-| `enabled` | `false` | Enable Fluxheim's local preflight handling and ownership of CORS response fields. Disabled means leave origin CORS fields alone, not forcibly remove them. Route preflight opt-out currently has the documented limitation. |
+| `enabled` | `false` | Enable Fluxheim's local preflight handling and ownership of CORS response fields. Disabled means leave origin CORS fields alone, not forcibly remove them. |
 | `allow_origins` | `[]` | Up to 64 distinct HTTP/HTTPS origins, each at most 2048 bytes. Required when enabled. No path, trailing slash, query, fragment, credentials, opaque `null`, regex or subdomain pattern. `"*"` must be the only entry and cannot be combined with credentials. |
 | `allow_methods` | `["GET", "HEAD", "POST"]` | Up to 32 unique uppercase HTTP tokens; nonempty when enabled. Lists actual request methods, not a requirement to add OPTIONS for preflight. Use explicit names, not `"*"`. This is not a route-method or application-method restriction. |
 | `allow_headers` | `[]` | Up to 64 distinct valid header names, compared case-insensitively to names requested in preflight. Enumerate every required name. Empty permits a preflight with no requested headers. Do not use `"*"`. |
@@ -113,14 +113,35 @@ enabled = false
 ```
 
 Check that no vhost/route re-enables it and that the origin's own CORS policy is
-appropriate. Do not treat a child `enabled = false` as a current preflight
-opt-out under an enabled parent: see the documented limitation. Prefer enabling CORS only on
-the scopes that need it rather than broadly enabling a parent and opting out.
+appropriate. For example, to let an application take over CORS for one path
+under an enabled vhost, accept both the actual method and OPTIONS:
+
+```toml
+[[vhosts.routes]]
+name = "app-cors"
+path_prefix = "/app"
+methods = ["POST", "OPTIONS"]
+[vhosts.routes.proxy]
+upstreams = ["127.0.0.1:9001"]
+[vhosts.routes.headers.cors]
+enabled = false
+```
+
+With this configuration both requests go through the ordinary proxy path,
+including any external authorization. The origin must answer the preflight
+itself. A static route that accepts OPTIONS at routing time instead returns
+its normal method error (405).
+
+If the route lists **only POST**, and the vhost would handle OPTIONS locally,
+Fluxheim returns 403 on a preflight for POST. It cannot grant the vhost's
+permission on the child's behalf or send OPTIONS to a POST-only action.
+Bare OPTIONS still uses ordinary method routing. A preflight for a different
+method, such as GET, uses the scope that would handle that method.
 
 ## What Happens to a Request
 
 1. Routing can use Access-Control-Request-Method to select a method-specific
-   route with CORS enabled. In the recipe, OPTIONS for POST `/reports` reaches
+   route. Its effective CORS policy wins, including an explicit opt-out. In the recipe, OPTIONS for POST `/reports` reaches
    that route's CORS policy even though the route lists only POST.
 2. Vhost/route access checks, concurrency/rate limits and applicable Wasm access
    checks run before local CORS handling. HTTPS redirection also precedes it.
@@ -139,10 +160,12 @@ the scopes that need it rather than broadly enabling a parent and opting out.
    Origin is **not** a general server-side 403 rule.
 
 A bare OPTIONS request without Access-Control-Request-Method is not handled as
-a preflight; the selected action receives it. Missing/duplicate requested-method
-fields are not a general malformed-OPTIONS firewall. Origin validation rejects
-multiple nonempty values, `null`, non-origin URLs and disallowed origins on
-recognized preflights. Do not use these parser details as authentication.
+a preflight; the selected action receives it. When Fluxheim handles CORS,
+a present but empty, malformed or repeated requested-method field returns 403.
+Origin must also be present exactly once and valid. Even a second empty Origin
+invalidates a permission request. Denied preflights carry no CORS grant.
+When neither the target method nor OPTIONS has CORS enabled, Fluxheim leaves
+OPTIONS handling to the configured action.
 
 ## Header Ownership, Caching and Errors
 
@@ -229,6 +252,8 @@ Repository qualification with a locally built binary:
 cargo build --locked --bin fluxheim --no-default-features --features proxy,web,tls-rustls
 python3 scripts/test_cors_examples.py
 python3 scripts/smoke_cors_examples.py
+# Also exercise a PHP route with a php-fpm build: add --php above.
+python3 scripts/smoke_cors_browser.py  # Linux with /usr/bin/google-chrome
 ```
 
 ## Open Corrections
@@ -237,13 +262,11 @@ These are recorded behavior gaps, not fixes delivered by this guide:
 
 | Finding | Current behavior | Planned correction |
 | --- | --- | --- |
-| the documented limitation | A CORS-disabled route can fall back to the enabled parent's local preflight handler, while its actual response has CORS disabled. Reproduced with a static route under a proxy vhost. | the local follow-up: use the selected effective scope consistently for preflight and actual response; preserve method-specific routing and auth boundaries. |
 | the documented limitation | A wildcard-origin policy sends no allow-origin on a request without Origin, but sends `*` for an allowed request at the same URL; neither adds Vary: Origin. | the local follow-up: consistent cache-safe wildcard response semantics and intermediary/browser proof. |
 | the documented limitation | `allow_headers = ["*"]` and `allow_methods = ["*"]` pass validation but are compared literally; ordinary non-credentialed preflights are rejected. | the local follow-up: explicit validation or correctly scoped wildcard semantics; do not silently expand credentialed access. |
 
 The [Fetch cache discussion](https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches)
 explains why conditional CORS headers need matching cache variation.
-[Coverage and evidence](../reference/documentation-coverage.md) distinguish
-actual Linux HTTP/1.1 proof from still-required browser, HTTP/2, container,
-Windows and macOS qualification. No browser security guarantee is inferred
-from curl or a static review alone.
+The route-scope checks exercise HTTP/1.1 and HTTP/2 on Linux, macOS and
+Windows. The browser check uses a second loopback origin and verifies the
+actual POST count, not just the preflight status.

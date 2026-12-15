@@ -2,7 +2,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::native_http1_cors::cors_preflight_requested_method;
 use crate::native_http1_route_action::{write_takeover_limit_rejection, write_takeover_rejection};
 #[cfg(any(
     feature = "compression-brotli",
@@ -38,15 +37,10 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                     .close_connection();
             };
-            let preflight_method = cors_preflight_requested_method(&request);
-            let selected_route = preflight_method
-                .and_then(|method| self.select_route(method, &path))
-                .filter(|route| route.response_headers.cors_enabled())
-                .or_else(|| self.select_route(&request.method, &path));
-            let decoded_policy_route = preflight_method
-                .and_then(|method| self.select_decoded_policy_route(method, &path))
-                .filter(|route| route.response_headers.cors_enabled())
-                .or_else(|| self.select_decoded_policy_route(&request.method, &path));
+            let preflight_method = self.local_preflight_method(&request, &path);
+            let route_method = preflight_method.unwrap_or(&request.method);
+            let selected_route = self.select_route(route_method, &path);
+            let decoded_policy_route = self.select_decoded_policy_route(route_method, &path);
             if selected_route.is_none()
                 && self.fallback_web.is_none()
                 && self.fallback.is_none()
@@ -189,24 +183,23 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             {
                 return NativeHttp1Response::new(400, "Bad Request", b"streaming route changed\n");
             }
+            let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
+                &route.response_headers
+            });
             if !selected_route
                 .is_some_and(NativeHttp1RouteProxyRoute::https_redirect_exempt_or_redirect)
-                && let Some(response) = https_redirect_response(
-                    &request,
-                    &self.https_redirect,
-                    &self.fallback_response_headers,
-                )
+                && let Some(response) =
+                    https_redirect_response(&request, &self.https_redirect, headers)
             {
                 return response;
             }
-            if let Some(response) = selected_route
-                .and_then(|route| route.response_headers.cors_preflight_response(&request))
-                .or_else(|| {
-                    self.fallback_response_headers
-                        .cors_preflight_response(&request)
-                })
-            {
+            if let Some(response) = headers.cors_preflight_response(&request) {
                 return response;
+            }
+            if preflight_method.is_some() {
+                // A method-specific opt-out must neither inherit an OPTIONS grant
+                // nor dispatch OPTIONS to an action selected for a different verb.
+                return crate::native_http1_cors::cors_rejection();
             }
             if let Some(route) = selected_route {
                 if let Some(response) = native_grpc_rejection_response(&route.grpc, &request) {
