@@ -174,7 +174,10 @@ async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
                 ..Default::default()
             };
             let mut vhost = super::native_route_proxy_test_vhost();
-            vhost.access.allow.push("198.51.100.9".to_string());
+            vhost
+                .access
+                .allow
+                .push("::ffff:198.51.100.9/128".to_string());
             if fallback {
                 vhost.proxy = proxy;
             } else {
@@ -191,7 +194,10 @@ async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
                 .add
                 .insert("x-client".into(), "{remote_addr}".into());
             let trusted = [
-                ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap()),
+                ProxyProtocolTrustedSource::Cidr {
+                    network: "::ffff:127.0.0.1".parse().unwrap(),
+                    prefix: 128,
+                },
                 ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
             ];
             let router = std::sync::Arc::new(

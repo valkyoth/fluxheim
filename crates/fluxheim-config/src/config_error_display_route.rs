@@ -30,7 +30,7 @@ pub(super) fn format_route_error(
         }
         ConfigError::InvalidAccessRule { field, value } => write!(
             formatter,
-            "{field} entries must be IP addresses or CIDR ranges, got {value:?}"
+            "{field} entries must be IP addresses or canonical CIDR ranges without spaces (mapped IPv4: /96 to /128, or use ordinary IPv4), got {value:?}"
         ),
         ConfigError::DuplicateAccessRule { field, value } => {
             write!(formatter, "{field} contains duplicate entry {value:?}")

@@ -188,11 +188,16 @@ impl StreamRouteConfig {
                 reason: "must be at most 1000000; use 0 for unlimited",
             });
         }
+        validate_config_list_len(
+            "stream.routes.trusted_proxies",
+            self.trusted_proxies.len(),
+            MAX_STREAM_SOURCE_MATCHERS,
+        )?;
         for proxy in &self.trusted_proxies {
             if !valid_trusted_proxy(proxy) {
                 return Err(ConfigError::InvalidStreamProxyPolicy {
                     field: "stream.routes.trusted_proxies",
-                    reason: "trusted_proxies entries must be IP addresses or CIDR ranges",
+                    reason: "trusted_proxies requires a non-unspecified address or canonical CIDR, at least /8 for IPv4 or /29 for IPv6",
                 });
             }
         }
@@ -228,7 +233,7 @@ impl StreamRouteConfig {
             if !valid_ip_matcher(matcher) {
                 return Err(ConfigError::InvalidStreamProxyPolicy {
                     field,
-                    reason: "entries must be IP addresses or CIDR ranges",
+                    reason: "use IP addresses or canonical CIDRs without spaces; for mapped IPv4 use /96 to /128 or ordinary IPv4",
                 });
             }
             if !seen.insert(matcher.to_ascii_lowercase()) {

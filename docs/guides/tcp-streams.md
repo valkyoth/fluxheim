@@ -164,14 +164,14 @@ Internet bypass. Use a positive allow list when client identity is mandatory;
 coordinate the trusted sender to supply a client address. Do not rely on a
 deny-only policy for fail-closed handling of missing identity.
 
-**Current limitation:** stream address matching preserves address
-families. A mapped IPv6 client such as `::ffff:192.0.2.1` does not match the IPv4
-deny `192.0.2.0/24`. The live test reproduces this through a trusted PROXY sender.
-Use explicit family policies/positive allow lists and firewall restrictions
-until the shared mapped-address correction is qualified.
-Use unpadded IP/CIDR strings: validation trims surrounding whitespace but the
-stream parser does not. A padded rule can pass validation and then fail startup;
-parser agreement is included in the local follow-up's shared validation correction.
+Stream policies and proxy trust use the same [IP matching rules](access-control.md)
+as HTTP. For example, `deny_sources = ["192.0.2.0/24"]` blocks both
+`192.0.2.1` and `::ffff:192.0.2.1`, including sources reported by a trusted
+PROXY sender. The equivalent mapped network is `::ffff:192.0.2.0/120`.
+Native IPv6 networks do not match mapped clients. Review existing allow and
+trust lists before upgrading, remove padding, and use canonical networks
+(no host bits in a CIDR). The configuration validator checks these rules
+before startup.
 
 For an upstream that explicitly expects PROXY framing:
 
@@ -257,7 +257,7 @@ numbers are unset; zero is not a substitute for unset unless specified.
 | `max_connection_bytes` | Absent | Positive u64, per direction |
 | `max_connections` | `1024` | At most 1000000; zero means unlimited |
 | `downstream_proxy_protocol` | `off` | `off`, `v1`, `v2`; enabling requires route-local trusted proxies |
-| `trusted_proxies` | Empty | Direct-peer IP/CIDR trust; unspecified addresses rejected, IPv4 prefixes at least /8, IPv6 at least /29; prefer exact peers |
+| `trusted_proxies` | Empty | Direct-peer IP/CIDR trust, at most 256 entries; unspecified addresses rejected, IPv4 prefixes at least /8, IPv6 at least /29; prefer exact peers |
 | `allow_sources` | Empty | Client IP/CIDR list, at most 256; duplicates rejected ignoring ASCII case; nonempty requires known source |
 | `deny_sources` | Empty | Same size/duplicate rules; deny wins for matching known addresses |
 | `upstream_proxy_protocol` | `off` | `off`, `v1`, `v2`; incompatible with upstream TLS |

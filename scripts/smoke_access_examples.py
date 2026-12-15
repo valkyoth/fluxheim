@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local access-policy proof using real HTTP and verified TLS connections."""
 
+import argparse
 import http.client
 from pathlib import Path
 import socket
@@ -41,13 +42,15 @@ def ip_checks():
         with gateway(denied, upstream) as port:
             expect(port, hits, 403)
             expect(port, hits, 403, path="/admin")
-        # documented contract: exact mapped IP works, its equivalent /128 CIDR does not.
+        # Exact and CIDR spellings must deny the same origin-bound request.
         exact_mapped = replace_once(source, "deny = []", 'deny = ["::ffff:127.0.0.1"]')
         with gateway(exact_mapped, upstream) as port:
             expect(port, hits, 403)
         mapped_cidr = replace_once(source, "deny = []", 'deny = ["::ffff:127.0.0.1/128"]')
         with gateway(mapped_cidr, upstream) as port:
-            expect(port, hits, 200)
+            expect(port, hits, 403)
+        with gateway(mapped_cidr.replace("127.0.0.1/128", "127.0.0.0/120"), upstream) as port:
+            expect(port, hits, 403)
         # Only a loopback fixture may assert the documentation client address.
         trusted = replace_once(source, "trusted_proxies = []", 'trusted_proxies = ["127.0.0.1"]')
         trusted = replace_once(trusted, 'allow = ["127.0.0.1/32", "::1/128"]', 'allow = ["192.0.2.10"]')
@@ -126,8 +129,12 @@ def tls_checks():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ip-only", action="store_true")
+    args = parser.parse_args()
     ip_checks()
-    tls_checks()
+    if not args.ip_only:
+        tls_checks()
 
 
 if __name__ == "__main__":

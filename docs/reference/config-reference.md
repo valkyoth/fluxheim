@@ -190,6 +190,8 @@ Notes:
   concrete IP addresses or bounded CIDR ranges; catch-all and near-global trust
   scopes such as `0.0.0.0/0`, IPv4 prefixes broader than `/8`, `::/0`, IPv6
   prefixes broader than `/29`, and unspecified addresses are rejected.
+  Mapped IPv4 scopes are tested after translation: `/104` maps to `/8`.
+  Supply canonical network addresses without surrounding whitespace.
 - `proxy_protocol` defaults to `off`. Set it to `v1` or `v2` only on listeners reached
   exclusively through trusted load balancers or edge proxies that send HAProxy
   PROXY protocol before HTTP bytes or the TLS handshake. Fluxheim requires
@@ -323,8 +325,9 @@ upstream_dns_allow_private_addresses = false
   raw TCP stream routes.
   With an empty allow list, PROXY UNKNOWN/LOCAL with no client address passes
   even a nonempty deny list. Use a positive allow
-  list when identity is required. IPv4/mapped-IPv6 source-policy parity remains
-  tracked under the documented limitation / the local follow-up.
+  list when identity is required. Source lists and route-local proxy trust
+  each allow 256 entries. Mapped addresses use the same IPv4 matching rules
+  as HTTP access policies.
 - `upstream_proxy_protocol` writes a HAProxy PROXY protocol header to the
   selected upstream before forwarding stream bytes. Use it only when the
   upstream explicitly expects PROXY protocol. It cannot be combined with
@@ -3833,10 +3836,9 @@ specific route or a method-filtered route's fallback needs its own protection.
 A deny-only certificate list does not require a certificate; require one or use
 a nonempty allowlist when missing identities must be rejected.
 
-**Current limitation:** mapped IPv6 CIDRs such as `::ffff:192.0.2.10/128`
-currently validate but do not match normalized IPv4 clients. Use ordinary IPv4
-CIDRs (`192.0.2.10/32`) for those clients until corrected. Native IPv6 CIDRs
-remain separate. Ordinary native ACL rejection calls the bounded operational
+Mapped IPv4 CIDRs use prefixes `/96` to `/128`: `::ffff:192.0.2.0/120`
+is equivalent to `192.0.2.0/24` and matches ordinary and mapped IPv4 clients.
+Use canonical network addresses without spaces. Native IPv6 stays separate. Ordinary native ACL rejection calls the bounded operational
 security producer. With metrics enabled outside privacy mode, each evaluated
 [ACL](../guides/access-control.md) also records a scoped allow or deny decision.
 

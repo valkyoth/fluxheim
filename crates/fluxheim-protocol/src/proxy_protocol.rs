@@ -11,6 +11,7 @@ pub enum ProxyProtocolTrustedSourceParseError {
     InvalidAddress,
     InvalidNetwork,
     InvalidPrefix,
+    UnsafeScope,
 }
 
 impl std::fmt::Display for ProxyProtocolTrustedSourceParseError {
@@ -20,6 +21,7 @@ impl std::fmt::Display for ProxyProtocolTrustedSourceParseError {
             Self::InvalidNetwork => {
                 formatter.write_str("invalid PROXY protocol trusted CIDR network address")
             }
+            Self::UnsafeScope => formatter.write_str("trusted proxies need a non-unspecified address and a prefix of at least /8 for IPv4 or /29 for IPv6"),
             Self::InvalidPrefix => {
                 formatter.write_str("invalid PROXY protocol trusted CIDR prefix")
             }
@@ -32,30 +34,87 @@ impl std::error::Error for ProxyProtocolTrustedSourceParseError {}
 pub fn parse_proxy_protocol_trusted_source(
     value: &str,
 ) -> Result<ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError> {
-    if let Some((address, prefix)) = value.split_once('/') {
-        let network = address
-            .parse::<IpAddr>()
-            .map_err(|_| ProxyProtocolTrustedSourceParseError::InvalidAddress)?;
-        let prefix = prefix
-            .parse::<u8>()
-            .map_err(|_| ProxyProtocolTrustedSourceParseError::InvalidPrefix)?;
-        let max_prefix = match network {
-            IpAddr::V4(_) => 32,
-            IpAddr::V6(_) => 128,
-        };
-        if prefix > max_prefix {
-            return Err(ProxyProtocolTrustedSourceParseError::InvalidPrefix);
+    let source = parse_ip_matcher(value)?;
+    let safe = match source {
+        ProxyProtocolTrustedSource::Ip(ip) => !ip.is_unspecified(),
+        ProxyProtocolTrustedSource::Cidr { network, prefix } => {
+            !network.is_unspecified() && prefix >= if network.is_ipv4() { 8 } else { 29 }
         }
-        if !cidr_network_address_is_canonical(network, prefix) {
-            return Err(ProxyProtocolTrustedSourceParseError::InvalidNetwork);
-        }
-        return Ok(ProxyProtocolTrustedSource::Cidr { network, prefix });
+    };
+    if !safe {
+        return Err(ProxyProtocolTrustedSourceParseError::UnsafeScope);
     }
-    Ok(ProxyProtocolTrustedSource::Ip(
-        value
-            .parse::<IpAddr>()
-            .map_err(|_| ProxyProtocolTrustedSourceParseError::InvalidAddress)?,
-    ))
+    Ok(source)
+}
+
+/// Access rules may include whole address families. Trust grants must use
+/// parse_proxy_protocol_trusted_source, which restricts the normalized scope.
+pub fn parse_ip_matcher(
+    value: &str,
+) -> Result<ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError> {
+    use ProxyProtocolTrustedSourceParseError as Error;
+    let (address, prefix) = match value.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (value, None),
+    };
+    let ip = address
+        .parse::<IpAddr>()
+        .map_err(|_| Error::InvalidAddress)?;
+    let Some(prefix) = prefix else {
+        return Ok(ProxyProtocolTrustedSource::Ip(ip.to_canonical()));
+    };
+    if !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(Error::InvalidPrefix);
+    }
+    let prefix = prefix.parse::<u8>().map_err(|_| Error::InvalidPrefix)?;
+    let (network, prefix) = normalized_network(ip, prefix)?;
+    Ok(ProxyProtocolTrustedSource::Cidr { network, prefix })
+}
+
+fn normalized_network(
+    network: IpAddr,
+    prefix: u8,
+) -> Result<(IpAddr, u8), ProxyProtocolTrustedSourceParseError> {
+    use ProxyProtocolTrustedSourceParseError as Error;
+    let canonical = network.to_canonical();
+    let prefix = if network.is_ipv6() && canonical.is_ipv4() {
+        // Only a prefix wholly within ::ffff:0:0/96 represents an IPv4 subnet.
+        prefix.checked_sub(96).ok_or(Error::InvalidPrefix)?
+    } else {
+        prefix
+    };
+    let (bits, trailing): (u32, u32) = match canonical {
+        IpAddr::V4(ip) => (32, ip.to_bits().trailing_zeros()),
+        IpAddr::V6(ip) => (128, ip.to_bits().trailing_zeros()),
+    };
+    let host_bits = bits
+        .checked_sub(u32::from(prefix))
+        .ok_or(Error::InvalidPrefix)?;
+    if trailing < host_bits {
+        return Err(Error::InvalidNetwork);
+    }
+    Ok((canonical, prefix))
+}
+
+impl ProxyProtocolTrustedSource {
+    pub fn contains(self, address: IpAddr) -> bool {
+        let address = address.to_canonical();
+        match self {
+            Self::Ip(ip) => ip.to_canonical() == address,
+            Self::Cidr { network, prefix } => {
+                // Public variants can also be constructed outside the parser.
+                let Ok((network, prefix)) = normalized_network(network, prefix) else {
+                    return false;
+                };
+                let equal_bits = match (network, address) {
+                    (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
+                    (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
+                    _ => return false,
+                };
+                equal_bits >= u32::from(prefix)
+            }
+        }
+    }
 }
 
 pub fn proxy_protocol_v1_header(
@@ -301,29 +360,6 @@ fn parse_proxy_protocol_port(value: &str) -> Result<u16, DownstreamProxyProtocol
     value
         .parse::<u16>()
         .map_err(|_| DownstreamProxyProtocolParseError::InvalidPort)
-}
-
-fn cidr_network_address_is_canonical(network: IpAddr, prefix: u8) -> bool {
-    match network {
-        IpAddr::V4(address) => {
-            let address = u32::from(address);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - u32::from(prefix))
-            };
-            address & !mask == 0
-        }
-        IpAddr::V6(address) => {
-            let address = u128::from(address);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - u32::from(prefix))
-            };
-            address & !mask == 0
-        }
-    }
 }
 
 #[cfg(test)]

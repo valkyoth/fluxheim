@@ -12,6 +12,48 @@ use super::{
 use super::{downstream_request, response_header};
 
 #[tokio::test]
+async fn mapped_denials_precede_origin_contact_over_both_http_versions() {
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for (vhost_rule, deny) in [
+        (true, "::ffff:127.0.0.1/128"),
+        (false, "::ffff:127.0.0.0/120"),
+        (false, "::ffff:0.0.0.0/96"),
+    ] {
+        let mut vhost = super::native_route_proxy_test_vhost();
+        let mut route = super::native_route_proxy_test_route();
+        route.redirect = None;
+        route.proxy = Some(fluxheim_config::ProxyConfig {
+            upstream: Some(origin.local_addr().unwrap().to_string()),
+            ..Default::default()
+        });
+        if vhost_rule {
+            vhost.access.deny.push(deny.into());
+        } else {
+            route.access.deny.push(deny.into());
+        }
+        vhost.routes.push(route);
+        let router = std::sync::Arc::new(
+            NativeHttp1RouteProxy::from_vhost_config(
+                &vhost,
+                &Default::default(),
+                None,
+                Default::default(),
+                0,
+            )
+            .unwrap(),
+        );
+        for h2 in [false, true] {
+            tokio::select! {
+                biased;
+                _ = origin.accept() => panic!("denied traffic reached the origin: {deny} h2={h2}"),
+                (status, _) = super::protocol_request::request(router.clone(), "/route", h2) =>
+                    assert_eq!(status, 403, "{deny} h2={h2}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn native_route_proxy_vhost_access_denies_before_redirect() {
     let vhost = fluxheim_config::VhostConfig {
         name: "route.test".to_owned(),

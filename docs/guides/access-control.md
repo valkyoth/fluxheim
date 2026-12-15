@@ -11,11 +11,10 @@ the [HTTPS certificate recipe](../../examples/access/mtls.toml). The first needs
 an HTTP origin on port 9001; the second needs your certificate files and site.
 Example documentation addresses are placeholders, not your actual office/VPN.
 
-**Current limitation:** IPv4-mapped IPv6 CIDRs such as
-`::ffff:192.0.2.10/128` validate but do not match normalized IPv4 clients.
-In a denylist this leaves the client unblocked. Use `192.0.2.10/32` instead;
-use native IPv6 CIDRs separately for native IPv6 clients. the local follow-up will align
-validation and matching. An exact mapped literal without a prefix does match.
+**Upgrading:** review both allow and deny lists. IPv4-mapped IPv6 rules now
+match ordinary IPv4 clients as well as mapped clients, including on TCP streams.
+Use the network address, not a host within it, when writing a subnet. Run
+`fluxheim --config /etc/fluxheim/fluxheim.toml --validate-config` before restart.
 
 ## Protect a Whole Site
 
@@ -107,9 +106,33 @@ The same fields are available under `[vhosts.access]` and
 | `deny_asns` | `[]` | Reject matching known ASNs; same bounds. |
 
 Do not include hostnames, ports or surrounding whitespace in IP rules. CIDR
-prefixes range from 0 to 32 for IPv4 and 0 to 128 for IPv6, subject to the mapped
-CIDR limitation above. Duplicate textual entries fail validation; equivalent
-network spellings are not a substitute for reviewing redundant rules.
+networks must have all host bits clear: use `192.0.2.0/24`, not `192.0.2.10/24`.
+Duplicate textual entries fail validation. Avoid redundant spellings.
+
+### IPv4 on a Dual-Stack Listener
+
+Use ordinary IPv4 rules for IPv4 clients, even if your OS reports them as
+mapped IPv6 addresses. For example, to admit the office subnet except one host:
+
+```toml
+[vhosts.access]
+allow = ["192.0.2.0/24"]
+deny = ["192.0.2.10"]
+```
+
+This denies both `192.0.2.10` and `::ffff:192.0.2.10`, permits `192.0.2.11`,
+and does not admit native IPv6 clients. Add a separate IPv6 subnet if needed.
+
+| IPv4 rule | Equivalent mapped rule | Scope |
+| --- | --- | --- |
+| `192.0.2.10/32` | `::ffff:192.0.2.10/128` | One host, also valid without the prefix |
+| `192.0.2.0/24` | `::ffff:192.0.2.0/120` | 256 addresses |
+| `0.0.0.0/0` | `::ffff:0.0.0.0/96` | All IPv4; never a valid trusted proxy grant |
+
+IPv4 prefixes run from 0 to 32. Subtract 96 from a mapped prefix to get
+the IPv4 prefix; mapped prefixes shorter than 96 are rejected. Native IPv6
+prefixes run from 0 to 128. Even `::/0` covers only native IPv6 here, not
+mapped clients. This distinction also applies to [proxy trust](proxy-protocol.md).
 
 Fingerprints are exactly 64 hexadecimal characters, case-insensitive, with no
 colons, spaces or `SHA256:` prefix. Duplicate fingerprints differing only in case
@@ -272,11 +295,10 @@ does not reach HTTP ACL evaluation. These counters are not an audit trail.
 | Everyone denied | Actual peer/restored IP, address family, required certificate, all allow categories, vhost plus selected route. |
 | Some methods unexpectedly pass | Method-restricted protected route may leave another method to fallback. |
 | A nested path unexpectedly passes | A more-specific route has independent ACLs; move common restrictions to the vhost. |
-| Mapped IPv6 deny ignored | the documented limitation; use ordinary IPv4 CIDRs for IPv4 clients. |
+| IPv4 rule rejects configuration | Check the network address, prefix length and surrounding spaces. |
 | Certificate change causes 403 | Fingerprint belongs to old leaf, contains separators or identifies the CA instead of the leaf. |
 | Missing certificate still accepted | Deny-only policy and optional TLS; require a certificate or use a nonempty allowlist. |
 | Forged client IP appears allowed | Check trusted-proxy scope and the actual request peer; distinguish ACL admission from upstream header identity. |
 
 [Coverage](../reference/documentation-coverage.md) records tests and remaining
-platform boundaries. The mapped-CIDR fix and shared forwarding/metrics fixes
-remain planned, not delivered by this documentation.
+platform boundaries.

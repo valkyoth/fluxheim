@@ -70,7 +70,7 @@ corrections and qualification; a table entry is not release approval.
 
 | Feature | Supported | Documentation |
 | --- | --- | --- |
-| Trusted-proxy-aware IP allow/deny rules | Limited | [Access policy and mapped-CIDR limitation](docs/guides/access-control.md) |
+| Trusted-proxy-aware IP allow/deny rules | ✅ | [Access policy and dual-stack CIDRs](docs/guides/access-control.md) |
 | GeoIP country and ASN allow/deny rules | ✅ | [GeoIP](docs/guides/geoip.md) |
 | Rate limits, delay mode and concurrency limits | Limited | [Admission, queues and current lifetime/table limits](docs/guides/rate-and-concurrency-limits.md) |
 | rustls or OpenSSL TLS backends | ✅ | [HTTPS and TLS](docs/guides/tls.md) |

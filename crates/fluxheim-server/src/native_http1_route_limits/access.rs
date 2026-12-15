@@ -183,17 +183,10 @@ fn parse_native_access_sources(
 ) -> Result<Vec<ProxyProtocolTrustedSource>, NativeHttp1RouteProxyConfigError> {
     values
         .iter()
-        .map(
-            |value| match fluxheim_protocol::parse_proxy_protocol_trusted_source(value) {
-                Ok(fluxheim_protocol::ProxyProtocolTrustedSource::Ip(address)) => {
-                    Ok(ProxyProtocolTrustedSource::Ip(address))
-                }
-                Ok(fluxheim_protocol::ProxyProtocolTrustedSource::Cidr { network, prefix }) => {
-                    Ok(ProxyProtocolTrustedSource::Cidr { network, prefix })
-                }
-                Err(_) => Err(NativeHttp1RouteProxyConfigError::AccessPolicy),
-            },
-        )
+        .map(|value| {
+            fluxheim_protocol::parse_ip_matcher(value)
+                .map_err(|_| NativeHttp1RouteProxyConfigError::AccessPolicy)
+        })
         .collect()
 }
 

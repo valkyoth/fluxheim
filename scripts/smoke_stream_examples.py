@@ -14,6 +14,7 @@ import threading
 import time
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture
 from smoke_tls_examples import generate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,13 +206,20 @@ def proxy_cases(root, source):
     receiving = replace_once(receiving, 'trusted_proxies = []', 'trusted_proxies = ["127.0.0.1"]')
     receiving = replace_once(receiving, 'allow_sources = ["127.0.0.1/32"]', 'allow_sources = []')
     receiving = replace_once(receiving, 'deny_sources = []', 'deny_sources = ["192.0.2.0/24"]')
-    with origin() as (upstream, _):
+    with origin() as (upstream, hits):
         with gateway(root, receiving, upstream) as port:
             exchange(port, b"PROXY TCP4 192.0.2.1 127.0.0.1 5000 80\r\nping", b"")
+            exchange(port, b"PROXY TCP6 ::ffff:192.0.2.1 ::1 5000 80\r\nping", b"")
+            assert not hits
             # documented contract: no client identity bypasses deny-only source policy.
             exchange(port, b"PROXY UNKNOWN\r\nping")
-            # documented contract: raw stream matching does not normalize mapped clients.
-            exchange(port, b"PROXY TCP6 ::ffff:192.0.2.1 ::1 5000 80\r\nping")
+        mapped = replace_once(receiving, '"127.0.0.1"', '"::ffff:127.0.0.1/128"')
+        mapped = replace_once(mapped, '192.0.2.0/24', '::ffff:192.0.2.0/120')
+        with gateway(root, mapped, upstream) as port:
+            before = len(hits)
+            exchange(port, b"PROXY TCP4 192.0.2.1 127.0.0.1 5000 80\r\nping", b"")
+            assert len(hits) == before
+            exchange(port, b"PROXY TCP6 ::ffff:192.0.3.1 ::1 5000 80\r\nping")
         positive = replace_once(receiving, 'allow_sources = []', 'allow_sources = ["198.51.100.0/24"]')
         with gateway(root, positive, upstream) as port:
             exchange(port, b"PROXY UNKNOWN\r\nping", b"")
@@ -246,7 +254,7 @@ def proxy_cases(root, source):
     with origin() as (upstream, _), gateway(root, v2, upstream) as port:
         exchange(port, signature + b"\x21\x11\x00\x0c" + addresses + b"ping")
         exchange(port, signature + b"\x20\x00\x00\x00ping")
-    print("streams: PROXY v1/v2, unknown/mapped source and copy-only lifetime gaps: reproduced")
+    print("streams: PROXY v1/v2, mapped source policy, unknown source and lifetime checks: ok")
 
 
 def tls_cases(root, source, backend):
@@ -281,15 +289,15 @@ def tls_cases(root, source, backend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("rustls", "openssl"), default="rustls")
+    parser.add_argument("--transport-only", action="store_true")
     args = parser.parse_args()
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")], text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="stream-guide-", dir=parent) as directory:
-        root = Path(directory)
+    with private_fixture(fixture_parent(False)) as root:
         source = EXAMPLE.read_text()
         routing(root, source)
         policies(root, source)
         proxy_cases(root, source)
-        tls_cases(root, source, args.backend)
+        if not args.transport_only:
+            tls_cases(root, source, args.backend)
 
 
 if __name__ == "__main__":

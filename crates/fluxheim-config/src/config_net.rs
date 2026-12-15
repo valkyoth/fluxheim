@@ -72,28 +72,11 @@ pub fn valid_authority(authority: &str) -> bool {
 }
 
 pub fn valid_ip_matcher(value: &str) -> bool {
-    let value = value.trim();
-    if value.is_empty() || value.chars().any(char::is_whitespace) {
-        return false;
-    }
-
-    let Some((address, prefix)) = value.split_once('/') else {
-        return value.parse::<IpAddr>().is_ok();
-    };
-    let Ok(address) = address.parse::<IpAddr>() else {
-        return false;
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return false;
-    };
-    match address {
-        IpAddr::V4(_) => prefix <= 32,
-        IpAddr::V6(_) => prefix <= 128,
-    }
+    fluxheim_protocol::parse_ip_matcher(value).is_ok()
 }
 
 pub fn valid_trusted_proxy(value: &str) -> bool {
-    valid_ip_matcher(value) && trusted_proxy_has_safe_scope(value)
+    fluxheim_protocol::parse_proxy_protocol_trusted_source(value).is_ok()
 }
 
 pub fn trusted_proxy_ipv6_prefix_broader_than_32(value: &str) -> Option<u8> {
@@ -104,31 +87,6 @@ pub fn trusted_proxy_ipv6_prefix_broader_than_32(value: &str) -> Option<u8> {
     matches!(address, IpAddr::V6(_))
         .then_some(prefix)
         .filter(|prefix| *prefix < 32)
-}
-
-fn trusted_proxy_has_safe_scope(value: &str) -> bool {
-    let value = value.trim();
-    let Some((address, prefix)) = value.split_once('/') else {
-        return value
-            .parse::<IpAddr>()
-            .is_ok_and(|address| !address.is_unspecified());
-    };
-    let Ok(address) = address.parse::<IpAddr>() else {
-        return false;
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return false;
-    };
-    if address.is_unspecified() {
-        return false;
-    }
-    match address {
-        IpAddr::V4(_) => prefix >= 8,
-        // Large edge providers can publish IPv6 allocations broader than /32
-        // (Cloudflare uses 2a06:98c0::/29). Keep rejecting catch-all and
-        // near-global ranges while allowing real provider trust lists.
-        IpAddr::V6(_) => prefix >= 29,
-    }
 }
 
 pub fn valid_upstream_alias(alias: &str) -> bool {
@@ -256,7 +214,64 @@ fn valid_dns_hostname(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{trusted_proxy_ipv6_prefix_broader_than_32, valid_trusted_proxy};
+    use super::{trusted_proxy_ipv6_prefix_broader_than_32, valid_ip_matcher, valid_trusted_proxy};
+    use proptest::prelude::*;
+
+    #[test]
+    fn mapped_proxy_scope_uses_ipv4_limits_after_conversion() {
+        for invalid in [
+            "::ffff:0.0.0.0/95",
+            "::ffff:192.0.2.1/120",
+            "192.0.2.1/24",
+            " 127.0.0.1/32 ",
+            "192.0.2.0/+24",
+            "::ffff:127.0.0.1/129",
+        ] {
+            assert!(!valid_ip_matcher(invalid), "{invalid}");
+            assert!(!valid_trusted_proxy(invalid), "{invalid}");
+        }
+        for acl_only in [
+            "::ffff:0.0.0.0/96",
+            "::ffff:0.0.0.0",
+            "::ffff:128.0.0.0/97",
+            "::ffff:10.0.0.0/103",
+            "::/0",
+            "0.0.0.0/0",
+        ] {
+            assert!(valid_ip_matcher(acl_only), "{acl_only}");
+            assert!(!valid_trusted_proxy(acl_only), "{acl_only}");
+        }
+        for trusted in [
+            "::ffff:10.0.0.0/104",
+            "::ffff:192.0.2.0/120",
+            "::ffff:192.0.2.1/128",
+            "2001:db8::/32",
+        ] {
+            assert!(valid_trusted_proxy(trusted), "{trusted}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn mapped_access_matches_the_same_ipv4_bits(raw: u32, prefix in 0u8..=32, probe: u32) {
+            use std::net::Ipv4Addr;
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            let network = Ipv4Addr::from(raw & mask);
+            let plain = format!("{network}/{prefix}");
+            let mapped = format!("::ffff:{network}/{}", prefix + 96);
+            prop_assert!(valid_ip_matcher(&mapped));
+            prop_assert_eq!(valid_trusted_proxy(&plain), valid_trusted_proxy(&mapped));
+            let rule = fluxheim_protocol::parse_ip_matcher(&mapped).unwrap();
+            prop_assert_eq!(rule, fluxheim_protocol::parse_ip_matcher(&plain).unwrap());
+            for value in [probe, raw, raw ^ 1, raw ^ (1 << 31)] {
+                let expected = value & mask == raw & mask;
+                let ip = Ipv4Addr::from(value);
+                prop_assert_eq!(rule.contains(ip.into()), expected);
+                prop_assert_eq!(rule.contains(ip.to_ipv6_mapped().into()), expected);
+            }
+            prop_assert!(!rule.contains("2001:db8::1".parse().unwrap()));
+        }
+    }
 
     #[test]
     fn accepted_broad_ipv6_trusted_proxy_ranges_are_classified_for_warning() {

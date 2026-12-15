@@ -35,7 +35,7 @@ fn ip_rules_deny_first_and_missing_identity_fails_closed() {
 }
 
 #[test]
-fn mapped_cidr_validates_but_does_not_match_normalized_ipv4_clients() {
+fn mapped_cidr_denies_both_representations_and_preserves_neighbors() {
     let exact = policy(AccessPolicyConfig {
         deny: vec!["::ffff:192.0.2.10".into()],
         ..Default::default()
@@ -47,8 +47,24 @@ fn mapped_cidr_validates_but_does_not_match_normalized_ipv4_clients() {
     for ip in ["192.0.2.10", "::ffff:192.0.2.10"] {
         let ip = Some(ip.parse().unwrap());
         assert!(!exact.allows(ip, None, None));
-        assert!(cidr.allows(ip, None, None));
+        assert!(!cidr.allows(ip, None, None));
     }
+    let subnet = policy(AccessPolicyConfig {
+        deny: vec!["::ffff:192.0.2.0/120".into()],
+        ..Default::default()
+    });
+    for (ip, allowed) in [
+        ("192.0.2.0", false),
+        ("::ffff:192.0.2.255", false),
+        ("192.0.3.0", true),
+        ("2001:db8::1", true),
+    ] {
+        assert_eq!(
+            subnet.allows(Some(ip.parse().unwrap()), None, None),
+            allowed
+        );
+    }
+    assert!(!subnet.allows(None, None, None));
 }
 
 #[test]

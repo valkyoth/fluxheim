@@ -1,38 +1,8 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
 use fluxheim_config::{Config, DownstreamProxyProtocol};
 
 use crate::ServerPlanError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProxyProtocolTrustedSource {
-    Cidr { network: IpAddr, prefix: u8 },
-    Ip(IpAddr),
-}
-
-impl ProxyProtocolTrustedSource {
-    pub fn contains(self, address: IpAddr) -> bool {
-        let address = normalize_ipv4_mapped_ip(address);
-        match (self, address) {
-            (Self::Ip(trusted), address) => normalize_ipv4_mapped_ip(trusted) == address,
-            (
-                Self::Cidr {
-                    network: IpAddr::V4(network),
-                    prefix,
-                },
-                IpAddr::V4(address),
-            ) => ipv4_prefix_match(network, address, prefix),
-            (
-                Self::Cidr {
-                    network: IpAddr::V6(network),
-                    prefix,
-                },
-                IpAddr::V6(address),
-            ) => ipv6_prefix_match(network, address, prefix),
-            _ => false,
-        }
-    }
-}
+pub use fluxheim_protocol::ProxyProtocolTrustedSource;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProxyProtocolPolicy {
@@ -43,40 +13,6 @@ pub enum ProxyProtocolPolicy {
     V2 {
         trusted_sources: Vec<ProxyProtocolTrustedSource>,
     },
-}
-
-fn normalize_ipv4_mapped_ip(address: IpAddr) -> IpAddr {
-    match address {
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(address)),
-        IpAddr::V4(_) => address,
-    }
-}
-
-fn ipv4_prefix_match(network: Ipv4Addr, address: Ipv4Addr, prefix: u8) -> bool {
-    if prefix > 32 {
-        return false;
-    }
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32u32 - u32::from(prefix))
-    };
-    u32::from(network) & mask == u32::from(address) & mask
-}
-
-fn ipv6_prefix_match(network: Ipv6Addr, address: Ipv6Addr, prefix: u8) -> bool {
-    if prefix > 128 {
-        return false;
-    }
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u128::MAX << (128u32 - u32::from(prefix))
-    };
-    u128::from(network) & mask == u128::from(address) & mask
 }
 
 impl ProxyProtocolPolicy {
@@ -105,19 +41,12 @@ pub(crate) fn proxy_protocol_policy_from_config(
 fn parse_proxy_protocol_trusted_source(
     value: &str,
 ) -> Result<ProxyProtocolTrustedSource, ServerPlanError> {
-    match fluxheim_protocol::parse_proxy_protocol_trusted_source(value).map_err(|error| {
+    fluxheim_protocol::parse_proxy_protocol_trusted_source(value).map_err(|error| {
         ServerPlanError::InvalidProxyProtocolTrustedSource {
             source: value.to_owned(),
             reason: error.to_string(),
         }
-    })? {
-        fluxheim_protocol::ProxyProtocolTrustedSource::Ip(address) => {
-            Ok(ProxyProtocolTrustedSource::Ip(address))
-        }
-        fluxheim_protocol::ProxyProtocolTrustedSource::Cidr { network, prefix } => {
-            Ok(ProxyProtocolTrustedSource::Cidr { network, prefix })
-        }
-    }
+    })
 }
 
 #[cfg(test)]

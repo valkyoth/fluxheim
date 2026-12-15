@@ -43,7 +43,7 @@ pub use proxy_protocol::{
     DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V1_MAX_LINE, PROXY_PROTOCOL_V2_HEADER_LEN,
     PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE, ProxyProtocolTrustedSource,
     ProxyProtocolTrustedSourceParseError, parse_downstream_proxy_protocol_v1,
-    parse_downstream_proxy_protocol_v2, parse_proxy_protocol_trusted_source,
+    parse_downstream_proxy_protocol_v2, parse_ip_matcher, parse_proxy_protocol_trusted_source,
     proxy_protocol_v1_header, proxy_protocol_v2_header,
 };
 

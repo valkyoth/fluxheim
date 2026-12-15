@@ -219,8 +219,7 @@ fn stream_dns_rebind_guard_rejects_private_resolved_addresses() {
 }
 
 #[test]
-fn mapped_stream_source_does_not_match_ipv4_deny_characterization() {
-    // documented contract: retain the known gap until the shared correction is made.
+fn mapped_stream_source_matches_ipv4_deny_and_trusted_peer_scope() {
     let route = StreamRouteConfig {
         name: "mapped".into(),
         listen: vec!["127.0.0.1:18080".into()],
@@ -231,12 +230,41 @@ fn mapped_stream_source_does_not_match_ipv4_deny_characterization() {
     route.validate().unwrap();
     let policy = StreamSourcePolicy::from_route(&route).unwrap();
     assert!(!policy.source_allowed(Some("192.0.2.1:5000".parse().unwrap())));
-    assert!(policy.source_allowed(Some("[::ffff:192.0.2.1]:5000".parse().unwrap())));
+    assert!(!policy.source_allowed(Some("[::ffff:192.0.2.1]:5000".parse().unwrap())));
+    let mut route = route;
+    route.deny_sources = vec!["::ffff:192.0.2.0/120".into()];
+    route.allow_sources = vec!["192.0.0.0/16".into()];
+    route.downstream_proxy_protocol = DownstreamProxyProtocol::V1;
+    route.trusted_proxies = vec!["::ffff:127.0.0.1/128".into()];
+    route.validate().unwrap();
+    let policy = StreamSourcePolicy::from_route(&route).unwrap();
+    assert!(!policy.source_allowed(Some("192.0.2.1:5000".parse().unwrap())));
+    assert!(policy.source_allowed(Some("[::ffff:192.0.3.1]:5000".parse().unwrap())));
+    let sources = parse_stream_trusted_sources(&route).unwrap();
+    assert!(sources[0].matches("127.0.0.1".parse().unwrap()));
+    assert!(!sources[0].matches("127.0.0.2".parse().unwrap()));
+    route.trusted_proxies = vec!["::ffff:0.0.0.0/96".into()];
+    assert!(route.validate().is_err());
+    assert!(parse_stream_trusted_sources(&route).is_err());
 }
 
 #[test]
-fn padded_stream_matcher_validates_but_fails_runtime_construction() {
-    // Include validation/parser agreement in documented contract's shared correction.
+fn stream_trusted_matchers_have_a_bounded_list() {
+    let mut route = StreamRouteConfig {
+        name: "bounded".into(),
+        listen: vec!["127.0.0.1:18080".into()],
+        upstream: Some("127.0.0.1:19001".into()),
+        downstream_proxy_protocol: DownstreamProxyProtocol::V1,
+        trusted_proxies: (0..256).map(|i| format!("192.0.2.{i}")).collect(),
+        ..Default::default()
+    };
+    route.validate().unwrap();
+    route.trusted_proxies.push("2001:db8::1".into());
+    assert!(route.validate().is_err());
+}
+
+#[test]
+fn padded_stream_matcher_is_rejected_at_validation_and_construction() {
     let route = StreamRouteConfig {
         name: "padded".into(),
         listen: vec!["127.0.0.1:18080".into()],
@@ -244,7 +272,7 @@ fn padded_stream_matcher_validates_but_fails_runtime_construction() {
         allow_sources: vec![" 127.0.0.1/32 ".into()],
         ..Default::default()
     };
-    route.validate().unwrap();
+    assert!(route.validate().is_err());
     assert!(StreamSourcePolicy::from_route(&route).is_err());
 }
 

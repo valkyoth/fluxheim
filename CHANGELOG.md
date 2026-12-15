@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Apply IPv4 access and proxy trust rules to equivalent mapped addresses
+  on HTTP and TCP streams. Review allowlists before upgrading. Use network
+  addresses without padding or host bits. Stream proxy trust lists now allow
+  at most 256 entries per route.
+
 - Use the same bounded client selection for access checks and generated
   forwarding headers. Keep default stripping enabled: X-Forwarded-For append
   now adds the observed proxy instead of repeating the client. A trusted

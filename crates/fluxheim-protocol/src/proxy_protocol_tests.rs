@@ -38,6 +38,39 @@ fn parses_proxy_protocol_trusted_ip_and_cidr_sources() {
 }
 
 #[test]
+fn mapped_matcher_networks_are_confined_to_one_address_family() {
+    let v4 = super::parse_ip_matcher("::ffff:0.0.0.0/96").unwrap();
+    let v6 = super::parse_ip_matcher("::/0").unwrap();
+    for (ip, ipv4) in [
+        ("192.0.2.10", true),
+        ("::ffff:192.0.2.10", true),
+        ("::1", false),
+        ("::192.0.2.10", false),
+        ("2001:db8::10", false),
+    ] {
+        let client = ip.parse().unwrap();
+        assert_eq!(v4.contains(client), ipv4);
+        assert_eq!(v6.contains(client), !ipv4);
+    }
+    let rule = parse_proxy_protocol_trusted_source("::ffff:c000:200/120").unwrap();
+    assert_eq!(
+        rule,
+        parse_proxy_protocol_trusted_source("192.0.2.0/24").unwrap()
+    );
+    assert_eq!(
+        parse_proxy_protocol_trusted_source("::ffff:192.0.2.10").unwrap(),
+        parse_proxy_protocol_trusted_source("192.0.2.10").unwrap()
+    );
+    for prefix in [0, 95, 119, 129, 255] {
+        let invalid = ProxyProtocolTrustedSource::Cidr {
+            network: "::ffff:192.0.3.0".parse().unwrap(),
+            prefix,
+        };
+        assert!(!invalid.contains("192.0.3.1".parse().unwrap()));
+    }
+}
+
+#[test]
 fn rejects_invalid_proxy_protocol_trusted_sources() {
     assert_eq!(
         parse_proxy_protocol_trusted_source("example.com"),

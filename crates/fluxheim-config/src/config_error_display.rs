@@ -23,7 +23,7 @@ impl Display for ConfigError {
             }
             Self::InvalidTrustedProxy { value } => write!(
                 formatter,
-                "server.trusted_proxies entries must be IP addresses or CIDR ranges, got {value:?}"
+                "server.trusted_proxies requires a non-unspecified IP or canonical CIDR without spaces, at least /8 for IPv4 (mapped: /104) or /29 for IPv6, got {value:?}"
             ),
             Self::InvalidServerProxyProtocolPolicy { reason } => {
                 write!(formatter, "server.proxy_protocol is invalid: {reason}")

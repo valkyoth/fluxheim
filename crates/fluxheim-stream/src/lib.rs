@@ -12,6 +12,7 @@ use std::time::Duration;
 use fluxheim_common::{FluxError, FluxResult};
 use fluxheim_config::config::{DownstreamProxyProtocol, UpstreamProxyProtocol};
 use fluxheim_config::config_stream::StreamRouteConfig;
+use fluxheim_protocol::ProxyProtocolTrustedSource as IpMatcher;
 use fluxheim_protocol::{
     DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V1_MAX_LINE, PROXY_PROTOCOL_V2_HEADER_LEN,
     PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE, parse_downstream_proxy_protocol_v1,
@@ -59,38 +60,29 @@ pub enum StreamSourceMatcher {
 
 impl StreamSourceMatcher {
     pub fn parse(value: &str, field: &'static str) -> FluxResult<Self> {
-        if let Some((address, prefix)) = value.split_once('/') {
-            let network = address.parse::<IpAddr>().map_err(|error| {
-                FluxError::invalid_input(format!(
-                    "invalid stream {field} network {value:?}: {error}"
-                ))
-            })?;
-            let prefix = prefix.parse::<u8>().map_err(|error| {
-                FluxError::invalid_input(format!(
-                    "invalid stream {field} prefix {value:?}: {error}"
-                ))
-            })?;
-            let max_prefix = match network {
-                IpAddr::V4(_) => 32,
-                IpAddr::V6(_) => 128,
-            };
-            if prefix > max_prefix {
-                return Err(FluxError::invalid_input(format!(
-                    "invalid stream {field} prefix {value:?}: prefix exceeds address family width"
-                )));
-            }
-            return Ok(Self::Cidr { network, prefix });
+        Self::from_rule(fluxheim_protocol::parse_ip_matcher(value), value, field)
+    }
+
+    fn from_rule(
+        rule: Result<IpMatcher, fluxheim_protocol::ProxyProtocolTrustedSourceParseError>,
+        value: &str,
+        field: &'static str,
+    ) -> FluxResult<Self> {
+        match rule {
+            Ok(IpMatcher::Ip(ip)) => Ok(Self::Ip(ip)),
+            Ok(IpMatcher::Cidr { network, prefix }) => Ok(Self::Cidr { network, prefix }),
+            Err(error) => Err(FluxError::invalid_input(format!(
+                "invalid stream {field} {value:?}: {error}"
+            ))),
         }
-        Ok(Self::Ip(value.parse::<IpAddr>().map_err(|error| {
-            FluxError::invalid_input(format!("invalid stream {field} address {value:?}: {error}"))
-        })?))
     }
 
     pub fn matches(&self, address: IpAddr) -> bool {
-        match self {
-            Self::Ip(trusted) => *trusted == address,
-            Self::Cidr { network, prefix } => ip_in_prefix(address, *network, *prefix),
+        match *self {
+            Self::Ip(ip) => IpMatcher::Ip(ip),
+            Self::Cidr { network, prefix } => IpMatcher::Cidr { network, prefix },
         }
+        .contains(address)
     }
 }
 
@@ -105,7 +97,13 @@ pub fn parse_stream_trusted_sources(
     route
         .trusted_proxies
         .iter()
-        .map(|source| StreamSourceMatcher::parse(source, "trusted proxy"))
+        .map(|source| {
+            StreamSourceMatcher::from_rule(
+                fluxheim_protocol::parse_proxy_protocol_trusted_source(source),
+                source,
+                "trusted proxy",
+            )
+        })
         .collect::<FluxResult<Vec<_>>>()
 }
 
@@ -341,28 +339,6 @@ where
 
 fn proxy_protocol_parse_error(error: DownstreamProxyProtocolParseError) -> FluxError {
     FluxError::InvalidInput(error.as_static_str())
-}
-
-fn ip_in_prefix(address: IpAddr, network: IpAddr, prefix: u8) -> bool {
-    match (address, network) {
-        (IpAddr::V4(address), IpAddr::V4(network)) => {
-            let mask = prefix_mask(prefix, 32) as u32;
-            u32::from(address) & mask == u32::from(network) & mask
-        }
-        (IpAddr::V6(address), IpAddr::V6(network)) => {
-            let mask = prefix_mask(prefix, 128);
-            u128::from(address) & mask == u128::from(network) & mask
-        }
-        _ => false,
-    }
-}
-
-fn prefix_mask(prefix: u8, bits: u8) -> u128 {
-    if prefix == 0 {
-        0
-    } else {
-        u128::MAX << u32::from(bits.saturating_sub(prefix))
-    }
 }
 
 #[cfg(test)]
