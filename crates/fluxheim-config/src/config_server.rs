@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::{ByteSize, ConfigError, validate_config_list_len};
 use crate::config_net::{trusted_proxy_ipv6_prefix_broader_than_32, valid_trusted_proxy};
 use crate::config_path::{validate_optional_process_path, validate_required_process_path};
+use crate::config_policy_fragment::{
+    HostRoutingFragment, LimitsFragment, ProcessFragment, RedirectFragment,
+};
 use crate::config_server_defaults::{
     default_https_redirect_status, default_listen, default_max_buffered_request_body_bytes,
     default_max_request_body_bytes, default_max_request_header_bytes, default_max_request_headers,
@@ -87,16 +90,16 @@ impl ServerConfig {
             self.regex_enabled = regex_enabled;
         }
         if let Some(limits) = fragment.limits {
-            self.limits = limits;
+            limits.apply(&mut self.limits);
         }
         if let Some(process) = fragment.process {
-            self.process = process;
+            process.apply(&mut self.process);
         }
         if let Some(https_redirect) = fragment.https_redirect {
-            self.https_redirect = https_redirect;
+            https_redirect.apply(&mut self.https_redirect);
         }
         if let Some(host_routing) = fragment.host_routing {
-            self.host_routing = host_routing;
+            host_routing.apply(&mut self.host_routing);
         }
     }
 
@@ -195,13 +198,13 @@ pub struct ServerConfigFragment {
     #[serde(default)]
     regex_enabled: Option<bool>,
     #[serde(default)]
-    limits: Option<ServerLimitsConfig>,
+    limits: Option<LimitsFragment>,
     #[serde(default)]
-    process: Option<ServerProcessConfig>,
+    process: Option<ProcessFragment>,
     #[serde(default)]
-    https_redirect: Option<HttpsRedirectConfig>,
+    https_redirect: Option<RedirectFragment>,
     #[serde(default)]
-    host_routing: Option<HostRoutingConfig>,
+    host_routing: Option<HostRoutingFragment>,
 }
 
 impl ServerConfigFragment {
@@ -304,23 +307,6 @@ impl Default for ServerProcessConfig {
 }
 
 impl ServerProcessConfig {
-    fn resolve_relative_paths(&mut self, base_dir: &Path) {
-        if let Some(error_log) = &mut self.error_log
-            && error_log.is_relative()
-        {
-            *error_log = base_dir.join(&error_log);
-        }
-        if self.pid_file.is_relative() {
-            self.pid_file = base_dir.join(&self.pid_file);
-        }
-        if self.upgrade_sock.is_relative() {
-            self.upgrade_sock = base_dir.join(&self.upgrade_sock);
-        }
-        if self.certificate_reload_sock.is_relative() {
-            self.certificate_reload_sock = base_dir.join(&self.certificate_reload_sock);
-        }
-    }
-
     fn validate_with_runtime_path_validation(
         &self,
         validate_runtime_paths: bool,

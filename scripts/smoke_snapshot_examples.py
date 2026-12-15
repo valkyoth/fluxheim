@@ -54,6 +54,9 @@ def prepare(root, *, window=120):
     base = replace_once(base, "[admin.self_healing]\nenabled = false", "[admin.self_healing]\nenabled = true")
     base = replace_once(base, "validation_window_secs = 30", f"validation_window_secs = {window}")
     base = replace_once(base, "min_successful_checks = 1", "min_successful_checks = 2")
+    base = "include_conf_d = true\n" + base
+    (root / "conf.d").mkdir()
+    (root / "conf.d/10-process.toml").write_text("[server.process]\ngrace_period_seconds = 2\n")
     (root / "baseline.toml").write_text(base)
     (root / "candidate.toml").write_text(replace_once(base, 'root = "public"', 'root = "candidate-public"'))
     (root / "third.toml").write_text(replace_once(base, 'root = "public"', 'root = "third-public"'))
@@ -81,6 +84,10 @@ def run(binary):
             baseline = action(admin, "snapshot", expected=201)["snapshot"]
             captured = tomllib.loads((root / f"snapshots/configs/{baseline}.toml").read_text())
             assert Path(captured["vhosts"][0]["web"]["root"]) == root / "public"
+            process = captured["server"]["process"]
+            assert process["threads"] == 2 and process["grace_period_seconds"] == 2
+            assert Path(process["pid_file"]) == root / "fluxheim.pid"
+            assert "include_conf_d" not in captured
             initial = action(admin, "status", method="GET")
             assert initial["snapshot_current"] == baseline
             # documented contract: publication alone does not enroll the running baseline.

@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Preserve omitted fields in global metrics, tracing, logging, header, GeoIP,
+  UDP and nested server configuration fragments. Specify resets explicitly;
+  supplied lists and maps in those policies replace earlier collections.
+  See the [configuration migration example](docs/guides/configuration.md).
+
 - Wasm modules must be regular files. On Windows, copy plugins from UNC
   locations to a protected drive-based directory before upgrading. Device
   names, alternate data streams and network namespace paths are rejected.

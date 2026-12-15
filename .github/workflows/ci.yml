@@ -306,6 +306,7 @@ jobs:
           cargo build --locked --no-default-features --features profile-observability --bin fluxheim
           python3 scripts/smoke_operational_events.py --binary target/debug/fluxheim
           python3 scripts/smoke_logging_examples.py --binary target/debug/fluxheim
+          python3 scripts/smoke_configuration_examples.py --observability
           python3 scripts/smoke_metrics_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim --certificates
           python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
@@ -608,6 +609,7 @@ jobs:
           cargo build --locked --no-default-features --features profile-observability --bin fluxheim
           python3 scripts/smoke_operational_events.py --binary target/debug/fluxheim
           python3 scripts/smoke_logging_examples.py --binary target/debug/fluxheim
+          python3 scripts/smoke_configuration_examples.py --observability
           python3 scripts/smoke_metrics_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim
           python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
@@ -760,6 +762,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/test_log_rotation_fixture.py
           python scripts/smoke_logging_examples.py --binary target/debug/fluxheim.exe
+          python scripts/smoke_configuration_examples.py --observability
           python scripts/smoke_metrics_examples.py --binary target/debug/fluxheim.exe
           python scripts/smoke_edge_policy_metrics.py --binary target/debug/fluxheim.exe
           python scripts/smoke_tracing_examples.py --binary target/debug/fluxheim.exe

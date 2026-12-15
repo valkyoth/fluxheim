@@ -126,8 +126,8 @@ generation paths and a tested state-sharing policy.
 Use the [admin/snapshot workflow](config-snapshots.md) for documented live config
 changes and [ACME](acme.md) for certificate activation. Do not assume every
 process field can be changed live or use the inactive `upgrade_sock` as a reload
-API. Keep `[server.process]` in one authoritative fragment until the configuration
-composition correction is complete.
+API. Partial `[server.process]` fragments retain omitted paths and settings in
+1.9. Keep the table in one authoritative fragment during a mixed-version rollout.
 
 ## Reproduce The Checks
 

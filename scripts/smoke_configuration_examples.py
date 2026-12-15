@@ -2,6 +2,8 @@
 """Run trusted configuration-loading examples and their documented boundaries."""
 
 from contextlib import contextmanager
+import argparse
+import json
 import os
 from pathlib import Path
 import socket
@@ -11,6 +13,9 @@ import time
 import tomllib
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture, wait_for
+from smoke_logging_examples import has_complete_access
+from smoke_metrics_examples import TOKEN, request as scrape, server as metrics_server
 from smoke_routing_examples import origin, request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,11 +112,10 @@ def layout_checks(root):
 
 
 def limit_fragment_contract(root):
-    # documented contract: pin today's behavior; invert after the merge correction.
     directory = root / "limit-contract"
     (directory / "conf.d").mkdir(parents=True)
     public = port()
-    with origin() as upstream:
+    with origin(count_only=True) as upstream:
         source = directory / "fluxheim.toml"
         source.write_text(f'''include_conf_d = true
 [server]
@@ -134,20 +138,109 @@ upstreams = ["127.0.0.1:{upstream}"]
         extra.write_text("[server.limits]\nmax_request_headers = 25\n")
         validate(source)
         with running(source, public):
-            assert request(public, "/", "POST", b"12345")[0] == 200
+            assert request(public, "/", "POST", b"12345")[0] == 413
+            assert request(public, "/", "POST", b"1234")[::2] == (200, b"4")
+        extra.write_text("[server.limits]\nmax_request_body_bytes = 5\n")
+        with running(source, public):
+            assert request(public, "/", "POST", b"12345")[::2] == (200, b"5")
         extra.unlink()
         with running(source, public):
             assert request(public, "/", "POST", b"12345")[0] == 413
 
 
+def observability_contract(root):
+    public, metrics = port(), port()
+    while public == metrics:
+        metrics = port()
+    secret = root / "metrics-token"
+    secret.write_text(TOKEN)
+    secret.chmod(0o600)
+    directory = root / "conf.d"
+    # Inherit the fixture's private Windows ACL; Unix uses the 0077 umask.
+    directory.mkdir()
+    (directory / "10-options.toml").write_text("""
+[server.process]
+threads = 2
+[metrics]
+require_loopback = true
+[logging]
+target = "stdout"
+[logging.access]
+include_route = true
+[logging.file]
+append = true
+[headers.response]
+x_frame_options = "DENY"
+[headers.request]
+x_forwarded_host = true
+""")
+    (directory / "20-empty.toml").write_text("""
+[server.process]
+[metrics]
+[logging.file]
+[headers]
+""")
+    with origin() as upstream:
+        source = f'''include_conf_d = true
+[server]
+listen = ["127.0.0.1:{public}"]
+[server.process]
+pid_file = "composed.pid"
+upgrade_sock = "upgrade.sock"
+certificate_reload_sock = "reload.sock"
+[cache]
+enabled = false
+[proxy]
+upstreams = ["127.0.0.1:{upstream}"]
+[metrics]
+enabled = true
+listen = "127.0.0.1:{metrics}"
+token_file = "metrics-token"
+[logging]
+format = "text"
+[logging.access]
+enabled = true
+[logging.file]
+enabled = true
+path = "events.log"
+[headers.request.set]
+x-product-id = "kept"
+[headers.response.set]
+x-composed = "kept"
+'''
+        log = root / "events.log"
+        with metrics_server(BINARY, root, source, metrics):
+            assert scrape(metrics)[0] == 401
+            assert scrape(metrics, token=TOKEN)[0] == 200
+            status, headers, body = request(public, "/")
+            fields = {k.lower(): v for k, v in headers.items()}
+            assert status == 200 and json.loads(body)["product"] == "kept"
+            assert fields["x-frame-options"] == "DENY" and fields["x-composed"] == "kept"
+            wait_for(lambda: has_complete_access(log))
+            assert any(line.startswith("INFO access ") for line in log.read_text().splitlines())
+        assert TOKEN not in log.read_text()
+        check = subprocess.run(
+            [str(BINARY), "--config", str(root / "fluxheim.toml"), "--check-config"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=10,
+        )
+        assert b"composed.pid" in check.stdout
+    print("configuration guide: metrics authentication, logging, headers and process paths: ok")
+
+
 def main():
-    parent = subprocess.check_output(
-        ["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")], text=True, timeout=10,
-    ).strip()
-    with tempfile.TemporaryDirectory(prefix="configuration-guide-", dir=parent) as temporary:
-        root = Path(temporary)
+    if not __debug__:
+        raise SystemExit("run with Python assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--observability", action="store_true", help="also check a metrics-enabled build")
+    args = parser.parse_args()
+    os.umask(0o077)
+    with private_fixture(fixture_parent(False)) as root:
         layout_checks(root)
         limit_fragment_contract(root)
+    if args.observability:
+        with private_fixture(fixture_parent(False)) as root:
+            observability_contract(root)
     print("configuration guide: layouts, selection, rejection/recovery and merge contract: ok")
 
 

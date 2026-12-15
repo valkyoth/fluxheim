@@ -8,10 +8,9 @@ from pathlib import Path
 import socket
 import stat
 import subprocess
-import time
 
 from smoke_log_file_rotation import fixture_parent, private_fixture
-from smoke_logging_examples import replace_once
+from smoke_logging_examples import replace_once, wait_for_connection
 from smoke_operational_events import ROOT, port
 
 EXAMPLE = ROOT / "examples/admin/local.toml"
@@ -22,12 +21,14 @@ STATUS = "/_fluxheim/operational-status"
 MAX_RESPONSE = 1024 * 1024
 
 
-def request(admin, path=STATUS, token=None, method="GET", *, unix=None, headers=None):
+def request(admin, path=STATUS, token=None, method="GET", *, unix=None, headers=None, starting=None):
     with closing(http.client.HTTPConnection("127.0.0.1", admin, timeout=2)) as client:
         if unix is not None:
             client.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.sock.settimeout(2)
             client.sock.connect(str(unix))
+        elif starting is not None:
+            wait_for_connection(starting, client)
         fields = {"Host": "admin.example.test", "Connection": "close"}
         if token is not None:
             fields["Authorization"] = f"Bearer {token}"
@@ -58,15 +59,7 @@ def server(binary, root, source, public, *, rejected=False):
                     b"file has an untrusted owner, symlink, or writable path component",
                 )), "unexpected startup failure"
             else:
-                deadline = time.monotonic() + 15
-                while True:
-                    assert child.poll() is None, "admin guide server exited before readiness"
-                    try:
-                        assert request(public, "/")[2] == b"ready"
-                        break
-                    except ConnectionRefusedError:
-                        assert time.monotonic() < deadline, "admin guide startup timed out"
-                        time.sleep(0.05)
+                assert request(public, "/", starting=child)[2] == b"ready"
             yield
         finally:
             if child.poll() is None:

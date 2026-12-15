@@ -2,15 +2,15 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{
-    ConfigLoadError, GeoIpConfig, HeaderPolicyConfig, LoggingConfig, MetricsConfig, TracingConfig,
-    UdpConfig, VhostConfig,
-};
+use crate::config::{ConfigLoadError, VhostConfig};
 use crate::config_admin::AdminConfigFragment;
 use crate::config_cache::CacheConfigFragment;
 use crate::config_cache_purger::CachePurgerConfigFragment;
 use crate::config_compression::CompressionConfigFragment;
 use crate::config_loader::{read_regular_config_file_to_string, regular_visible_toml_file};
+use crate::config_policy_fragment::{
+    GeoIpFragment, HeadersFragment, LoggingFragment, MetricsFragment, TracingFragment, UdpFragment,
+};
 use crate::config_proxy::ProxyConfigFragment;
 use crate::config_server::ServerConfigFragment;
 use crate::config_stream::StreamConfigFragment;
@@ -28,13 +28,13 @@ pub(crate) struct ConfigFragment {
     #[serde(default)]
     pub(crate) admin: Option<AdminConfigFragment>,
     #[serde(default)]
-    pub(crate) metrics: Option<MetricsConfig>,
+    pub(crate) metrics: Option<MetricsFragment>,
     #[serde(default)]
-    pub(crate) tracing: Option<TracingConfig>,
+    pub(crate) tracing: Option<TracingFragment>,
     #[serde(default)]
-    pub(crate) logging: Option<LoggingConfig>,
+    pub(crate) logging: Option<LoggingFragment>,
     #[serde(default)]
-    pub(crate) headers: Option<HeaderPolicyConfig>,
+    pub(crate) headers: Option<HeadersFragment>,
     #[serde(default)]
     pub(crate) tls: Option<TlsConfigFragment>,
     #[serde(default)]
@@ -48,11 +48,11 @@ pub(crate) struct ConfigFragment {
     #[serde(default)]
     pub(crate) web: Option<WebConfigFragment>,
     #[serde(default)]
-    pub(crate) geoip: Option<GeoIpConfig>,
+    pub(crate) geoip: Option<GeoIpFragment>,
     #[serde(default)]
     pub(crate) stream: Option<StreamConfigFragment>,
     #[serde(default)]
-    pub(crate) udp: Option<UdpConfig>,
+    pub(crate) udp: Option<UdpFragment>,
     #[serde(default)]
     pub(crate) wasm: Option<WasmConfigFragment>,
     #[serde(default)]

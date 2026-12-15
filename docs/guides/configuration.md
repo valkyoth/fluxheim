@@ -127,24 +127,21 @@ top-level section and the important nested exceptions.
 - TOML has no null. Omitting an optional value is not a general instruction to
   erase an earlier value. Remove it from the defining file when disabling it.
 
-**Current limitation:** a later partial table can
-reset omitted settings in whole-replacement sections. This includes global
-metrics, tracing, logging, headers, GeoIP and UDP, plus nested server limits,
-process, HTTPS redirect and host-routing tables. Do not split these policies
-between files. Keep the entire policy in one authoritative table until
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-is implemented and qualified.
-
-For example, this later fragment is **not** a safe way to change only header
-count while preserving an earlier body limit:
+From 1.9, a partial table changes only the fields you supply. This applies to
+global metrics, tracing, logging, headers, GeoIP and UDP, and to server limits,
+process, HTTPS redirect and host routing. For example, if the main file sets
+a 4 MiB body limit, this later file keeps that limit and changes the header
+count to 25:
 
 ```toml
-# Later file: currently replaces the whole server.limits policy.
+# conf.d/20-limits.toml
 [server.limits]
 max_request_headers = 25
 ```
 
-Keep both values together in the defining file instead:
+**During migration** keep one authoritative table per policy until every
+deployed binary has been qualified with the new behavior. Older versions can
+reset omitted fields to defaults. A portable equivalent for both versions is:
 
 ```toml
 # Replace the earlier server.limits table with this complete policy.
@@ -153,12 +150,16 @@ max_request_headers = 25
 max_request_body_bytes = "4MiB"
 ```
 
-This second fragment can be added to the single-file recipe. Other fields in
-that table take their defaults. The verified regression uses a smaller body
-limit to demonstrate the reset without generating large requests. A later
-`[logging] level = "warn"` similarly resets an earlier JSON format; it does not
-only change the level. This is a local configuration-composition issue, not an
-ability for HTTP clients to edit trusted configuration.
+When upgrading, check for overrides that relied on an implicit reset. For
+example, changing only `[logging]`'s `level` now preserves the earlier format
+and destination. Write the desired value explicitly to restore a default,
+or edit the file that supplied an optional path. A supplied list or map in
+these policies replaces the entire previous collection, not just its matching
+entries. An empty list (`[]`) or map (`{}`) clears it where allowed.
+
+Snapshot captures contain the resulting values, not the file merge instructions.
+Verify the composed source and publish a new snapshot to adopt an edit; an
+already published snapshot does not pick up a later change to `conf.d`.
 
 ## Filesystem Paths And Permissions
 
@@ -234,7 +235,7 @@ loading an authenticated effective-config snapshot.
 | Symptom | Check |
 | --- | --- |
 | Unknown default vhost | Was its fragment loaded? Named-file mode needs the top-level include flag |
-| Unexpected old/new setting | Check file order, whole-table replacement and whether the running process was reloaded |
+| Unexpected old/new setting | Check file order, explicit list/map replacement and whether the running process was reloaded |
 | Duplicate vhost | Remove repeated declarations; fragments do not patch vhosts by name |
 | Wrong relative web root | Resolve from the defining fragment's directory |
 | Source rejected | Check extension/hidden name, owner/ACL, all ancestors and links; use the real path |
@@ -244,5 +245,7 @@ loading an authenticated effective-config snapshot.
 Local proof: `python3 scripts/smoke_configuration_examples.py` uses the trusted
 local debug binary with disposable private files and loopback ports. It checks
 single-file, included and directory serving, CLI/environment selection, invalid
-fragment rejection/recovery and the current partial-limit reset. It does not
+fragment rejection/recovery and body-limit retention. With a `profile-observability`
+build, add `--observability` to also exercise metrics authentication, the managed
+log destination and format, and global headers. It does not
 modify the checked-in examples or qualify service-manager/production reloads.

@@ -130,7 +130,8 @@ provided by this implementation.
 ## Implementation and Qualification
 
 Sources: [response configuration](../../crates/fluxheim-config/src/config_header_response.rs),
-[validation/merge](../../crates/fluxheim-config/src/config_header_validation.rs),
+[validation](../../crates/fluxheim-config/src/config_header_validation.rs),
+[scope inheritance](../../crates/fluxheim-config/src/config_header_composition.rs),
 [hardening](../../crates/fluxheim-config/src/config_header_hardening.rs),
 [native policy](../../crates/fluxheim-server/src/native_http1_route_response_headers.rs),
 [rewrite helpers](../../crates/fluxheim-headers/src/lib.rs),

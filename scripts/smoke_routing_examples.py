@@ -35,7 +35,7 @@ def prepare(source, public, upstream):
 
 
 @contextmanager
-def origin():
+def origin(*, count_only=False):
     class Handler(BaseHTTPRequestHandler):
         def handle_request(self):
             length = int(self.headers.get("Content-Length", "0"))
@@ -46,6 +46,9 @@ def origin():
                                   "host": self.headers.get("Host"),
                                   "product": self.headers.get("x-product-id"),
                                   "bytes": len(body)}).encode()
+            if count_only:
+                # The configuration smoke uses a four-byte proxy buffer.
+                payload = str(len(body)).encode("ascii")
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Connection", "close")

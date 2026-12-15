@@ -9,10 +9,9 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-import time
 
 from smoke_log_file_rotation import fixture_parent, private_fixture, wait_for
-from smoke_logging_examples import replace_once
+from smoke_logging_examples import replace_once, wait_for_connection
 from smoke_operational_events import ROOT, port
 
 EXAMPLE = ROOT / "examples/metrics/proxy.toml"
@@ -22,8 +21,10 @@ CANARY = "metrics-guide-request-private-canary"
 MAX_RESPONSE = 2 * 1024 * 1024
 
 
-def request(port_, path="/metrics", method="GET", token=None):
+def request(port_, path="/metrics", method="GET", token=None, *, starting=None):
     with closing(http.client.HTTPConnection("127.0.0.1", port_, timeout=2)) as client:
+        if starting is not None:
+            wait_for_connection(starting, client)
         headers = {"Host": "metrics.example.test", "Connection": "close"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
@@ -70,20 +71,13 @@ def server(binary, root, source, metrics_port, *, rejection=None):
                 assert process.wait(timeout=15) != 0, "invalid token unexpectedly started"
                 assert rejection in stderr.read_text(), "unexpected startup rejection"
             else:
-                deadline = time.monotonic() + 15
-                while True:
-                    if process.poll() is not None:
-                        diagnostic = stderr.read_text()[-2048:]
-                        for value in (TOKEN, ROTATED, CANARY):
-                            diagnostic = diagnostic.replace(value, "[redacted]")
-                        raise AssertionError("metrics server exited before readiness: " + diagnostic)
-                    try:
-                        assert request(metrics_port, "/")[0] == 404
-                        break
-                    except ConnectionRefusedError:
-                        if time.monotonic() >= deadline:
-                            raise AssertionError("metrics listener did not become ready")
-                        time.sleep(0.05)
+                try:
+                    assert request(metrics_port, "/", starting=process)[0] == 404
+                except AssertionError:
+                    diagnostic = stderr.read_text()[-2048:]
+                    for value in (TOKEN, ROTATED, CANARY):
+                        diagnostic = diagnostic.replace(value, "[redacted]")
+                    raise AssertionError("metrics server failed readiness: " + diagnostic) from None
             yield
         finally:
             if process.poll() is None:

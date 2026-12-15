@@ -143,16 +143,16 @@ impl Config {
             self.admin.merge(admin);
         }
         if let Some(metrics) = fragment.metrics {
-            self.metrics = metrics;
+            metrics.apply(&mut self.metrics);
         }
         if let Some(tracing) = fragment.tracing {
-            self.tracing = tracing;
+            tracing.apply(&mut self.tracing);
         }
         if let Some(logging) = fragment.logging {
-            self.logging = logging;
+            logging.apply(&mut self.logging);
         }
         if let Some(headers) = fragment.headers {
-            self.headers = headers;
+            headers.apply(&mut self.headers);
         }
         if let Some(tls) = fragment.tls {
             self.tls.merge(tls);
@@ -178,13 +178,13 @@ impl Config {
             self.web.merge(web);
         }
         if let Some(geoip) = fragment.geoip {
-            self.geoip = geoip;
+            geoip.apply(&mut self.geoip);
         }
         if let Some(stream) = fragment.stream {
             self.stream.merge(stream);
         }
         if let Some(udp) = fragment.udp {
-            self.udp = udp;
+            udp.apply(&mut self.udp);
         }
         if let Some(wasm) = fragment.wasm {
             self.wasm.merge(wasm);

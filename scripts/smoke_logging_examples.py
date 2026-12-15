@@ -57,11 +57,12 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
 
-def wait_for_connection(process, client, stderr):
+def wait_for_connection(process, client, stderr=None):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise AssertionError("logging fixture exited before readiness: " + stderr.read_text()[-2048:])
+            detail = ": " + stderr.read_text()[-2048:] if stderr is not None else ""
+            raise AssertionError("fixture exited before readiness" + detail)
         try:
             client.connect()
             return
@@ -69,7 +70,7 @@ def wait_for_connection(process, client, stderr):
             # Windows can time out instead of refusing while the listener is
             # starting. Retry only the connection, never an HTTP request.
             time.sleep(0.05)
-    raise AssertionError("logging fixture did not listen")
+    raise AssertionError("fixture did not listen")
 
 
 def run_case(binary, *, include=True, format_="json", target="stderr",

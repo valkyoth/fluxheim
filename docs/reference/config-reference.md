@@ -6,9 +6,9 @@ fail during `--check-config` instead of being ignored.
 Start with the [configuration-loading guide](../guides/configuration.md) for
 complete single-file/split recipes. The [composition reference](configuration-loading.md)
 lists every root section's merge semantics and nested exceptions. In particular,
-global observability/header sections and nested server policies currently
-replace whole tables: a partial later table can reset earlier settings
-. Keep those policies together until the planned correction.
+global observability/header sections and nested server policies now preserve
+omitted fields. Supplied maps and lists in those sections replace earlier ones.
+Keep each policy together on older or mixed versions.
 
 `--check-config` prints the effective configuration and can expose configured
 values; keep its output private. Prefer the non-printing `--validate-config`
@@ -136,6 +136,9 @@ strict = false
 Notes:
 
 - `max_request_body_bytes` limits one buffered downstream request body.
+  The native proxy also uses the server body limit for buffered upstream
+  responses. Setting a very small value can therefore produce a `502` even
+  when the request itself fits.
   `max_buffered_request_body_bytes` is the process-wide admission budget shared
   by HTTP/1 and HTTP/2; it defaults to `1GiB` and must be at least as large as
   every configured server, vhost, and route body limit. Fluxheim reserves an
