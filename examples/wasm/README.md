@@ -30,6 +30,22 @@ file-based config with exact digests, launches the actual `fluxheim` binary and
 two local origins, and sends real HTTP traffic through all four policy
 families. This is separate from the faster in-process listener regressions.
 
+For native Windows, macOS or Linux qualification, build the examples as above,
+then run these commands from the repository root in an isolated Python
+environment:
+
+```sh
+cargo build --locked --no-default-features --features profile-wasm --bin fluxheim
+python -m pip install -r scripts/request_correlation_requirements.txt
+python scripts/smoke_wasm_runtime.py
+python scripts/smoke_wasm_routes.py
+```
+
+The first smoke checks startup, resource limits and WebSocket upgrades.
+The second verifies TLS and ALPN with the repository's loopback certificate
+and checks route decisions over both HTTP/1.1 and HTTP/2. Neither script
+contacts a public origin. Never deploy the test certificate or key.
+
 `irules-access-policy.wat` and `irules-access-policy.toml` demonstrate the
 F5 iRules-style access-policy mapping. Fluxheim first classifies the request
 through configured vhosts, routes, methods, trusted-client ACLs, and TLS

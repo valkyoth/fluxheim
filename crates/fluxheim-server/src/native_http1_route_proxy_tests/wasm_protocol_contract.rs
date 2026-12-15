@@ -87,43 +87,97 @@ async fn wasm_access_checks_both_routes_over_http2() {
 #[tokio::test]
 async fn wasm_access_keeps_initial_decoded_and_selected_route_policies() {
     use fluxheim_config::WasmPluginPhase;
-    let mut fixture = WasmRouteFixture::new(&[
-        ("deny", WasmPluginBody::Decision(2)),
-        ("router", WasmPluginBody::Decision(1)),
-    ]);
-    let bytes = wat::parse_str(
-        "(module (func (export \"fluxheim_route_decision\") (result i32) i32.const 1))",
-    )
-    .unwrap();
-    fs::write(&fixture.plugins[1].path, &bytes).unwrap();
-    fixture.plugins[1].sha256 = Some(sha256_hex(&bytes));
-    fixture.plugins[1].phases = vec![WasmPluginPhase::RouteDecision];
-    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = origin.local_addr().unwrap();
-    for h2 in [false, true] {
-        for scope in [Some("standard"), Some("route"), Some("canary"), None] {
-            let mut deny = wasm_attachment("deny", "standard", 100);
-            deny.route = scope.map(str::to_owned);
-            let mut config = fixture.config_with_attachments(
-                address,
-                vec![
-                    deny,
-                    wasm_vhost_attachment_phase("router", 200, WasmPluginPhase::RouteDecision),
-                ],
-            );
-            config.vhosts[0].routes.extend([
-                named_proxy_route("standard", "/", address),
-                named_proxy_route("canary", "/", address),
-            ]);
-            let router = Arc::new(
-                NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
+    for (branch, result) in [("canary", 1), ("mirror", 3)] {
+        let mut fixture = WasmRouteFixture::new(&[
+            ("deny", WasmPluginBody::Decision(2)),
+            ("router", WasmPluginBody::Decision(1)),
+        ]);
+        let bytes = wat::parse_str(format!(
+            "(module (func (export \"fluxheim_route_decision\") (result i32) i32.const {result}))"
+        ))
+        .unwrap();
+        fs::write(&fixture.plugins[1].path, &bytes).unwrap();
+        fixture.plugins[1].sha256 = Some(sha256_hex(&bytes));
+        fixture.plugins[1].phases = vec![WasmPluginPhase::RouteDecision];
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = origin.local_addr().unwrap();
+        for h2 in [false, true] {
+            for scope in [Some("standard"), Some("route"), Some(branch), None] {
+                let mut deny = wasm_attachment("deny", "standard", 100);
+                deny.route = scope.map(str::to_owned);
+                let mut config = fixture.config_with_attachments(
+                    address,
+                    vec![
+                        deny,
+                        wasm_vhost_attachment_phase("router", 200, WasmPluginPhase::RouteDecision),
+                    ],
+                );
+                config.vhosts[0].routes.extend([
+                    named_proxy_route("standard", "/", address),
+                    named_proxy_route(branch, "/", address),
+                ]);
+                let router = Arc::new(
+                    NativeHttp1HostRouter::from_config(
+                        &config,
+                        DownstreamHttp1Policy::default(),
+                        0,
+                    )
                     .unwrap(),
-            );
-            assert_eq!(request(router, "/%72oute", h2).await.0, 403, "{scope:?}");
+                );
+                assert_eq!(request(router, "/%72oute", h2).await.0, 403, "{scope:?}");
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), origin.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[cfg(feature = "php-fpm")]
+#[tokio::test]
+async fn wasm_access_precedes_fastcgi_for_both_dispatch_and_decoded_route() {
+    let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("index.php"), b"<?php echo 'test';").unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = upstream.local_addr().unwrap();
+
+    for scope in ["public", "scripts"] {
+        let mut config =
+            fixture.config_with_attachments(addr, vec![wasm_attachment("deny", scope, 100)]);
+        let host = &mut config.vhosts[0];
+        host.routes[0].name = "public".into();
+        host.routes[0].path_exact = Some("/index.php".into());
+        let mut scripts = native_route_proxy_test_route();
+        scripts.name = "scripts".into();
+        scripts.path_exact = None;
+        scripts.path_prefix = Some("/".into());
+        scripts.redirect = None;
+        scripts.php = Some(fluxheim_config::PhpConfig {
+            enabled: true,
+            root: Some(root.path().to_owned()),
+            fpm: fluxheim_config::PhpFpmConfig {
+                tcp: Some(addr.to_string()),
+                allow_private_tcp_upstreams: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        host.routes.push(scripts);
+        let router = Arc::new(
+            NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
+                .unwrap(),
+        );
+        for h2 in [false, true] {
+            let (status, body) = request(router.clone(), "/%69ndex.php", h2).await;
+            assert_eq!(status, 403, "{scope}");
+            assert_eq!(body, "wasm access denied\n");
         }
     }
     assert!(
-        tokio::time::timeout(Duration::from_millis(20), origin.accept())
+        tokio::time::timeout(Duration::from_millis(100), upstream.accept())
             .await
             .is_err()
     );

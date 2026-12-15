@@ -42,17 +42,30 @@ For a separate WebSocket route, attach only an access-decision policy if needed;
 do not attach the header policy at vhost scope. Access decisions cannot replace
 the header or route transformations of an HTTP-only policy.
 
-**Current limitation:** access hooks now cover the original
-dispatch route, decoded-path policy route and any Wasm-selected route together
-with vhost hooks. Shared attachments run once in configured priority order;
-an allow does not override another attachment's denial or fail-closed error.
-This corrects the earlier selection gap. Older binaries still need independent
-origin authorization or equivalent native ACLs where affected.
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-was implemented early at the owner's request; native qualification, pentest and
-GitHub acceptance remain gates. See the
-[ABI reference](../reference/wasm-policy-abi.md#decoded-route-gap-doc-wasm-004)
-for the regression coverage and its scope.
+## Access Across Routes
+
+A request can match more than one policy. Fluxheim checks access for the
+vhost, the route matched by the original path, the route matched by the
+decoded path and any route selected by a Wasm routing decision. A shared
+attachment runs once, in priority order. An allow never cancels a denial.
+
+For example, suppose `public` redirects an exact GET for `/route` and
+`protected` proxies everything else. Add this to an enabled Wasm configuration
+that declares an access plugin called `site_access`:
+
+```toml
+[[wasm.attachments]]
+plugin = "site_access"
+vhost = "app"
+route = "protected"
+phases = ["access-decision"]
+```
+
+A direct GET for `/route` uses the public redirect. A GET for `/%72oute`
+matches the proxy in its original form and the redirect after decoding.
+The proxy's access decision still applies. If it denies, the response is 403
+and the proxy sends nothing to the origin. To apply the same check to **all**
+routes and the fallback, omit `route`. See [route access ordering](../reference/wasm-policy-abi.md#route-access-ordering).
 
 ## Choose A Build
 

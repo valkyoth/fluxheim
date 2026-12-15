@@ -172,50 +172,34 @@ Cache hooks are for proxy caching, not PHP execution. HTTP/2's route adapter
 calls this ordinary handler, but shared source is not full native HTTP/2 or
 gRPC qualification. Extended-CONNECT WebSockets are not supported here.
 
-### Decoded Route Gap: the documented limitation
+### Route Access Ordering
 
-Native ACLs check both the raw-path dispatch route and the decoded-path policy
-route. Previously Wasm access chose only one route's hooks. The corrected
-handler combines vhost, original dispatch, decoded-policy and Wasm-selected
-route access hooks before serving the action. Takeover combines the vhost,
-dispatch and decoded-policy hooks. No routing or rewrite semantics change.
+For ordinary HTTP/1.1 and HTTP/2 requests the access chain includes vhost,
+original dispatch, decoded-policy and Wasm-selected route attachments. It runs
+before the selected action, including static, PHP and proxy actions. WebSocket
+takeover checks the vhost, dispatch and decoded-policy attachments before
+contacting the origin. A decoded policy match does not rewrite the request.
 
-Attachments retain their registry identity and priority order across route
-sets. Shared attachments execute once; separate attachments of the same plugin
-remain separate. An allow continues the chain and cannot mask a later failure.
-Access-decision plugins still cannot configure fail-open mode.
+Fluxheim orders attachments by priority, breaking ties by declaration order.
+A shared attachment executes once even when multiple routes match. Separate
+attachments of the same plugin remain separate. Allow continues the chain;
+deny stops it with 403. Execution errors return 503. Access-decision plugins
+cannot configure fail-open mode.
 
-Real TCP tests use a public exact `/route` redirect and a protected `/` proxy
-route with an access-deny module:
+For a GET-only exact `/route` redirect and a catch-all proxy, with denial
+attached only to the proxy:
 
-The original characterization, before correction, was:
-
-| Request / policy | HTTP/1 and HTTP/2 result before correction | Origin calls |
+| Request | Action or decision | Origin calls |
 | --- | --- | --- |
-| `/private`, deny on protected route | 403 | None |
-| `/route`, no public-route deny | 302 | None |
-| `/%72oute`, deny on protected route | 200, protected origin body | One |
-| `/%72oute`, same deny moved to decoded route | 403 | None |
-| `/%72oute`, native ACL deny on protected route | 403 | None |
+| GET `/route` | Public redirect | None |
+| POST `/route` | Method does not match the redirect; 403 | None |
+| GET `/%72oute` | Both route policies apply; 403 | None |
+| GET `/private` | Catch-all policy; 403 | None |
 
-This is a request-triggered access-policy bypass for configurations with
-different matching raw/decoded routes, not just a logging discrepancy. The
-HTTP/2 proof uses a cleartext prior-knowledge loopback connection to the real
-adapter, not a TLS/ALPN or packaged-binary qualification. The origin receives
-the original encoded path. The test does not require origin path normalization.
-
-The updated regression now requires 403 and no origin call for the encoded
-request, while removing the policy still permits the origin response. Additional
-tests cover shared-hook ordering/deduplication, errors after or before allows,
-canary selection retaining original/decoded/selected restrictions, and an
-encoded WebSocket request denied before takeover. the documented limitation is handled by
-the separate upgrade restriction below, not by the access-chain correction.
-
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-was implemented early at the owner's request. Native platform qualification,
-packaged/TLS smokes and acceptance remain required; local TCP tests alone do
-not close those gates. Use independent origin authorization or equivalent
-native ACLs when deploying older binaries without this correction.
+If the proxy allows the encoded request and no other policy blocks it, the
+origin receives the original path unless an explicit rewrite applies. See
+the [attachment example](../guides/wasm-extensibility.md#access-across-routes)
+and the [TLS gateway test](../../scripts/smoke_wasm_routes.py).
 
 ### WebSocket Upgrades
 
