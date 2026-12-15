@@ -224,7 +224,8 @@ transport/early validation failure.
 
 See [PHP downloads and expiry](php.md#php-downloads-and-expiry) for the
 two file allowlists, split-root mapping and `X-Accel-Expires` rules.
-Native FastCGI response caching is not integrated.
+For explicitly public content see [FastCGI page caching](php.md#cache-public-php-pages).
+It requires the cache feature and cannot be combined with ignoring origin cache headers.
 
 ## Diagnostics And Metrics
 
@@ -299,7 +300,7 @@ four-image smoke is a separate qualification, not implied by this source audit.
 ## Reproduce The Checks
 
 ```sh
-cargo build --locked --bin fluxheim --features php-fpm
+cargo build --locked --bin fluxheim --no-default-features --features web,proxy,tls-rustls,php-fpm,cache
 python3 scripts/smoke_php_examples.py
 python3 scripts/smoke_php_transport.py
 cargo test --locked -p fluxheim-php-fpm --lib

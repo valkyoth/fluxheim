@@ -1,0 +1,21 @@
+# Append to examples/php/external.toml or managed.toml for public pages only.
+# Requires a build with both php-fpm and cache.
+[vhosts.cache]
+enabled = true
+fastcgi = true
+preset = "wordpress"
+content_types = ["text/html", "application/json"]
+status_ttls = { "200" = 60 }
+status_header = "x-page-cache"
+status_reason_header = "x-page-cache-reason"
+max_object_bytes = "64KiB"
+no_store_response_headers = ["x-do-not-store"]
+
+[vhosts.cache.memory]
+enabled = true
+max_size_bytes = "1MiB"
+
+[vhosts.cache.lock]
+enabled = true
+wait_timeout_secs = 3
+age_timeout_secs = 10

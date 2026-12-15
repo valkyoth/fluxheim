@@ -110,8 +110,8 @@ operator-managed to Fluxheim-supervised. Managed supervision is Unix-only;
 Windows builds support external TCP FastCGI and reject `mode = "managed"`.
 
 PHP is a separately installed runtime, not an embedded interpreter. See
-[PHP deployment and routing](../guides/php.md), including the open native
-method, directory-CGI, offload and FastCGI-cache gaps. See also
+[PHP deployment and routing](../guides/php.md) for methods, directory handling,
+file offload and optional FastCGI page caching (also requires `cache`). See also
 [transport and operations](../guides/php-runtime-support.md) for body suppression,
 spool memory, deadline, diagnostic and managed-extension limitations, and the
 [complete field reference](php-options.md) for accepted options/defaults.

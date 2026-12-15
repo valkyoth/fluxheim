@@ -7,6 +7,7 @@
 pub mod api;
 mod api_purge;
 mod api_summary;
+mod fastcgi;
 pub mod headers;
 mod headers_directives;
 mod headers_request;
@@ -63,6 +64,7 @@ pub use api::{
     cache_storage_tiers, cache_warm_counts_summary, cache_warm_increment_count,
     cache_warm_safe_label,
 };
+pub use fastcgi::{fastcgi_cache_key, plain_page_path};
 pub use headers::{
     CacheRequestView, CacheStaleEvent, MAX_VARY_FIELDS, ResponseFreshness, StoredCachePolicy,
     VaryCachePolicy, VaryRequestHashField, cache_control_freshness_value, cache_should_serve_stale,

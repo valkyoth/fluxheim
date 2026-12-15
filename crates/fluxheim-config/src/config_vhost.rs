@@ -137,6 +137,7 @@ impl VhostConfig {
             })?;
         self.cache
             .validate("vhosts.cache")
+            .and_then(|_| self.cache.validate_fastcgi(Some(&self.php)))
             .map_err(|source| ConfigError::VhostSection {
                 vhost: self.name.clone(),
                 section: "cache",

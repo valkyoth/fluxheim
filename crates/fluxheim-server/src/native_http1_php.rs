@@ -36,6 +36,7 @@ pub(crate) struct NativePhpResponsePlan {
     pub(crate) intercept_status: Option<u16>,
     pub(crate) offload: Option<NativePhpOffload>,
     pub(crate) expiry_hint: Option<u64>,
+    pub(crate) cache_forbidden: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

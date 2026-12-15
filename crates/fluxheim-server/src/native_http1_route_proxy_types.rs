@@ -60,6 +60,34 @@ pub(crate) struct NativeRouteProxyBuildContext<'a> {
 }
 
 impl<'a> NativeRouteProxyBuildContext<'a> {
+    pub(crate) fn representation(
+        &self,
+        root: Option<&fluxheim_config::Config>,
+        vhost: &fluxheim_config::VhostConfig,
+    ) -> Result<[u8; 32], NativeHttp1RouteProxyConfigError> {
+        if let Some(identity) = self.cache_representation {
+            return Ok(identity);
+        }
+        let mut effective = root.cloned().unwrap_or_default();
+        effective.headers = self.base_headers.clone();
+        effective.vhosts = vec![vhost.clone()];
+        effective.server.trusted_proxies = self
+            .trusted_sources
+            .iter()
+            .map(|source| match source {
+                ProxyProtocolTrustedSource::Ip(ip) => ip.to_string(),
+                ProxyProtocolTrustedSource::Cidr { network, prefix } => {
+                    format!("{network}/{prefix}")
+                }
+            })
+            .collect();
+        if let Some(compression) = self.inherited_compression {
+            effective.compression = compression.clone();
+        }
+        crate::native_cache_representation(&effective)
+            .map_err(NativeHttp1RouteProxyConfigError::Proxy)
+    }
+
     pub(crate) fn new(
         base_headers: &'a HeaderPolicyConfig,
         inherited_compression: Option<&'a fluxheim_config::CompressionConfig>,

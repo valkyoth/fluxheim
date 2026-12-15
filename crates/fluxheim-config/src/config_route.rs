@@ -349,6 +349,7 @@ impl RouteConfig {
         if let Some(cache) = &self.cache {
             cache
                 .validate("vhosts.routes.cache")
+                .and_then(|_| cache.validate_fastcgi(self.php.as_ref()))
                 .map_err(|source| ConfigError::RouteSection {
                     vhost: vhost.to_owned(),
                     route: self.name.clone(),

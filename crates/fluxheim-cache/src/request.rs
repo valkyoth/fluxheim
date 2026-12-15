@@ -156,6 +156,7 @@ pub fn cache_method_temporarily_bypassed(method: &str) -> bool {
 
 pub fn eligible_image_request(config: &CacheConfig, request: &CacheRequest<'_>) -> bool {
     config.enabled
+        && !config.fastcgi
         && config.has_enabled_tier()
         && method_allowed(config, request.method)
         && image_extension(request.path).is_some_and(|extension| {

@@ -410,14 +410,69 @@ caching. `header('X-Accel-Expires: 0');`, negative values and past times
 force `private, no-store`. Invalid or repeated controls fail with `502`.
 Expiry metadata alone never enables a server-side cache.
 
-## Open Native-Runtime Gaps
+## Cache Public PHP Pages
 
-These are **pending corrections**, not supported alternatives:
+Use this only for pages that are the same for every anonymous visitor, such
+as a public news index. A hit returns the saved response **without running
+PHP**. Do not use it for checkout, account pages or pages that personalize
+content by IP, device, session or an application-specific request header.
+Prefer a dedicated public route. A PHP runtime is still required for misses.
 
-- **Current limitation:** the documented PHP-only WordPress cache policy
-  is rejected by native runtime validation. Adding local static caching can make
-  configuration admissible but still does not cache PHP responses. The
-  [WordPress cache preset](cache.md) is not proof of FastCGI cache integration.
+Build with both `php-fpm` and `cache`, for example
+`cargo build --locked --no-default-features --features web,proxy,tls-rustls,php-fpm,cache`.
+The dedicated PHP profile alone does not include cache support. Append this
+to the [external PHP example](../../examples/php/external.toml) or
+[managed PHP example](../../examples/php/managed.toml):
+
+```toml
+[vhosts.cache]
+enabled = true
+fastcgi = true
+preset = "wordpress"
+content_types = ["text/html"]
+status_ttls = { "200" = 60 }
+max_object_bytes = "64KiB"
+status_header = "x-page-cache"
+status_reason_header = "x-page-cache-reason"
+bypass_path_prefixes = ["/account/", "/cart/", "/checkout/"]
+
+[vhosts.cache.memory]
+enabled = true
+max_size_bytes = "1MiB"
+```
+
+For an explicit PHP route put both tables under `vhosts.routes.cache` instead.
+Enable caching in the same scope as PHP. Keep static assets on a separate
+route if you also want a local static cache. The PHP WordPress preset governs
+script selection; the cache preset adds bypass rules for login, administration
+and other dynamic paths. Neither enables page caching on its own.
+
+Try two anonymous GETs to the same public URL. Expect `X-Page-Cache: MISS`
+then `HIT` with an `Age` header. Try the URL with a query or a cookie and
+expect `BYPASS`. A cache-only request (`Cache-Control: only-if-cached`) without
+a usable entry returns 504. See the [complete fragment](../../examples/php/page-cache.toml)
+for a custom no-store signal and [fill locks](cache.md#protect-the-origin).
+
+- Only plain-path GETs with one Host and no body, trailers, cookies, credentials,
+  client certificate identity, query, split PATH_INFO, range, conditional or
+  refresh headers are eligible. HEAD executes normally. Script selection and
+  access rules still run on hits.
+- Only nonempty 200 responses of allowed types and sizes can be stored.
+  The configured TTL is a ceiling and applies when PHP supplies no freshness
+  lifetime. A shorter shared lifetime wins. Set-Cookie, private, no-cache,
+  no-store, zero age limits, Vary: *, Expires, offloaded files and error
+  pages are not cached. Do not hide these signals or ignore origin headers.
+- Method, host and public path are mandatory keys. The scheme, full authority,
+  rewritten target and resolved script distinguish variants, alongside supported
+  Vary fields. One of the 16 configured variation slots is reserved internally.
+  On expiry Fluxheim calls PHP again. Stale reuse, peer fill, client refresh,
+  range caching and local static caching cannot be enabled in this scope.
+- Memory and [persistent tiers](cache.md#add-persistent-storage) share the
+  [admin purge commands](cache-operations.md). Purge the public path to remove
+  all its variants, or use a prefix for a group of pages. Purge on application
+  updates or rotate `key_namespace`: changing a script's contents in place
+  does not change its path. Offline proxy lookup cannot reconstruct a PHP
+  execution plan. Use live status headers and a PHP execution counter instead.
 
 ## Verification Scope
 
@@ -425,7 +480,8 @@ These are **pending corrections**, not supported alternatives:
 installed PHP-FPM over private loopback, then tests managed static/dynamic/
 ondemand pools. It covers PHP execution, POST body/query, static assets,
 front-controller/strict/PATH_INFO routing, upload execution denial, hidden paths,
-HEAD, declared oversized uploads and method restrictions. Each rejected method
+HEAD, declared oversized uploads, page caching and method restrictions. Use
+the feature selection in the page cache example above. Each rejected method
 is checked against the application execution counter. For an external-only
 native run, put a trusted PHP CGI executable and its dependencies in
 `target/php-fixture/` (`php-cgi.exe` on Windows, `php-cgi` on Unix) and run

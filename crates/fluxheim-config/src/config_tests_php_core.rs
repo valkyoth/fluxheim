@@ -433,3 +433,61 @@ fn php_offload_needs_both_allowlists_and_never_uses_script_extensions() {
     php.offload_path_prefixes.clear();
     assert!(php.validate_offload().is_err());
 }
+
+#[test]
+fn php_page_cache_requires_matching_action_and_explicit_cache_policy() {
+    use crate::PhpConfig;
+    let mut cache = CacheConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut php = PhpConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    cache.validate_fastcgi(None).unwrap();
+    cache.fastcgi = true;
+    assert!(cache.validate_fastcgi(Some(&php)).is_err());
+    cache.memory.enabled = true;
+    assert!(cache.validate_fastcgi(Some(&php)).is_err());
+    cache.status_ttls.insert(200, 30);
+    assert!(cache.validate_fastcgi(None).is_err());
+    assert!(cache.validate_fastcgi(Some(&PhpConfig::default())).is_err());
+    cache.validate_fastcgi(Some(&php)).unwrap();
+    let changes: &[fn(&mut CacheConfig)] = &[
+        |c| {
+            c.status_ttls.insert(200, 0);
+        },
+        |c| {
+            c.status_ttls.insert(404, 60);
+        },
+        |c| c.methods.clear(),
+        |c| c.key_parts.clear(),
+        |c| c.local_static = true,
+        |c| c.allow_client_cache_refresh = true,
+        |c| c.stale_while_revalidate_secs = Some(5),
+        |c| c.stale_if_error_secs = Some(1),
+        |c| c.range.enabled = true,
+        |c| c.peer_fill.enabled = true,
+        |c| c.ignore_origin_cache_headers = true,
+        |c| c.hide_response_headers.push("Set-Cookie".into()),
+        |c| c.status_header = Some("Content-Length".into()),
+        |c| {
+            c.vary_request_headers
+                .push("X-Fluxheim-FastCGI-Context".into())
+        },
+    ];
+    for change in changes {
+        let mut modified = cache.clone();
+        change(&mut modified);
+        assert!(modified.validate_fastcgi(Some(&php)).is_err());
+    }
+    cache.no_store_response_headers.push("x-never".into());
+    for name in ["Set-Cookie", "cache-Control", "vary", "X-NEVER"] {
+        php.hide_response_headers = vec![name.into()];
+        assert!(cache.validate_fastcgi(Some(&php)).is_err());
+    }
+    php.hide_response_headers.clear();
+    php.ignore_origin_cache_headers = true;
+    assert!(cache.validate_fastcgi(Some(&php)).is_err());
+}

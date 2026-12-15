@@ -319,7 +319,8 @@ hide an origin header/configuration mistake.
 WordPress cookie families and query-bearing requests. It is an additional guard,
 not a plugin, a FastCGI page cache, or proof that every plugin's private URL is
 covered. Review your application's own session cookies and preview parameters.
-For PHP itself see [PHP recipes](php-fpm-app-recipes.md).
+Enable [FastCGI page caching](php.md#cache-public-php-pages) separately for
+public PHP responses. For site layout see [PHP recipes](php-fpm-app-recipes.md).
 
 Use separate reviewed recipes for [range/slice caching](cache-ranges.md),
 [peer-assisted fill](cache-peer-fill.md), and

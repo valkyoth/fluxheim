@@ -73,6 +73,7 @@ impl Config {
         self.proxy.validate()?;
         self.compression.validate()?;
         self.cache.validate("cache")?;
+        self.cache.validate_fastcgi(None)?;
         self.proxy
             .auth_request
             .validate_cache(&self.cache, "proxy.auth_request")?;

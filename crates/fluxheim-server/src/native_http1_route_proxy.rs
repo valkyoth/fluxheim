@@ -235,28 +235,7 @@ impl NativeHttp1RouteProxy {
         mut context: NativeRouteProxyBuildContext<'_>,
         #[cfg(feature = "load-balancer")] collectors: NativeLoadBalancerCollectors<'_>,
     ) -> Result<Self, NativeHttp1RouteProxyConfigError> {
-        if context.cache_representation.is_none() {
-            let mut effective = config.clone();
-            effective.headers = context.base_headers.clone();
-            effective.vhosts = vec![vhost.clone()];
-            effective.server.trusted_proxies = context
-                .trusted_sources
-                .iter()
-                .map(|source| match source {
-                    ProxyProtocolTrustedSource::Ip(ip) => ip.to_string(),
-                    ProxyProtocolTrustedSource::Cidr { network, prefix } => {
-                        format!("{network}/{prefix}")
-                    }
-                })
-                .collect();
-            if let Some(compression) = context.inherited_compression {
-                effective.compression = compression.clone();
-            }
-            context.cache_representation = Some(
-                crate::native_cache_representation(&effective)
-                    .map_err(NativeHttp1RouteProxyConfigError::Proxy)?,
-            );
-        }
+        context.cache_representation = Some(context.representation(Some(config), vhost)?);
         let mut proxy = Self::from_vhost_config_with_build_context(
             vhost,
             context.clone(),
@@ -342,31 +321,7 @@ impl NativeHttp1RouteProxy {
             ));
         }
         let headers = context.base_headers.with_vhost_overlay(&vhost.headers);
-        let representation = match context.cache_representation {
-            Some(identity) => identity,
-            None => {
-                let mut effective = fluxheim_config::Config {
-                    headers: context.base_headers.clone(),
-                    vhosts: vec![vhost.clone()],
-                    ..Default::default()
-                };
-                effective.server.trusted_proxies = context
-                    .trusted_sources
-                    .iter()
-                    .map(|source| match source {
-                        ProxyProtocolTrustedSource::Ip(ip) => ip.to_string(),
-                        ProxyProtocolTrustedSource::Cidr { network, prefix } => {
-                            format!("{network}/{prefix}")
-                        }
-                    })
-                    .collect();
-                if let Some(compression) = context.inherited_compression {
-                    effective.compression = compression.clone();
-                }
-                crate::native_cache_representation(&effective)
-                    .map_err(NativeHttp1RouteProxyConfigError::Proxy)?
-            }
-        };
+        let representation = context.representation(None, vhost)?;
         let inherited_compression = vhost.compression.as_ref().or(context.inherited_compression);
         let fallback_web = if vhost.web.enabled() {
             let cache = NativeHttp1StaticWeb::cache_supported(&vhost.cache).then_some(&vhost.cache);
@@ -381,6 +336,9 @@ impl NativeHttp1RouteProxy {
             &vhost.name,
             "default",
             &vhost.php,
+            Some(&vhost.cache),
+            None,
+            Some(&representation),
         )?;
         #[cfg(not(feature = "php-fpm"))]
         if vhost.php.enabled {
@@ -477,12 +435,13 @@ impl NativeHttp1RouteProxy {
             } else {
                 None
             };
-            let route = NativeHttp1RouteProxyRoute::from_config_with_inherited(
+            let route = NativeHttp1RouteProxyRoute::from_config_with_identity(
                 &route,
                 proxy,
                 &headers,
                 inherited_compression,
                 &vhost.name,
+                Some(&representation),
             )?;
             #[cfg(feature = "wasm")]
             let route = if let Some(registry) = context.wasm_registry {

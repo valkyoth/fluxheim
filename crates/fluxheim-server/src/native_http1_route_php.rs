@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicUsize;
 
 use tokio::sync::Semaphore;
 
+mod cache;
 #[cfg(test)]
 #[path = "native_http1_route_php/metrics_tests.rs"]
 mod metrics_tests;
@@ -14,8 +15,8 @@ mod offload_tests;
 mod paths;
 
 use crate::native_http1_php::{
-    NativePhpResponsePlan, NativePhpScriptResolve, native_php_execute_fpm, native_php_request_body,
-    native_php_request_plan,
+    NativePhpRequestPlan, NativePhpResponsePlan, NativePhpScriptResolve, native_php_execute_fpm,
+    native_php_request_body, native_php_request_plan,
 };
 use crate::native_http1_route_proxy::NativeHttp1RouteProxyConfigError;
 use crate::native_http1_route_rewrite::request_path_and_query;
@@ -27,6 +28,7 @@ use paths::{native_php_fpm_root, native_php_root};
 #[derive(Clone, Debug)]
 pub(crate) struct NativePhpFpmRoute {
     config: fluxheim_config::PhpConfig,
+    cache: Option<Arc<crate::native_http1_proxy_memory_cache::NativeProxyMemoryCache>>,
     root: PathBuf,
     fpm_root: PathBuf,
     files: NativeHttp1StaticWeb,
@@ -41,6 +43,7 @@ pub(crate) struct NativePhpFpmRoute {
 impl PartialEq for NativePhpFpmRoute {
     fn eq(&self, other: &Self) -> bool {
         self.config == other.config
+            && self.cache == other.cache
             && self.root == other.root
             && self.fpm_root == other.fpm_root
             && self.files == other.files
@@ -64,6 +67,9 @@ impl NativePhpFpmRoute {
         vhost_name: &str,
         metric_pool: &str,
         config: &fluxheim_config::PhpConfig,
+        cache: Option<&fluxheim_config::CacheConfig>,
+        route_name: Option<&str>,
+        identity: Option<&[u8; 32]>,
     ) -> Result<Option<Self>, NativeHttp1RouteProxyConfigError> {
         if !config.enabled {
             return Ok(None);
@@ -94,6 +100,8 @@ impl NativePhpFpmRoute {
         let error_pages = native_php_error_pages_from_config(config).map_err(|_| {
             NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
         })?;
+        let cache = cache::page_cache(cache, config, vhost_name, route_name, identity)
+            .map_err(NativeHttp1RouteProxyConfigError::Proxy)?;
         let mut runtime_config = config.clone();
         let managed_fpm =
             fluxheim_php_fpm::managed_php_fpm_from_config(&scope, metric_pool, &mut runtime_config)
@@ -113,6 +121,7 @@ impl NativePhpFpmRoute {
         runtime_config.fpm.mode = fluxheim_config::PhpFpmMode::External;
         Ok(Some(Self {
             config: runtime_config,
+            cache,
             root,
             fpm_root,
             files,
@@ -202,33 +211,6 @@ impl NativePhpFpmRoute {
                 return response.close_connection();
             }
         }
-        let Ok(_permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
-            fluxheim_observability::operational::security(
-                fluxheim_observability::event::SecurityReason::AdmissionRejected,
-            );
-            return NativeHttp1Response::new(503, "Service Unavailable", b"php busy\n")
-                .with_retry_after_secs(1)
-                .close_connection();
-        };
-        let body = match native_php_request_body(&request, &self.config).await {
-            Ok(body) if self.config.pass_request_body => body,
-            Ok(_) => fluxheim_php_fpm::PhpRequestBody::memory(Vec::new()),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                fluxheim_observability::operational::security(
-                    fluxheim_observability::event::SecurityReason::RequestLimit,
-                );
-                return NativeHttp1Response::new(413, "Payload Too Large", b"payload too large\n")
-                    .close_connection();
-            }
-            Err(error) => {
-                log::warn!(
-                    target: "fluxheim::native_http1",
-                    "native php-fpm request body planning failed: {error}"
-                );
-                return NativeHttp1Response::new(502, "Bad Gateway", b"php-fpm failed\n")
-                    .close_connection();
-            }
-        };
         let server_port = native_php_server_port(&self.config, &request);
         let plan = match native_php_request_plan(
             &request,
@@ -249,9 +231,56 @@ impl NativePhpFpmRoute {
                     .close_connection();
             }
         };
+        if let Some(cache) = &self.cache {
+            return Box::pin(self.cached(cache, &request, public_url, &plan)).await;
+        }
+        self.execute(&request, &plan).await.0
+    }
+
+    async fn execute(
+        &self,
+        request: &NativeHttp1Request,
+        plan: &NativePhpRequestPlan,
+    ) -> (NativeHttp1Response, bool) {
+        let Ok(_permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+            fluxheim_observability::operational::security(
+                fluxheim_observability::event::SecurityReason::AdmissionRejected,
+            );
+            return (
+                NativeHttp1Response::new(503, "Service Unavailable", b"php busy\n")
+                    .with_retry_after_secs(1)
+                    .close_connection(),
+                false,
+            );
+        };
+        let body = match native_php_request_body(request, &self.config).await {
+            Ok(body) if self.config.pass_request_body => body,
+            Ok(_) => fluxheim_php_fpm::PhpRequestBody::memory(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                fluxheim_observability::operational::security(
+                    fluxheim_observability::event::SecurityReason::RequestLimit,
+                );
+                return (
+                    NativeHttp1Response::new(413, "Payload Too Large", b"payload too large\n")
+                        .close_connection(),
+                    false,
+                );
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "fluxheim::native_http1",
+                    "native php-fpm request body planning failed: {error}"
+                );
+                return (
+                    NativeHttp1Response::new(502, "Bad Gateway", b"php-fpm failed\n")
+                        .close_connection(),
+                    false,
+                );
+            }
+        };
         match native_php_execute_fpm(
             &self.config,
-            &plan,
+            plan,
             body,
             &self.pools,
             self.next_endpoint.as_ref(),
@@ -262,14 +291,23 @@ impl NativePhpFpmRoute {
                 response,
                 intercept_status: Some(status),
                 ..
-            }) => self
-                .error_page_response(&request, status)
-                .await
-                .unwrap_or(response),
-            Ok(plan) => self.finish_response(&request, plan).await,
+            }) => (
+                self.error_page_response(request, status)
+                    .await
+                    .unwrap_or(response),
+                false,
+            ),
+            Ok(plan) => {
+                let can_store = plan.offload.is_none() && !plan.cache_forbidden;
+                (self.finish_response(request, plan).await, can_store)
+            }
             Err(error) => {
                 log::warn!(target: "fluxheim::native_http1", "native php-fpm request failed: {error}");
-                NativeHttp1Response::new(502, "Bad Gateway", b"php-fpm failed\n").close_connection()
+                (
+                    NativeHttp1Response::new(502, "Bad Gateway", b"php-fpm failed\n")
+                        .close_connection(),
+                    false,
+                )
             }
         }
     }
@@ -381,111 +419,4 @@ fn native_php_explicit_authority_port(authority: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[tokio::test]
-    async fn php_fallback_handle_uses_pre_resolved_script_result() {
-        let root = tempfile::TempDir::new().expect("create php root");
-        let script = root.path().join("index.php");
-        std::fs::write(&script, b"<?php echo 'ok';").expect("write php script");
-        let php = test_php_route(root.path());
-        let request = NativeHttp1Request {
-            method: "GET".to_owned(),
-            peer_addr: None,
-            local_addr: None,
-            effective_client_addr: None,
-            downstream_tls: false,
-            tls_identity: None,
-            geo_context: None,
-            target: "/index.php".to_owned(),
-            version: fluxheim_protocol::Http1Version::Http11,
-            headers: vec![("host".to_owned(), "test.local".to_owned())],
-            body: crate::NativeHttp1RequestBody::empty(),
-            trailers: Vec::new(),
-        };
-
-        let response = php
-            .handle(
-                request,
-                ("/index.php", None),
-                Some(Ok(NativePhpScriptResolve::Forbidden)),
-            )
-            .await;
-
-        assert_eq!(response.status(), 403);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn php_fallback_defers_non_php_resolution_errors_to_static() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = tempfile::TempDir::new().expect("create php root");
-        std::fs::write(root.path().join("index.php"), b"<?php echo 'ok';")
-            .expect("write index script");
-        let locked = root.path().join("locked");
-        std::fs::create_dir(&locked).expect("create locked dir");
-        std::fs::write(locked.join("asset.txt"), b"asset").expect("write static asset");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-            .expect("lock dir");
-        let php = test_php_route(root.path());
-
-        let resolved = php.resolve_for_fallback("/locked/asset.txt");
-
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
-            .expect("unlock dir");
-        assert!(resolved.is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn php_fallback_routes_explicit_php_resolution_errors_fail_closed() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = tempfile::TempDir::new().expect("create php root");
-        let locked = root.path().join("locked");
-        std::fs::create_dir(&locked).expect("create locked dir");
-        std::fs::write(locked.join("secret.php"), b"<?php echo 'secret';")
-            .expect("write php script");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
-            .expect("lock dir");
-        let php = test_php_route(root.path());
-
-        let resolved = php.resolve_for_fallback("/locked/secret.php");
-
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
-            .expect("unlock dir");
-        assert!(matches!(resolved, Some(Err(_))));
-    }
-
-    pub(super) fn test_php_route(root: &Path) -> NativePhpFpmRoute {
-        let files = NativeHttp1StaticWeb::from_config(&fluxheim_config::WebConfig {
-            root: Some(root.to_path_buf()),
-            index_files: vec!["index.php".to_owned()],
-            deny_dotfiles: true,
-            directory_listing: fluxheim_config::DirectoryListingConfig::default(),
-            cache_control: "private, no-store".to_owned(),
-            expires: None,
-        })
-        .expect("build static resolver")
-        .expect("static resolver enabled");
-        NativePhpFpmRoute {
-            config: fluxheim_config::PhpConfig {
-                enabled: true,
-                root: Some(root.to_path_buf()),
-                ..Default::default()
-            },
-            root: root.to_path_buf(),
-            fpm_root: root.to_path_buf(),
-            files,
-            error_pages: Vec::new(),
-            vhost_name: "test.local".to_owned(),
-            _managed_fpm: None,
-            pools: Vec::new(),
-            next_endpoint: Arc::new(AtomicUsize::new(0)),
-            in_flight: Arc::new(Semaphore::new(1)),
-        }
-    }
-}
+mod tests;

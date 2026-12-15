@@ -42,6 +42,8 @@ pub struct CacheConfig {
     pub enabled: bool,
     #[serde(default)]
     pub local_static: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fastcgi: bool,
     #[serde(default)]
     pub status_header: Option<String>,
     #[serde(default)]
@@ -132,6 +134,7 @@ pub struct CacheConfigFragment {
     preset: Option<CachePreset>,
     enabled: Option<bool>,
     local_static: Option<bool>,
+    fastcgi: Option<bool>,
     status_header: Option<String>,
     status_reason_header: Option<String>,
     hide_response_headers: Option<Vec<String>>,
@@ -182,6 +185,7 @@ impl Default for CacheConfig {
             preset: CachePreset::default(),
             enabled: false,
             local_static: false,
+            fastcgi: false,
             status_header: None,
             status_reason_header: None,
             hide_response_headers: Vec::new(),
@@ -234,6 +238,9 @@ impl CacheConfig {
         }
         if let Some(enabled) = fragment.enabled {
             self.enabled = enabled;
+        }
+        if let Some(enabled) = fragment.fastcgi {
+            self.fastcgi = enabled;
         }
         if let Some(local_static) = fragment.local_static {
             self.local_static = local_static;

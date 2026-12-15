@@ -93,6 +93,12 @@ pub(crate) fn native_php_response_plan(
         php.max_response_bytes.as_u64(),
         php.max_response_header_bytes.as_u64(),
     )?;
+    // Connection-nominated fields can hide cache directives during filtering.
+    let cache_forbidden = parsed.headers.len() > 256
+        || parsed
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("connection"));
     let connection_values = parsed
         .headers
         .iter()
@@ -155,6 +161,7 @@ pub(crate) fn native_php_response_plan(
         intercept_status,
         offload,
         expiry_hint,
+        cache_forbidden,
     })
 }
 

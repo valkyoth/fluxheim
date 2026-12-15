@@ -57,6 +57,9 @@ mod header_policy_tests;
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
 #[path = "native_http1_route_proxy_tests/header_tls.rs"]
 mod header_tls;
+#[cfg(feature = "php-fpm")]
+#[path = "native_http1_route_proxy_tests/php_cache.rs"]
+mod php_cache;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]
 mod php_fpm_tests;
 #[cfg(feature = "php-fpm")]

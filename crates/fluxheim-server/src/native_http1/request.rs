@@ -26,6 +26,8 @@ pub struct NativeHttp1RequestBody {
     bytes: Vec<u8>,
     pub(crate) grpc: Option<Box<crate::native_grpc_stream::Incoming>>,
     admission: Option<NativeRequestBodyReservation>,
+    #[cfg(feature = "php-fpm")]
+    pub(crate) php_cache_bypass: Option<&'static str>,
     #[cfg(test)]
     capacity_replacements: usize,
 }
@@ -36,6 +38,8 @@ impl NativeHttp1RequestBody {
         Self {
             bytes: Vec::new(),
             admission: None,
+            #[cfg(feature = "php-fpm")]
+            php_cache_bypass: None,
             grpc: None,
             #[cfg(test)]
             capacity_replacements: 0,
@@ -47,6 +51,8 @@ impl NativeHttp1RequestBody {
         Self {
             bytes: body,
             admission: None,
+            #[cfg(feature = "php-fpm")]
+            php_cache_bypass: None,
             grpc: None,
             #[cfg(test)]
             capacity_replacements: 0,

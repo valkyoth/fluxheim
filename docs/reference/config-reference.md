@@ -2893,6 +2893,13 @@ local Podman/OpenBao runtime.
 the storage-bin backend with local-key and OpenBao Transit encryption. See
 `docs/guides/cache-encryption.md` for key setup and rotation guidance.
 
+`fastcgi = true` selects [PHP page caching](../guides/php.md#cache-public-php-pages)
+on an enabled PHP vhost or route with its own enabled cache. It defaults to
+false. Use a positive `status_ttls` for 200 only, include GET, keep method,
+host and path keys, and select the public content types to store. The PHP path
+always bypasses cookies, credentials, query strings and request bodies. The
+WordPress preset alone does not turn it on.
+
 `local_static` is disabled by default. When set to `true`, the same cache
 policy may also store local `[web]`, `[vhosts.web]`, and route-scoped
 `[vhosts.routes.web]` file responses. Local static caching is opt-in because it

@@ -96,6 +96,11 @@ impl NativeProxySnapshot {
             Some(format!("method {} is not cacheable", request.method))
         } else if !safe_path {
             Some("request path is not safe for cache lookup".to_owned())
+        } else if cache_config.fastcgi {
+            Some(
+                "FastCGI pages require live PHP resolution; offline preview is unavailable"
+                    .to_owned(),
+            )
         } else if !supported {
             Some("selected action has no supported proxy cache".to_owned())
         } else if rewritten {

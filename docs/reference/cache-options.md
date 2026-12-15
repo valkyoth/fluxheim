@@ -19,6 +19,7 @@ configuration fragment replace the supplied field; do not assume list append.
 | --- | --- | --- |
 | `enabled` | `false` | Activate cache policy; needs a compiled cache feature and at least one enabled tier |
 | `local_static` | `false` | Include local web files; native support requires memory enabled and disk disabled |
+| `fastcgi` | `false` | [Cache public PHP pages](../guides/php.md#cache-public-php-pages) in a PHP vhost or route. GET only, explicit positive 200 TTL, memory and/or disk. Not a static or proxy cache. |
 | `preset` | none | `preset = "wordpress"` adds WordPress bypasses; not page-cache activation |
 | `methods` | `["GET", "HEAD"]` | Request methods considered; native proxy HEAD still bypasses |
 | `content_types` | See below | Response MIME allowlist for 200 responses, e.g. `["image/*", "text/css"]` |

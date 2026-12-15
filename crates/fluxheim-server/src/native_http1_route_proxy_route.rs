@@ -266,6 +266,24 @@ impl NativeHttp1RouteProxyRoute {
         inherited_compression: Option<&fluxheim_config::CompressionConfig>,
         #[cfg_attr(not(feature = "php-fpm"), allow(unused_variables))] vhost_name: &str,
     ) -> Result<Self, NativeHttp1RouteProxyConfigError> {
+        Self::from_config_with_identity(
+            route,
+            proxy,
+            base_headers,
+            inherited_compression,
+            vhost_name,
+            None,
+        )
+    }
+
+    pub(crate) fn from_config_with_identity(
+        route: &fluxheim_config::RouteConfig,
+        proxy: Option<NativeHttp1Proxy>,
+        base_headers: &HeaderPolicyConfig,
+        inherited_compression: Option<&fluxheim_config::CompressionConfig>,
+        #[cfg_attr(not(feature = "php-fpm"), allow(unused_variables))] vhost_name: &str,
+        #[cfg_attr(not(feature = "php-fpm"), allow(unused_variables))] identity: Option<&[u8; 32]>,
+    ) -> Result<Self, NativeHttp1RouteProxyConfigError> {
         if native_route_cache_policy_blocked(route) {
             return Err(NativeHttp1RouteProxyConfigError::Proxy(
                 NativeHttp1ProxyConfigError::CachePolicy,
@@ -311,6 +329,9 @@ impl NativeHttp1RouteProxyRoute {
                         vhost_name,
                         &route.name,
                         php,
+                        route.cache.as_ref(),
+                        Some(&route.name),
+                        identity,
                     )?
                     .ok_or(NativeHttp1RouteProxyConfigError::MissingRouteAction)?,
                 ))

@@ -177,6 +177,12 @@ impl NativeHttp1RouteProxy {
                         ));
                     }
                 }
+                #[cfg(feature = "php-fpm")]
+                if let crate::native_http1_route_action::NativeHttp1RouteAction::PhpFpm(php) =
+                    &route.action
+                {
+                    php.preserve_cache_bypass(&mut request);
+                }
                 let captures = route.matcher.captures(&path);
                 let rewrite_policy = NativeRouteRewritePolicy::new(
                     &captures,
@@ -258,6 +264,7 @@ impl NativeHttp1RouteProxy {
             }
             #[cfg(feature = "php-fpm")]
             if let Some(php) = &self.fallback_php {
+                php.preserve_cache_bypass(&mut request);
                 let cors_origin = self
                     .fallback_response_headers
                     .cors_response_origin(&request);

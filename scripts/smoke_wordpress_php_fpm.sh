@@ -133,7 +133,7 @@ curl -sSfL https://wordpress.org/latest.tar.gz -o "$tmp/wordpress.tar.gz"
 if [ -n "${FLUXHEIM_BIN:-}" ]; then
     fluxheim_bin="$FLUXHEIM_BIN"
 else
-    cargo build --quiet --no-default-features --features profile-web-server,php-fpm
+    cargo build --locked --quiet --no-default-features --features profile-web-server,php-fpm,cache
     fluxheim_bin="${CARGO_TARGET_DIR:-target}/debug/fluxheim"
 fi
 
@@ -305,6 +305,23 @@ deny_dotfiles = true
 enabled = false
 EOF
 
+    cat >> "$config" <<EOF
+
+[vhosts.cache]
+enabled = true
+fastcgi = true
+preset = "wordpress"
+content_types = ["text/html"]
+status_ttls = { "200" = 60 }
+status_header = "x-page-cache"
+status_reason_header = "x-page-cache-reason"
+max_object_bytes = "2MiB"
+
+[vhosts.cache.memory]
+enabled = true
+max_size_bytes = "8MiB"
+EOF
+
     "$fluxheim_bin" --config "$config" --validate-config
 
     podman network create "$network" >/dev/null
@@ -382,6 +399,16 @@ EOF
         exit 1
     fi
 
+    for expected in MISS HIT; do
+        curl_wp -f -D "$mode_tmp/site-$expected.headers" -o "$mode_tmp/site-$expected.html" "$base_url/"
+        if ! grep -qi "^x-page-cache: $expected[[:space:]]*$" "$mode_tmp/site-$expected.headers"; then
+            echo "wordpress php-fpm smoke ($smoke_mode) failed: expected anonymous $expected" >&2
+            grep -i '^x-page-cache' "$mode_tmp/site-$expected.headers" >&2 || true
+            exit 1
+        fi
+    done
+    cmp "$mode_tmp/site-MISS.html" "$mode_tmp/site-HIT.html"
+
     login_get_status="$(
         curl_wp \
             -c "$cookie_jar" \
@@ -448,6 +475,18 @@ EOF
         echo "wordpress php-fpm smoke ($smoke_mode) failed: admin page did not include logged-in controls" >&2
         exit 1
     fi
+
+    curl_wp -f -b "$cookie_jar" -D "$mode_tmp/private.headers" -o "$mode_tmp/private.html" "$base_url/"
+    for page in login-get login-post admin private; do
+        if ! grep -qi '^x-page-cache: BYPASS[[:space:]]*$' "$mode_tmp/$page.headers"; then
+            echo "wordpress php-fpm smoke ($smoke_mode) failed: expected $page BYPASS" >&2
+            exit 1
+        fi
+    done
+    curl_wp -f -D "$mode_tmp/after.headers" -o "$mode_tmp/after.html" "$base_url/"
+    grep -qi '^x-page-cache: HIT[[:space:]]*$' "$mode_tmp/after.headers"
+    cmp "$mode_tmp/site-MISS.html" "$mode_tmp/after.html"
+    echo "wordpress php-fpm smoke ($smoke_mode): anonymous MISS/HIT, login and admin BYPASS: ok"
 
     if [ "$smoke_mode" = "managed-respawn" ]; then
         managed_pid_file=""

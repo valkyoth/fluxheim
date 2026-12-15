@@ -147,17 +147,21 @@ impl FluxProxy {
             &selection.vhost_name,
             selection.route_name.as_deref(),
         );
-        let cache_key =
-            fluxheim_cache::image_cache_key(&scoped_cache, &cache_request).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    if selection.route_name.is_some() {
-                        "request is not eligible for this route cache policy"
-                    } else {
-                        "request is not eligible for this vhost cache policy"
-                    },
-                )
-            })?;
+        let cache_key = if scoped_cache.fastcgi {
+            fluxheim_cache::fastcgi_cache_key(&scoped_cache, &cache_request)
+        } else {
+            fluxheim_cache::image_cache_key(&scoped_cache, &cache_request)
+        }
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                if selection.route_name.is_some() {
+                    "request is not eligible for this route cache policy"
+                } else {
+                    "request is not eligible for this vhost cache policy"
+                },
+            )
+        })?;
         let key = cache_key.as_str();
         let memory_purged = fluxheim_server::purge_native_memory_cache_primary(
             &selection.vhost_name,

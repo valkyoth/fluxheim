@@ -6,6 +6,17 @@ from smoke_php_examples import EXTERNAL, MANAGED, ROOT, prepare
 
 
 class PhpExamplesTests(unittest.TestCase):
+    def test_page_cache_is_a_separate_explicit_fragment(self):
+        fragment = (ROOT / "examples/php/page-cache.toml").read_text()
+        for example in (EXTERNAL, MANAGED):
+            with self.subTest(example=example.name):
+                site = tomllib.loads(example.read_text() + "\n" + fragment)["vhosts"][0]
+                cache = site["cache"]
+                self.assertTrue(site["php"]["enabled"] and cache["enabled"] and cache["fastcgi"])
+                self.assertEqual(cache["status_ttls"], {"200": 60})
+                self.assertIn("text/html", cache["content_types"])
+                self.assertTrue(cache["memory"]["enabled"] and cache["lock"]["enabled"])
+
     def test_external_renderer_only_changes_loopback_ports(self):
         original = tomllib.loads(EXTERNAL.read_text())
         rendered = tomllib.loads(prepare(EXTERNAL.read_text(), 18080, 19000))

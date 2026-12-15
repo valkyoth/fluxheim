@@ -22,6 +22,21 @@ MANAGED = ROOT / "examples/php/managed.toml"
 PHP = """<?php
 header('Content-Type: application/json');
 header('Cache-Control: public, max-age=60');
+switch ($_SERVER['REQUEST_URI']) {
+    case '/sets-cookie': header('Set-Cookie: fixture=1'); break;
+    case '/private': header('Cache-Control: private, max-age=60'); break;
+    case '/no-store': header('Cache-Control: no-store'); break;
+    case '/no-cache': header('Cache-Control: no-cache'); break;
+    case '/uncacheable': header('X-Do-Not-Store: yes'); break;
+    case '/zero': header('X-Accel-Expires: 0'); break;
+    case '/zero-age': header('Cache-Control: max-age=0'); break;
+    case '/expire': header('Cache-Control: max-age=1'); break;
+    case '/bad-status': http_response_code(404); break;
+    case '/languages': header('Vary: Accept-Language'); break;
+    case '/star': header('Vary: *'); break;
+    case '/slow': usleep(200000); break;
+    case '/download': header('X-Accel-Redirect: /downloads/daily.txt'); break;
+}
 switch ($_GET['offload'] ?? '') {
     case 'accel':
         header('Content-Disposition: attachment; filename="daily.txt"');
@@ -316,10 +331,13 @@ max_size_bytes = "1MiB"
     assert result.returncode != 0 and b"cache policy" in result.stderr
     cached = replace_once(cached, '[vhosts.cache]\n', '[vhosts.cache]\nlocal_static = true\n')
     with gateway(root, cached, listen):
-        # documented contract: PHP responses never enter native proxy cache lookup/storage.
+        # Merely caching static files is not consent to cache a PHP page.
         first = json.loads(request(listen)[2])["counter"]
         second = json.loads(request(listen)[2])["counter"]
         assert second == first + 1
+
+    from smoke_php_cache import cache_checks
+    cache_checks(root, source, route, listen)
 
 
 def main():

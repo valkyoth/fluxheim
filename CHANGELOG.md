@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Added opt-in FastCGI page caching for public PHP responses. Set
+  `fastcgi = true` on an enabled PHP vhost or route cache, with a positive
+  200 TTL and a content-type allowlist. The PHP and WordPress presets alone
+  still do not activate caching. See [PHP page caching](docs/guides/php.md#cache-public-php-pages).
+
 - Support PHP file delivery via X-Accel-Redirect or X-Sendfile. Configure both
   offload_path_prefixes and offload_extensions before upgrading an application
   that emits either header: disabled or invalid transfers now return 502 instead

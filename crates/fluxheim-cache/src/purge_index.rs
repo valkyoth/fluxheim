@@ -336,6 +336,7 @@ pub fn cache_path_wildcard_matches(pattern: &str, path: &str) -> bool {
 pub fn cache_primary_component(primary_key: &str, name: &str) -> Option<String> {
     let mut rest = primary_key
         .strip_prefix("fluxheim-image-v1;")
+        .or_else(|| primary_key.strip_prefix("fluxheim-fastcgi-v1;"))
         .unwrap_or(primary_key);
     while !rest.is_empty() {
         let (component, after_component) = rest.split_once(':')?;

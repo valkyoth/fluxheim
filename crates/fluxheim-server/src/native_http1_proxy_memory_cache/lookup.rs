@@ -153,15 +153,17 @@ impl NativeProxyMemoryCache {
         request: &NativeHttp1Request,
         key_components: &[NativeProxyCacheKeyComponent],
     ) -> Option<String> {
-        let mut key = image_cache_key(
-            &self.config,
-            &CacheRequest {
-                method: request.method(),
-                host: native_request_header(request, "host"),
-                path: request.path(),
-                query: request.query(),
-            },
-        )
+        let input = CacheRequest {
+            method: request.method(),
+            host: native_request_header(request, "host"),
+            path: request.path(),
+            query: request.query(),
+        };
+        let mut key = if self.config.fastcgi {
+            fluxheim_cache::fastcgi_cache_key(&self.config, &input)
+        } else {
+            image_cache_key(&self.config, &input)
+        }
         .map(|key| key.as_str().to_owned())?;
         for component in key_components {
             append_cache_key_component(&mut key, component.label, component.value);

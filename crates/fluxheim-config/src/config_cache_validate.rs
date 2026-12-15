@@ -29,6 +29,97 @@ pub const MAX_CACHE_METHODS: usize = 16;
 pub const MAX_CACHE_STATUS_TTLS: usize = 128;
 const MAX_CACHE_STALE_IF_ERROR_STATUSES: usize = 100;
 
+impl CacheConfig {
+    pub fn validate_fastcgi(&self, php: Option<&crate::PhpConfig>) -> Result<(), ConfigError> {
+        if !self.fastcgi || !self.enabled {
+            return Ok(());
+        }
+        let invalid = |reason| ConfigError::InvalidPhpConfig {
+            field: "cache.fastcgi",
+            reason,
+        };
+        let Some(php) = php.filter(|php| php.enabled) else {
+            return Err(invalid("requires an enabled PHP action in this scope"));
+        };
+        if !self.has_enabled_tier()
+            || !self.methods.iter().any(|method| method == "GET")
+            || self.status_ttls.get(&200).copied().unwrap_or_default() == 0
+            || self.status_ttls.len() != 1
+            || self.default_status_ttl_secs.is_some()
+            || ![CacheKeyPart::Method, CacheKeyPart::Host, CacheKeyPart::Path]
+                .iter()
+                .all(|field| self.key_parts.contains(field))
+        {
+            return Err(invalid(
+                "enable a cache tier, include method, host and path keys, and set a positive status_ttls entry for 200 only",
+            ));
+        }
+        if self.local_static
+            || self.peer_fill.enabled
+            || self.range.enabled
+            || self.range.slice.enabled
+            || self.stale_if_error_secs.is_some()
+            || self.stale_while_revalidate_secs.is_some()
+            || self.allow_client_cache_refresh
+        {
+            return Err(invalid(
+                "does not support local_static, peer fill, ranges, stale reuse or client refresh",
+            ));
+        }
+        if self.ignore_origin_cache_headers
+            || php.ignore_origin_cache_headers
+            || self.vary_request_headers.len() >= MAX_CACHE_VARY_REQUEST_HEADERS
+            || self
+                .status_header
+                .as_ref()
+                .zip(self.status_reason_header.as_ref())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            || self
+                .vary_request_headers
+                .iter()
+                .any(|field| field.eq_ignore_ascii_case("x-fluxheim-fastcgi-context"))
+            || self
+                .hide_response_headers
+                .iter()
+                .chain(&php.hide_response_headers)
+                .chain(&self.status_header)
+                .chain(&self.status_reason_header)
+                .any(|field| {
+                    matches!(
+                        field.to_ascii_lowercase().as_str(),
+                        "set-cookie"
+                            | "connection"
+                            | "transfer-encoding"
+                            | "content-length"
+                            | "x-accel-redirect"
+                            | "x-accel-expires"
+                            | "x-sendfile"
+                            | "cache-control"
+                            | "pragma"
+                            | "vary"
+                            | "expires"
+                            | "age"
+                            | "date"
+                            | "content-type"
+                            | "content-encoding"
+                            | "content-range"
+                            | "location"
+                            | "www-authenticate"
+                    ) || self
+                        .no_store_response_headers
+                        .iter()
+                        .chain(self.no_store_response_header_values.keys())
+                        .any(|name| name.eq_ignore_ascii_case(field))
+                })
+        {
+            return Err(invalid(
+                "must honor origin cache and representation headers, retain no-store signals and leave one Vary slot for execution identity",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn validate_cache_config(
     cache: &CacheConfig,
     scope: &'static str,

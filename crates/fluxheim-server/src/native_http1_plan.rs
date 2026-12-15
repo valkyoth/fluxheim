@@ -1,8 +1,6 @@
 use fluxheim_config::{AccessPolicyConfig, Config, ProxyConfig, RouteConfig, VhostConfig};
 
-use crate::{
-    DownstreamHttp1Policy, NativeHttp1Proxy, NativeHttp1ProxyConfigError, NativeHttp1StaticWeb,
-};
+use crate::{DownstreamHttp1Policy, NativeHttp1Proxy, NativeHttp1ProxyConfigError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp1ProxyCandidate {
@@ -389,9 +387,12 @@ fn access_policy_native_supported(_access: &AccessPolicyConfig) -> bool {
     true
 }
 
-fn cache_enabled(cache: &fluxheim_config::CacheConfig) -> bool {
-    cache.enabled || cache.local_static
-}
+use crate::native_http1_route_cache_policy::{
+    native_cache_policy_enabled as cache_enabled,
+    native_route_cache_policy_blocked as route_cache_policy_blocked,
+    native_vhost_cache_policy_blocked as vhost_cache_policy_blocked,
+    root_native_cache_supported as root_cache_supported,
+};
 
 fn vhost_has_proxy_route(vhost: &VhostConfig) -> bool {
     vhost.routes.iter().any(|route| {
@@ -400,45 +401,6 @@ fn vhost_has_proxy_route(vhost: &VhostConfig) -> bool {
             .as_ref()
             .is_some_and(ProxyConfig::has_configured_upstream)
     })
-}
-
-fn vhost_cache_policy_blocked(vhost: &VhostConfig) -> bool {
-    if !cache_enabled(&vhost.cache) {
-        return false;
-    }
-    !vhost_cache_supported(vhost)
-}
-
-fn route_cache_policy_blocked(route: &RouteConfig) -> bool {
-    route.cache.as_ref().is_some_and(|cache| {
-        if !cache_enabled(cache) {
-            return false;
-        }
-        !route_cache_supported(route, cache)
-    })
-}
-
-fn root_cache_supported(config: &Config) -> bool {
-    (config.web.enabled() && NativeHttp1StaticWeb::cache_supported(&config.cache))
-        || (config.proxy.has_configured_upstream()
-            && NativeHttp1Proxy::proxy_cache_supported_for_proxy(&config.cache, &config.proxy))
-}
-
-fn vhost_cache_supported(vhost: &VhostConfig) -> bool {
-    (vhost.web.enabled() && NativeHttp1StaticWeb::cache_supported(&vhost.cache))
-        || (vhost.proxy.has_configured_upstream()
-            && NativeHttp1Proxy::proxy_cache_supported_for_proxy(&vhost.cache, &vhost.proxy))
-}
-
-fn route_cache_supported(route: &RouteConfig, cache: &fluxheim_config::CacheConfig) -> bool {
-    route
-        .web
-        .as_ref()
-        .is_some_and(|web| web.enabled() && NativeHttp1StaticWeb::cache_supported(cache))
-        || route.proxy.as_ref().is_some_and(|proxy| {
-            proxy.has_configured_upstream()
-                && NativeHttp1Proxy::proxy_cache_supported_for_proxy(cache, proxy)
-        })
 }
 
 fn compression_supported(compression: &fluxheim_config::CompressionConfig) -> bool {

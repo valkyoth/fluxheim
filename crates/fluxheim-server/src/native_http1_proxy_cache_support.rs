@@ -15,7 +15,9 @@ impl NativeHttp1Proxy {
         cache: &CacheConfig,
         proxy: &fluxheim_config::ProxyConfig,
     ) -> bool {
-        Self::proxy_cache_supported(cache) && native_slice_cache_supported_for_proxy(cache, proxy)
+        !cache.fastcgi
+            && Self::proxy_cache_supported(cache)
+            && native_slice_cache_supported_for_proxy(cache, proxy)
     }
 
     #[cfg(test)]
@@ -55,6 +57,9 @@ impl NativeHttp1Proxy {
         vhost: &str,
         route: Option<&str>,
     ) -> Result<(), crate::NativeHttp1ProxyConfigError> {
+        if cache.fastcgi {
+            return Err(crate::NativeHttp1ProxyConfigError::CachePolicy);
+        }
         #[cfg(feature = "auth-request")]
         if self.auth_request.as_ref().is_some_and(|auth| {
             !fluxheim_config::AuthRequestConfig::cache_compatible(auth.output_headers(), cache)

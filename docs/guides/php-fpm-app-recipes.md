@@ -83,8 +83,9 @@ WordPress's [NGINX guidance](https://developer.wordpress.org/advanced-administra
 contains additional restrictions, multisite rewrites and cache-plugin rules.
 Those are not automatically translated by a Fluxheim preset. In particular,
 [PHP download offload](php.md#php-downloads-and-expiry) requires explicit
-directory and extension lists. Do not enable a cache preset expecting WordPress
-pages to be cached, or assume WP Super Cache/W3TC file probing exists.
+directory and extension lists. For public pages, use the separate
+[FastCGI cache recipe](php.md#cache-public-php-pages). The WordPress preset alone
+does not cache pages or probe WP Super Cache/W3TC files.
 
 ### Database And Container Networking
 
@@ -317,11 +318,12 @@ applications have been installed and tested on this Fluxheim candidate.
 Developer layout smoke, using local installed PHP-FPM:
 
 ```sh
-cargo build --locked --bin fluxheim --features php-fpm
+cargo build --locked --bin fluxheim --no-default-features --features web,proxy,tls-rustls,php-fpm,cache
 python3 scripts/smoke_php_app_layouts.py
 ```
 
-Real WordPress and MariaDB container smoke:
+Real WordPress and MariaDB container smoke, including anonymous MISS/HIT
+and signed-in, login and admin bypass checks:
 
 ```sh
 FLUXHEIM_BIN="$PWD/target/debug/fluxheim" \
