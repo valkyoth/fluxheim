@@ -44,8 +44,9 @@ impl NativeHttp1RouteProxy {
     async fn admitted_response(&self, mut request: NativeHttp1Request) -> NativeHttp1Response {
         // Keep every acquired scope across early returns. The response owns the
         // permits through HTTP/1 writes, HTTP/2 flow control and streaming RPCs.
+        let head = request.method == "HEAD";
         let mut permits = Vec::new();
-        let response = async {
+        let mut response = async {
             let Some((path, query)) = request_path_and_query(&request) else {
                 return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                     .close_connection();
@@ -382,6 +383,10 @@ impl NativeHttp1RouteProxy {
                 NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
             )
         }.await;
+        // Local errors can return before the selected action handles HEAD.
+        if head {
+            response.suppress_head_body();
+        }
         response.with_admission(permits)
     }
 }

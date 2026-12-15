@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- PHP sites now restrict static files to public assets, including explicit
+  routes and overlapping web roots. Review `web.public_extensions` before
+  upgrading, especially for custom downloads, indexes and error pages.
+
 - Managed PHP-FPM pools now run the explicit `allowed_extensions` list.
   Review extra suffixes before upgrading: they can now execute. Keep `php`
   for the index and replace the process after changing managed extensions.

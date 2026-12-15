@@ -91,16 +91,64 @@ settings belong in the corresponding `directory_listing` table.
 | `root` | Absent | Directory containing public files. `root = "/srv/sites/example/public"`; a real existing directory is required at runtime |
 | `index_files` | `["index.html"]` | Ordered directory-index candidates. `index_files = ["index.html", "default.html"]`; first existing regular file wins. Nonempty list, at most 32 names; no nested paths, empty names, `.` or `..` |
 | `deny_dotfiles` | `true` | Reject requested path components beginning with `.` and hide dotfiles from listings. Set `false` only for a deliberately public tree; it is not a substitute for access control |
+| `public_extensions` | Absent | Allow only these static filename extensions. Example: `public_extensions = ["css", "png"]`. PHP sites have a restricted default; see below |
 | `cache_control` | `"public, max-age=60"` | Literal response header for files. Use `"no-store"` for content that must not be retained by clients/intermediaries; this does not grant authentication |
 | `expires` | Absent | Optional literal header value, not a duration. For example `expires = "Thu, 01 Jan 1970 00:00:00 GMT"`; no automatic date calculation or date-format validation, only header-safety validation |
 | `enabled` (listing) | `false` | Generate an HTML directory listing only when no configured index file is found |
 | `exact_size` | `false` | With `true`, show file byte counts. With `false`, show `-`, **not** a rounded/human-readable size. Directories show `-` |
 | `local_time` | `false` | With `true`, show the server's local time with UTC offset; otherwise GMT HTTP-date. This is not the browser's timezone |
 
-Configured index filenames are operator-selected: `deny_dotfiles` does not
+On an unrestricted static-only site, configured index filenames are
+operator-selected: `deny_dotfiles` does not
 filter that candidate list. Do not name a private `.secret` file as an index.
 Likewise, `index_files = ["index.php"]` in a static-only handler serves source,
 not executed PHP. Leave private material outside the root regardless of names.
+
+## Publishing Application Assets
+
+When a vhost runs PHP, all its static responses (including custom error
+pages) use an asset allowlist. It also applies on other vhosts whose
+canonical web root is the same directory as a PHP root, inside one or a
+parent of one. A separate static-only site with its own tree keeps the
+unrestricted default. Do not rely on detection across different mounts
+or filesystem aliases; configure an explicit list or separate the data.
+
+The default application list is `avif bmp css eot gif htm html ico jpeg jpg
+js mjs mp3 mp4 ogg otf pdf png svg ttf txt wav webm webp woff woff2`.
+To serve only images and PDFs from a reviewed download tree:
+
+```toml
+[[vhosts.routes]]
+name = "downloads"
+path_prefix = "/downloads/"
+strip_prefix = "/downloads"
+
+[vhosts.routes.web]
+root = "/srv/site/public-downloads"
+public_extensions = ["jpg", "png", "pdf"]
+```
+
+- A list replaces the defaults. Supply 0 to 64 distinct lowercase ASCII
+  alphanumeric suffixes of 1 to 32 bytes, without dots. An empty list
+  publishes no static files. Filenames match case-insensitively.
+- On a PHP site, an explicit `vhosts.web.public_extensions` is a ceiling:
+  routes and error pages inherit it and can only narrow it. To add ZIP
+  downloads when the vhost has a list, add `"zip"` there and to the desired
+  route list. The corresponding PHP execution list stays independent.
+- The final file relative to the web root is checked after decoding,
+  rewriting and index selection. A blocked index is not skipped to try the
+  next one. This check also applies to HEAD, ranges and cached files.
+  Restricted roots do not generate directory listings or serve hard links.
+- A restricted tree excludes dotfiles, backup names containing `~`, and
+  sensitive suffixes, even inside compound names such as `index.php.txt`.
+  Reserved suffixes are `php*`, `phtml pht phar inc env ini conf config key
+  pem sql sqlite sqlite3 log bak backup old orig save swp tmp dist disabled`.
+  On application trees, any configured PHP script suffix in the router is
+  also excluded, even when present in an explicit asset list.
+
+File extensions do not verify content. A renamed file can still contain
+private data or active HTML. Publish only trusted assets; use a separate
+origin and explicit access rules for untrusted uploads.
 
 ## Directories And Listings
 

@@ -30,6 +30,7 @@ pub struct StaticFileServer {
     root: PathBuf,
     index_files: Vec<String>,
     deny_dotfiles: bool,
+    publication: fluxheim_config::config_web::StaticPublication,
     directory_listing: crate::config::DirectoryListingConfig,
     #[cfg_attr(not(feature = "proxy"), allow(dead_code))]
     cache_control: String,
@@ -92,6 +93,8 @@ impl StaticFileServer {
             root,
             index_files: config.index_files.clone(),
             deny_dotfiles: config.deny_dotfiles,
+            publication: fluxheim_config::config_web::StaticPublication::from_config(config)
+                .map_err(io::Error::other)?,
             directory_listing: config.directory_listing.clone(),
             cache_control: config.cache_control.clone(),
             expires: config.expires.clone(),
@@ -195,7 +198,7 @@ impl StaticFileServer {
                 }
             }
 
-            if self.directory_listing.enabled {
+            if self.directory_listing.enabled && !self.publication.restricted() {
                 return self.directory_listing(&canonical);
             }
 
@@ -212,6 +215,9 @@ impl StaticFileServer {
         let Some(relative) = SafeRelativePath::from_rooted(&self.root, candidate) else {
             return Ok(None);
         };
+        if !self.publication.allows(&relative.as_path()) {
+            return Ok(None);
+        }
 
         let expected = self.root.join(relative.as_path());
         let canonical = match candidate.canonicalize() {

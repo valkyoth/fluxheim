@@ -24,6 +24,8 @@ use crate::response_retention::acquire_static_response_retention;
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
 mod delivery;
+#[cfg(feature = "php-fpm")]
+pub(crate) mod publication;
 #[path = "native_http1_static_web_resolve.rs"]
 mod resolve;
 #[cfg(feature = "php-fpm")]
@@ -73,6 +75,7 @@ pub struct NativeHttp1StaticWeb {
     root: PathBuf,
     index_files: Vec<String>,
     deny_dotfiles: bool,
+    publication: fluxheim_config::config_web::StaticPublication,
     directory_listing: DirectoryListingConfig,
     cache_control: String,
     expires: Option<String>,
@@ -171,6 +174,8 @@ impl NativeHttp1StaticWeb {
             root,
             index_files: config.index_files.clone(),
             deny_dotfiles: config.deny_dotfiles,
+            publication: fluxheim_config::config_web::StaticPublication::from_config(config)
+                .map_err(io::Error::other)?,
             directory_listing: config.directory_listing.clone(),
             cache_control: config.cache_control.clone(),
             expires: config.expires.clone(),

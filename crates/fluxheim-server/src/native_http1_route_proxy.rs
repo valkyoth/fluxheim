@@ -455,7 +455,7 @@ impl NativeHttp1RouteProxy {
             routes.push(route);
         }
 
-        Ok(Self {
+        let proxy = Self {
             metrics_vhost: vhost.name.clone(),
             routes,
             fallback,
@@ -485,6 +485,16 @@ impl NativeHttp1RouteProxy {
                 .wasm_registry
                 .map(|registry| registry.hooks_for(&vhost.name, None))
                 .unwrap_or_default(),
-        })
+        };
+        #[cfg(feature = "php-fpm")]
+        let proxy = {
+            use crate::native_http1_static_web::publication::ApplicationRoots;
+            let applications = match context.applications {
+                Some(roots) => roots,
+                None => ApplicationRoots::new(std::slice::from_ref(vhost))?,
+            };
+            applications.apply(vhost, proxy)?
+        };
+        Ok(proxy)
     }
 }

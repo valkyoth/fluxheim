@@ -7,7 +7,7 @@ use crate::{
 pub(crate) struct NativeHttp1ProxyErrorPage {
     status: u16,
     path: String,
-    web: NativeHttp1StaticWeb,
+    pub(crate) web: NativeHttp1StaticWeb,
 }
 
 pub(crate) fn native_error_pages_from_config(

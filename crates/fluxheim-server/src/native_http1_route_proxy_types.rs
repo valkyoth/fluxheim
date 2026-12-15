@@ -48,6 +48,9 @@ pub struct NativeHttp1RouteProxy {
 
 #[derive(Clone)]
 pub(crate) struct NativeRouteProxyBuildContext<'a> {
+    #[cfg(feature = "php-fpm")]
+    pub(crate) applications:
+        Option<std::sync::Arc<crate::native_http1_static_web::publication::ApplicationRoots>>,
     pub(crate) cache_representation: Option<[u8; 32]>,
     pub(crate) base_headers: &'a HeaderPolicyConfig,
     pub(crate) inherited_compression: Option<&'a fluxheim_config::CompressionConfig>,
@@ -97,6 +100,8 @@ impl<'a> NativeRouteProxyBuildContext<'a> {
     ) -> Self {
         Self {
             cache_representation: None,
+            #[cfg(feature = "php-fpm")]
+            applications: None,
             base_headers,
             inherited_compression,
             policy,

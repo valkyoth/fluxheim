@@ -8,6 +8,10 @@ pub(super) fn format_route_error(
 ) -> std::fmt::Result {
     match error {
         ConfigError::EmptyWebRoot => write!(formatter, "web root cannot be empty"),
+        ConfigError::InvalidPublicExtension => write!(
+            formatter,
+            "web.public_extensions must contain distinct non-reserved lowercase alphanumeric extensions (1-32 bytes, no dot)"
+        ),
         ConfigError::EmptyIndexFiles => {
             write!(formatter, "at least one web index file is required")
         }

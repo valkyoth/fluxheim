@@ -255,13 +255,13 @@ publish arbitrary files from the static tree.
 A prefix static route is reasonable only for an entirely public, controlled
 asset tree. Never assume PHP execution-denial rules make that tree safe:
 
-**Current limitation:** a selected static action serves files as data and
-does not inherit php.deny_path_prefixes or allowed_extensions. The real-FPM
-layout smoke first gets 403 for /uploads/payload.php through PHP policy, then
-200 containing the literal source when a broad static route selects that file.
-This is a missing cross-action publication policy, not proof that static serving
-escaped its configured root. Do not put secrets or executable uploads in a
-broadly published tree.
+PHP sites have a separate [static asset policy](static-files.md#publishing-application-assets).
+For example, set `public_extensions = ["css"]` in the web block above.
+The layout smoke verifies that even a broader upload route denies PHP
+source, backup files and a PHP index, while a public asset is still
+readable. Execution-denial prefixes are not static ACLs: a public text file
+in an execution-disabled directory can still be downloaded. Keep source,
+uploads and database dumps outside the asset tree.
 
 An existing route ACL can deliberately deny an entire selected subtree:
 

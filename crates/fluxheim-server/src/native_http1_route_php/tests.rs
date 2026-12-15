@@ -75,6 +75,7 @@ pub(super) fn test_php_route(root: &Path) -> NativePhpFpmRoute {
         root: Some(root.to_path_buf()),
         index_files: vec!["index.php".to_owned()],
         deny_dotfiles: true,
+        public_extensions: None,
         directory_listing: fluxheim_config::DirectoryListingConfig::default(),
         cache_control: "private, no-store".to_owned(),
         expires: None,

@@ -479,6 +479,7 @@ impl Display for ConfigError {
             }
             Self::EmptyWebRoot
             | Self::EmptyIndexFiles
+            | Self::InvalidPublicExtension
             | Self::InvalidIndexFile { .. }
             | Self::EmptyVhostName
             | Self::EmptyVhostHosts { .. }

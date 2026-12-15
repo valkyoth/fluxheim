@@ -4429,7 +4429,13 @@ and reject duplicates case-insensitively.
 intended for canonical-host vhosts such as `www` to apex redirects. Do not
 combine it with an explicit fallback route on the same vhost.
 
-Static route actions support directory listing for repository-style file roots.
+Use `web.public_extensions = ["css", "js", "png"]` to publish only named
+static file types. A PHP vhost or a web root overlapping a PHP root gets
+the [application asset policy](../guides/static-files.md#publishing-application-assets)
+automatically. Explicit vhost lists limit application route and error-page
+lists. Restricted roots do not generate listings.
+
+Unrestricted static route actions support directory listing for repository-style file roots.
 Listings are disabled by default, index files still win when present, dotfiles
 remain denied when `deny_dotfiles = true`, symlink entries are skipped, and the
 generated HTML is sent with `cache-control: private, no-store`. Keep

@@ -58,6 +58,7 @@ class PhpExamplesTests(unittest.TestCase):
         route = vhost["routes"][0]
         self.assertEqual(route["path_exact"], "/assets/style.css")
         self.assertEqual(route["web"]["root"], "public-static")
+        self.assertEqual(route["web"]["public_extensions"], ["css"])
         self.assertNotIn("path_prefix", route)
         self.assertNotIn("methods", route)
         self.assertNotIn("strip_prefix", route)

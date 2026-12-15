@@ -74,6 +74,9 @@ mod php_identity;
 #[cfg(feature = "php-fpm")]
 #[path = "native_http1_route_proxy_tests/php_methods.rs"]
 mod php_methods;
+#[cfg(feature = "php-fpm")]
+#[path = "native_http1_route_proxy_tests/php_publication.rs"]
+mod php_publication;
 #[path = "native_http1_route_proxy_tests/protocol_request.rs"]
 mod protocol_request;
 #[path = "native_http1_route_proxy_tests/rate_concurrency.rs"]

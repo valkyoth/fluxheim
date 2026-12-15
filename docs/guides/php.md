@@ -302,11 +302,19 @@ root = "/srv/site/public"
 deny_path_prefixes = ["/private/", "/config.php"]
 ```
 
-These are script-name execution rules, not general HTTP path ACLs. A non-PHP
+These are script-name execution rules, not general HTTP path ACLs. A text
 file in `/private/` can still be served by a broad static root. Keep secrets
 outside public roots and expose only reviewed asset directories for flat-root
 applications. Directory listing is off by default; keep it off for applications.
 Application authentication and database security remain the application's job.
+
+**Upgrade:** check every static fallback, explicit asset route and custom
+error page against the [application asset list](static-files.md#publishing-application-assets).
+For example, to publish a ZIP release alongside a stylesheet, set
+`public_extensions = ["zip", "css"]` under that route's `web` section. List
+every intended type; this replaces the defaults. Do not add `zip` to
+`php.allowed_extensions`, which controls script execution. Move backups and
+private uploads out of the web root, including archives with public suffixes.
 
 ## Map A Separate Container Root
 

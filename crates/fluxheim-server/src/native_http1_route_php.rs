@@ -62,6 +62,10 @@ struct NativePhpErrorPage {
 }
 
 impl NativePhpFpmRoute {
+    pub(crate) fn error_webs(&mut self) -> impl Iterator<Item = &mut NativeHttp1StaticWeb> {
+        self.error_pages.iter_mut().map(|page| &mut page.web)
+    }
+
     pub(crate) fn from_config(
         scope: impl std::fmt::Display,
         vhost_name: &str,
@@ -91,6 +95,7 @@ impl NativePhpFpmRoute {
             root: Some(root.clone()),
             index_files: vec![config.index.clone()],
             deny_dotfiles: true,
+            public_extensions: None,
             directory_listing: fluxheim_config::DirectoryListingConfig::default(),
             cache_control: "private, no-store".to_owned(),
             expires: None,

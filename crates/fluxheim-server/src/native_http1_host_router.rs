@@ -256,6 +256,9 @@ impl NativeHttp1HostRouter {
         let wasm_registry = NativeWasmHookRegistry::from_config(config).map_err(|_| {
             NativeHttp1HostRouterConfigError::RouteProxy(NativeHttp1RouteProxyConfigError::Wasm)
         })?;
+        #[cfg(feature = "php-fpm")]
+        let applications =
+            crate::native_http1_static_web::publication::ApplicationRoots::new(&config.vhosts)?;
         let mut proxies = Vec::with_capacity(config.vhosts.len());
         let mut exact_hosts = HashMap::new();
         let mut wildcard_hosts = Vec::new();
@@ -269,6 +272,10 @@ impl NativeHttp1HostRouter {
                 &trusted_sources,
             );
             context.cache_representation = Some(cache_representation);
+            #[cfg(feature = "php-fpm")]
+            {
+                context.applications = Some(Arc::clone(&applications));
+            }
             #[cfg(feature = "wasm")]
             let context = context.with_wasm_registry(wasm_registry.as_ref());
             let proxy = Arc::new(route_proxy_from_config(

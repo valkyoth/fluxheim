@@ -546,6 +546,7 @@ pub enum ConfigError {
     },
     EmptyWebRoot,
     EmptyIndexFiles,
+    InvalidPublicExtension,
     InvalidIndexFile {
         file: String,
     },

@@ -15,7 +15,20 @@ pub(super) struct StaticPath {
 impl NativeHttp1StaticWeb {
     pub(super) fn resolve(&self, request_path: &str) -> io::Result<NativeStaticResolve> {
         Ok(match self.resolve_path(request_path)? {
-            NativeStaticResolve::Found(file) => NativeStaticResolve::Found(self.open_static(file)?),
+            NativeStaticResolve::Found(file) => {
+                if !file
+                    .path
+                    .strip_prefix(&self.root)
+                    .is_ok_and(|relative| self.publication.allows(relative))
+                {
+                    return Ok(NativeStaticResolve::Forbidden);
+                }
+                let opened = self.open_static(file)?;
+                if self.publication.restricted() && !opened.single_link()? {
+                    return Ok(NativeStaticResolve::Forbidden);
+                }
+                NativeStaticResolve::Found(opened)
+            }
             NativeStaticResolve::DirectoryListing(listing) => {
                 NativeStaticResolve::DirectoryListing(listing)
             }
@@ -98,7 +111,7 @@ impl NativeHttp1StaticWeb {
                     return Ok(NativeStaticResolve::Found(file));
                 }
             }
-            if self.directory_listing.enabled {
+            if self.directory_listing.enabled && !self.publication.restricted() {
                 return self.directory_listing(&canonical);
             }
             return Ok(NativeStaticResolve::NotFound);
@@ -148,14 +161,7 @@ impl NativeHttp1StaticWeb {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let file = self.open_static(target)?;
-        #[cfg(unix)]
-        let single_link = {
-            use std::os::unix::fs::MetadataExt;
-            file.handle.metadata()?.nlink() == 1
-        };
-        #[cfg(windows)]
-        let single_link = fluxheim_windows_security::regular_file_has_single_link(&file.handle)?;
-        if !single_link || file.len > limit.min(super::MAX_NATIVE_STATIC_BODY_BYTES) {
+        if !file.single_link()? || file.len > limit.min(super::MAX_NATIVE_STATIC_BODY_BYTES) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(file)
@@ -203,6 +209,18 @@ impl NativeHttp1StaticWeb {
                 local_time: self.directory_listing.local_time,
             },
         ))
+    }
+}
+
+impl NativeStaticFile {
+    fn single_link(&self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(self.handle.metadata()?.nlink() == 1)
+        }
+        #[cfg(windows)]
+        fluxheim_windows_security::regular_file_has_single_link(&self.handle)
     }
 }
 

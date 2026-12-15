@@ -6,6 +6,9 @@ use crate::config::{ConfigError, validate_config_list_len};
 use crate::config_header::validate_optional_header_value;
 use crate::config_path::validate_path;
 
+mod publication;
+pub use publication::StaticPublication;
+
 pub const MAX_WEB_INDEX_FILES: usize = 32;
 
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
@@ -17,6 +20,8 @@ pub struct WebConfig {
     pub index_files: Vec<String>,
     #[serde(default = "default_true")]
     pub deny_dotfiles: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_extensions: Option<Vec<String>>,
     #[serde(default)]
     pub directory_listing: DirectoryListingConfig,
     #[serde(default = "default_static_cache_control")]
@@ -31,6 +36,7 @@ pub struct WebConfigFragment {
     root: Option<PathBuf>,
     index_files: Option<Vec<String>>,
     deny_dotfiles: Option<bool>,
+    public_extensions: Option<Vec<String>>,
     directory_listing: Option<DirectoryListingConfigFragment>,
     cache_control: Option<String>,
     expires: Option<String>,
@@ -42,6 +48,7 @@ impl Default for WebConfig {
             root: None,
             index_files: default_index_files(),
             deny_dotfiles: true,
+            public_extensions: None,
             directory_listing: DirectoryListingConfig::default(),
             cache_control: default_static_cache_control(),
             expires: None,
@@ -59,6 +66,9 @@ impl WebConfig {
         }
         if let Some(deny_dotfiles) = fragment.deny_dotfiles {
             self.deny_dotfiles = deny_dotfiles;
+        }
+        if fragment.public_extensions.is_some() {
+            self.public_extensions = fragment.public_extensions;
         }
         if let Some(directory_listing) = fragment.directory_listing {
             self.directory_listing.merge(directory_listing);
@@ -90,6 +100,7 @@ impl WebConfig {
             return Err(ConfigError::EmptyWebRoot);
         }
         validate_path("web.root", self.root.as_deref())?;
+        publication::validate(self.public_extensions.as_deref())?;
         self.directory_listing.validate()?;
 
         if self.index_files.is_empty() {

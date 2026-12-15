@@ -35,6 +35,7 @@ path_exact = "/assets/style.css"
 
 [vhosts.routes.web]
 root = "public-static"
+public_extensions = ["css"]
 index_files = ["index.html"]
 deny_dotfiles = true
 
