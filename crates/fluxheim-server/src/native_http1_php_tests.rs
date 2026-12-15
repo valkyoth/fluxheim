@@ -98,8 +98,7 @@ fn php_resolved_name_must_match_local_file_and_allowed_extensions() {
 }
 
 #[test]
-fn php_zero_accel_expiry_currently_leaves_public_cache_control_contract_gap() {
-    // documented contract: stripping the control is not expiry-policy application.
+fn php_zero_accel_expiry_disables_storage() {
     let plan = native_php_response_plan(
         b"Content-Type: text/plain\r\nCache-Control: public, max-age=60\r\nX-Accel-Expires: 0\r\n\r\nbody",
         &php_config(),
@@ -107,7 +106,7 @@ fn php_zero_accel_expiry_currently_leaves_public_cache_control_contract_gap() {
     )
     .unwrap();
     assert!(plan.response.headers().iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("cache-control") && value == "public, max-age=60"
+        name.eq_ignore_ascii_case("cache-control") && value == "private, no-store"
     }));
     assert!(
         plan.response
@@ -368,8 +367,6 @@ fn native_php_response_plan_strips_owned_and_hidden_headers() {
               Connection: x-internal\r\n\
               X-Internal: secret\r\n\
               X-Powered-By: php\r\n\
-              X-Accel-Redirect: /private\r\n\
-              X-Sendfile: /private/file\r\n\
               X-Accel-Expires: 60\r\n\
               \r\n\
               hello",
@@ -390,8 +387,6 @@ fn native_php_response_plan_strips_owned_and_hidden_headers() {
         "connection",
         "x-internal",
         "x-powered-by",
-        "x-accel-redirect",
-        "x-sendfile",
         "x-accel-expires",
     ] {
         assert!(

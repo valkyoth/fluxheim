@@ -117,7 +117,7 @@ class DocumentationLayoutTests(unittest.TestCase):
         for phrase in ("not a whitelist", "Forwarding a header does not mean",
                        "not a fixed default name", "not commands on",
                        "does not cover every early error", "not a signature",
-                       "without native offload effect", "not implicit", "release acceptance"):
+                       "Requires both offload allowlists", "not implicit", "release acceptance"):
             self.assertIn(phrase, text)
         self.assertIn('href="docs/reference/supported-headers.md"', (ROOT / "README.md").read_text())
         for name in ("request-headers.md", "response-headers.md"):
@@ -134,7 +134,7 @@ class DocumentationLayoutTests(unittest.TestCase):
         self.assertNotIn("```toml\n[cloudflare]", guide)
         self.assertIn("../ideas/cloudflare-origin-support.md", features)
         for boundary in ("no\nCloudflare-specific module", "not a connection allowlist",
-                         "not a qualified Cloudflare", "not currently guaranteed",
+                         "not a qualified Cloudflare", "the address for access policy and generated fields before stripping",
                          "not proof of Cloudflare AOP", "have not\nbeen qualified"):
             self.assertIn(boundary, guide.replace("**", ""))
 

@@ -202,9 +202,9 @@ managed-cookie affinity can generate Set-Cookie. These are opt-in
 | `Grpc-Timeout` | RPC deadline | No dedicated native deadline contract; ordinary pass-through is not enforcement; [gRPC](../guides/grpc.md) |
 | `Status` | CGI response status | PHP response parser input, not a replacement for an HTTP status line supplied by a client; [PHP runtime](../guides/php-runtime-support.md) |
 | `Proxy` | HTTP proxy-environment assertion | Excluded from PHP HTTP_* translation; [PHP runtime](../guides/php-runtime-support.md) |
-| `X-Accel-Redirect` | Proposed internal file offload | Stripped from PHP replies without native offload effect; [PHP runtime](../guides/php-runtime-support.md) |
-| `X-Sendfile` | Proposed file offload | Stripped from PHP replies without native offload effect; [PHP runtime](../guides/php-runtime-support.md) |
-| `X-Accel-Expires` | Proposed offload/cache expiry | Stripped from PHP replies without native expiry effect; [PHP runtime](../guides/php-runtime-support.md) |
+| `X-Accel-Redirect` | PHP file delivery by root-relative URI | Requires both offload allowlists; [PHP downloads](../guides/php.md#php-downloads-and-expiry) |
+| `X-Sendfile` | PHP file delivery by absolute worker path | Maps from `fpm_root`; same allowlists; [PHP downloads](../guides/php.md#php-downloads-and-expiry) |
+| `X-Accel-Expires` | PHP freshness hint, not forwarded | Seconds or `@timestamp`; zero forces private, no-store; [PHP expiry](../guides/php.md#php-downloads-and-expiry) |
 
 ## Private Admin Operation Headers
 

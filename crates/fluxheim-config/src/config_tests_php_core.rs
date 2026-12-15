@@ -394,3 +394,42 @@ fn php_methods_default_and_narrow_allowlist_are_validated() {
         ));
     }
 }
+
+#[test]
+fn php_offload_needs_both_allowlists_and_never_uses_script_extensions() {
+    let mut php = crate::PhpConfig::default();
+    php.validate_offload().unwrap();
+    php.offload_path_prefixes = vec!["/store/downloads/".into()];
+    assert!(php.validate_offload().is_err());
+    php.offload_extensions = vec!["pdf".into(), "PNG".into()];
+    php.validate_offload().unwrap();
+    for prefix in [
+        "",
+        "/",
+        "/files",
+        "files/",
+        "//a/",
+        "/a//",
+        "/../",
+        "/.hidden/",
+        "/x%2f/",
+    ] {
+        php.offload_path_prefixes = vec![prefix.into()];
+        assert!(php.validate_offload().is_err(), "{prefix}");
+    }
+    php.offload_path_prefixes = vec!["/pub/".into(); 33];
+    assert!(php.validate_offload().is_err());
+    php.offload_path_prefixes.truncate(1);
+    php.allowed_extensions = vec!["app".into()];
+    for ext in [
+        "", "Php", "php7", "phAr", "phtml", "APP", ".pdf", "*", "exe/",
+    ] {
+        php.offload_extensions = vec![ext.into()];
+        assert!(php.validate_offload().is_err(), "{ext}");
+    }
+    php.offload_extensions = vec!["zip".into(), "ZIP".into()];
+    assert!(php.validate_offload().is_err());
+    php.offload_extensions.truncate(1);
+    php.offload_path_prefixes.clear();
+    assert!(php.validate_offload().is_err());
+}

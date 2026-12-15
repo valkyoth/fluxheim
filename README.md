@@ -130,6 +130,7 @@ Native HTTP retry and latency policies have explicit replay and measurement
 | PHP/FastCGI with externally managed pools | ✅ | [PHP deployment](docs/guides/php.md) |
 | Managed PHP-FPM: static, dynamic and ondemand pools | Unix only | [Managed PHP-FPM](docs/guides/php.md#let-fluxheim-start-php-fpm) |
 | Front-controller routing and mixed static/PHP sites | Documented routing limits | [PHP routing](docs/guides/php.md#understand-request-routing) |
+| PHP download offload and expiry headers | File delivery opt-in | [PHP downloads](docs/guides/php.md#php-downloads-and-expiry) |
 | PHP request-body replay and application recipes | Collected ingress; documented memory limits | [PHP runtime](docs/guides/php-runtime-support.md) |
 | PHP container images with application extensions | ✅ | [PHP images and prerequisites](docs/guides/php-runtime-support.md) |
 | Sandboxed Wasm access, headers, routing and cache policy hooks | ✅ | [Wasm](docs/guides/wasm-extensibility.md) |

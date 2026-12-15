@@ -68,7 +68,9 @@ stderr_max_bytes = "2KiB"
 # stderr_failure_patterns = ["PHP Fatal error:"]
 # Remove selected headers emitted by PHP before the response is sent.
 hide_response_headers = ["x-powered-by"]
-# Removes PHP cache headers; native offload/expiry controls are not integrated.
+# Removes PHP cache headers. File offload is disabled unless both lists are set:
+# offload_path_prefixes = ["/downloads/"]
+# offload_extensions = ["zip", "pdf"]
 # ignore_origin_cache_headers = false
 # Convert selected PHP error statuses into Fluxheim-generated error responses.
 intercept_error_statuses = []

@@ -82,9 +82,9 @@ vhost PHP fallback, as demonstrated below.
 WordPress's [NGINX guidance](https://developer.wordpress.org/advanced-administration/server/web-server/nginx/)
 contains additional restrictions, multisite rewrites and cache-plugin rules.
 Those are not automatically translated by a Fluxheim preset. In particular,
-native PHP response caching and X-Accel/X-Sendfile offload remain open gaps
-the documented limitation. Do not enable a cache preset expecting WordPress pages to be
-cached, or assume WP Super Cache/W3TC file probing exists.
+[PHP download offload](php.md#php-downloads-and-expiry) requires explicit
+directory and extension lists. Do not enable a cache preset expecting WordPress
+pages to be cached, or assume WP Super Cache/W3TC file probing exists.
 
 ### Database And Container Networking
 

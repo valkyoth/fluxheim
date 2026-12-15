@@ -24,8 +24,11 @@ omit optional values rather than writing TOML null.
 | `resolve_root_symlink` | `false` | Permit a trusted final root symlink, not symlinked parent traversal. |
 | `fpm_root` | Unset | Backend-visible root for CGI path translation; local checks still use root. |
 | `index` | `"index.php"` | Plain filename ending in `.php`, no directory path. |
+| `allowed_methods` | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | List the methods accepted by this PHP action. Use unique uppercase names; list HEAD explicitly if wanted. |
 | `allowed_extensions` | `["php"]` | 1-16 plain names, ASCII alphanumeric/underscore/hyphen, no leading dot or case-insensitive duplicates. Managed FPM still only permits `.php`. |
-| `deny_path_prefixes` | `[]` | Up to 128 safe absolute URI prefixes denying PHP execution, not a static-file deny list. |
+| `deny_path_prefixes` | `[]` | Up to 128 safe absolute URI prefixes denying PHP execution and PHP offload, not a static-file deny list. |
+| `offload_path_prefixes` | `[]` | Up to 32 non-root directories such as `"/downloads/"`; configure with offload extensions. |
+| `offload_extensions` | `[]` | Up to 32 distinct non-script extensions such as `"pdf"`, no leading dot. Both lists are required to enable delivery. |
 | `try_files` | `"front-controller"` | `front-controller`/`wordpress` fallback to index; `strict` rejects missing PHP scripts. |
 | `path_info` | `"disabled"` | `split` permits safe suffixes after a script; `strict` is an alias for split. |
 | `server_port` | Unset | Nonzero CGI port override; otherwise explicit Host port, then 443/80 according to downstream TLS. |
@@ -34,8 +37,8 @@ omit optional values rather than writing TOML null.
 | `params` | `{}` | Custom literal CGI map: at most 128 entries, names up to 128 bytes, values up to 16 KiB. Core CGI, HTTP_*, PHP_VALUE and PHP_ADMIN_VALUE cannot be overridden. |
 | `fpm` | Default nested table | Configure one external endpoint mode or a managed pool below. |
 
-See the [routing limitations](../guides/php.md#open-native-runtime-gaps) for
-direct/fallback method differences and directory CGI/redirect behavior. Relative
+See [PHP routing](../guides/php.md#understand-request-routing) for
+method restrictions and directory CGI/redirect behavior. Relative
 configuration paths are resolved during config loading; they are not relative
 to a browser URL. Examples use absolute paths to avoid deployment ambiguity.
 
@@ -74,7 +77,8 @@ For example, append a static failure page using
 `[[vhosts.php.error_pages]]` followed by `[vhosts.php.error_pages.web]` as shown
 in the [response policy example](../guides/php-runtime-support.md#response-policy-and-errors).
 Do not assume that all early transport failures reach error-page interception.
-Offload/expiry headers and FastCGI caching remain open the documented limitation gaps.
+See [PHP downloads and expiry](../guides/php.md#php-downloads-and-expiry)
+for file selection, limits, and cache-control precedence.
 
 ## FPM Endpoint, Pool And Retry Settings
 

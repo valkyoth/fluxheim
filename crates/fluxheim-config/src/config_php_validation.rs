@@ -120,6 +120,64 @@ pub fn validate_php_deny_path_prefixes(prefixes: &[String]) -> Result<(), Config
     Ok(())
 }
 
+impl crate::PhpConfig {
+    pub fn validate_offload(&self) -> Result<(), ConfigError> {
+        let prefixes = &self.offload_path_prefixes;
+        let extensions = &self.offload_extensions;
+        if prefixes.is_empty() && extensions.is_empty() {
+            return Ok(());
+        }
+        let mut seen = BTreeSet::new();
+        if prefixes.is_empty()
+            || prefixes.len() > 32
+            || prefixes.iter().any(|prefix| {
+                prefix.len() > 512
+                    || !prefix.starts_with('/')
+                    || !prefix.ends_with('/')
+                    || prefix.len() < 3
+                    || !seen.insert(prefix)
+                    || prefix.trim_matches('/').split('/').any(|segment| {
+                        segment.is_empty()
+                            || segment.starts_with('.')
+                            || segment.ends_with('.')
+                            || !segment.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                            })
+                    })
+                    || prefix.contains("//")
+            })
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.offload_path_prefixes",
+                reason: "use 1-32 unique directory prefixes like /downloads/ with plain ASCII names",
+            });
+        }
+        let mut seen = BTreeSet::new();
+        if extensions.is_empty()
+            || extensions.len() > 32
+            || extensions.iter().any(|ext| {
+                let lower = ext.to_ascii_lowercase();
+                ext.is_empty()
+                    || ext.len() > 16
+                    || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                    || lower.starts_with("php")
+                    || matches!(lower.as_str(), "phtml" | "phar" | "pht")
+                    || self
+                        .allowed_extensions
+                        .iter()
+                        .any(|script| script.eq_ignore_ascii_case(ext))
+                    || !seen.insert(lower)
+            })
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.offload_extensions",
+                reason: "use 1-32 unique non-script file extensions without dots",
+            });
+        }
+        Ok(())
+    }
+}
+
 pub fn validate_php_stderr_failure_patterns(patterns: &[String]) -> Result<(), ConfigError> {
     if patterns.len() > MAX_PHP_STDERR_FAILURE_PATTERNS {
         return Err(ConfigError::InvalidPhpConfig {

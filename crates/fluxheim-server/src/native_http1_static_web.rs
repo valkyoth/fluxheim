@@ -23,6 +23,7 @@ use crate::native_http1_php::{NativePhpScriptResolution, NativePhpScriptResolve}
 use crate::response_retention::acquire_static_response_retention;
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
+mod delivery;
 #[path = "native_http1_static_web_resolve.rs"]
 mod resolve;
 #[cfg(feature = "php-fpm")]
@@ -257,40 +258,7 @@ impl NativeHttp1StaticWeb {
             return Some(response);
         }
         match resolved {
-            NativeStaticResolve::Found(file) => {
-                let bytes = with_static_conditions(request, |conditions| {
-                    self.file_response_reservation_bytes(request, &file, conditions, true)
-                })?;
-                let Ok(retention) = acquire_static_response_retention(bytes).await else {
-                    return Some(static_response_capacity_unavailable());
-                };
-                let Ok(blocking_permit) =
-                    try_acquire_request_blocking_work(NativeBlockingWorkClass::Static)
-                else {
-                    return Some(static_response_capacity_unavailable());
-                };
-                let web = self.clone();
-                let request = request.metadata_snapshot();
-                match tokio::task::spawn_blocking(move || {
-                    let _blocking_permit = blocking_permit;
-                    web.cached_file_response(&request, &file)
-                })
-                .await
-                {
-                    Ok(response) => Some(response.with_retention(retention)),
-                    Err(error) => {
-                        log::error!(target: "fluxheim::native_http1", "static response task failed: {error}");
-                        Some(
-                            NativeHttp1Response::new(
-                                500,
-                                "Internal Server Error",
-                                b"internal error\n",
-                            )
-                            .close_connection(),
-                        )
-                    }
-                }
-            }
+            NativeStaticResolve::Found(file) => self.serve_opened_file(request, file).await,
             NativeStaticResolve::DirectoryListing(listing) => {
                 let Ok(retention) =
                     acquire_static_response_retention(MAX_NATIVE_STATIC_BODY_BYTES as usize).await

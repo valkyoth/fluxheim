@@ -8,6 +8,9 @@ use tokio::sync::Semaphore;
 #[cfg(test)]
 #[path = "native_http1_route_php/metrics_tests.rs"]
 mod metrics_tests;
+mod offload;
+#[cfg(test)]
+mod offload_tests;
 mod paths;
 
 use crate::native_http1_php::{
@@ -65,9 +68,12 @@ impl NativePhpFpmRoute {
         if !config.enabled {
             return Ok(None);
         }
-        config.validate_allowed_methods().map_err(|_| {
-            NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
-        })?;
+        config
+            .validate_allowed_methods()
+            .and_then(|_| config.validate_offload())
+            .map_err(|_| {
+                NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
+            })?;
         let scope = scope.to_string();
         let root = native_php_root(&scope, config).map_err(|_| {
             NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
@@ -254,15 +260,13 @@ impl NativePhpFpmRoute {
         {
             Ok(NativePhpResponsePlan {
                 response,
-                intercept_status: None,
-            }) => response,
-            Ok(NativePhpResponsePlan {
-                response,
                 intercept_status: Some(status),
+                ..
             }) => self
                 .error_page_response(&request, status)
                 .await
                 .unwrap_or(response),
+            Ok(plan) => self.finish_response(&request, plan).await,
             Err(error) => {
                 log::warn!(target: "fluxheim::native_http1", "native php-fpm request failed: {error}");
                 NativeHttp1Response::new(502, "Bad Gateway", b"php-fpm failed\n").close_connection()

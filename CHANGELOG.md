@@ -11,6 +11,12 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Support PHP file delivery via X-Accel-Redirect or X-Sendfile. Configure both
+  offload_path_prefixes and offload_extensions before upgrading an application
+  that emits either header: disabled or invalid transfers now return 502 instead
+  of the PHP body. X-Accel-Expires now controls bounded freshness and zero
+  forces private, no-store.
+
 - Preserve public directory queries on PHP redirects. FastCGI now receives
   the selected script's full name, including nested indexes, split path info
   and the worker's document root. Missing PHP scripts do not fall through to

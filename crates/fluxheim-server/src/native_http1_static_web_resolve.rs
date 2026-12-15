@@ -134,6 +134,33 @@ impl NativeHttp1StaticWeb {
         }))
     }
 
+    #[cfg(feature = "php-fpm")]
+    pub(super) fn resolve_php_download(
+        &self,
+        path: &str,
+        limit: u64,
+    ) -> io::Result<NativeStaticFile> {
+        // An internal file transfer must never select an index, listing or redirect.
+        let NativeStaticResolve::Found(target) = self.resolve_path(path)? else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        if target.directory_index {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let file = self.open_static(target)?;
+        #[cfg(unix)]
+        let single_link = {
+            use std::os::unix::fs::MetadataExt;
+            file.handle.metadata()?.nlink() == 1
+        };
+        #[cfg(windows)]
+        let single_link = fluxheim_windows_security::regular_file_has_single_link(&file.handle)?;
+        if !single_link || file.len > limit.min(super::MAX_NATIVE_STATIC_BODY_BYTES) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
+    }
+
     fn open_static(&self, file: StaticPath) -> io::Result<NativeStaticFile> {
         let handle = super::response::open_static_body_file(&self.root, &file.path)?;
         let metadata = handle.metadata()?;

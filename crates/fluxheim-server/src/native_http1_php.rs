@@ -18,7 +18,7 @@ use sanitization::SecretVec;
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
 mod response;
-pub(crate) use response::native_php_response_plan;
+pub(crate) use response::{NativePhpOffload, native_php_response_plan};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct NativePhpRequestPlan {
@@ -34,6 +34,8 @@ pub(crate) struct NativePhpRequestPlan {
 pub(crate) struct NativePhpResponsePlan {
     pub(crate) response: NativeHttp1Response,
     pub(crate) intercept_status: Option<u16>,
+    pub(crate) offload: Option<NativePhpOffload>,
+    pub(crate) expiry_hint: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

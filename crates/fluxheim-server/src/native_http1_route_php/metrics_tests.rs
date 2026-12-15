@@ -32,7 +32,7 @@ impl crate::NativePhpMetricsRecorder for Recorder {
     }
 }
 
-fn request(method: &str) -> NativeHttp1Request {
+pub(super) fn request(method: &str) -> NativeHttp1Request {
     NativeHttp1Request {
         method: method.to_owned(),
         peer_addr: None,

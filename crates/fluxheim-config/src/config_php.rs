@@ -73,6 +73,10 @@ pub struct PhpConfig {
     pub allowed_extensions: Vec<String>,
     #[serde(default)]
     pub deny_path_prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offload_path_prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offload_extensions: Vec<String>,
     #[serde(default = "default_php_request_timeout_secs")]
     pub request_timeout_secs: u64,
     #[serde(default = "default_php_max_in_flight")]
@@ -132,6 +136,8 @@ impl Default for PhpConfig {
             allowed_methods: default_php_allowed_methods(),
             allowed_extensions: default_php_allowed_extensions(),
             deny_path_prefixes: Vec::new(),
+            offload_path_prefixes: Vec::new(),
+            offload_extensions: Vec::new(),
             request_timeout_secs: default_php_request_timeout_secs(),
             max_in_flight: default_php_max_in_flight(),
             max_request_body_bytes: None,
@@ -261,6 +267,7 @@ impl PhpConfig {
         self.validate_allowed_methods()?;
         validate_php_extensions(&self.allowed_extensions)?;
         validate_php_deny_path_prefixes(&self.deny_path_prefixes)?;
+        self.validate_offload()?;
         validate_php_params(&self.params)?;
         validate_required_timeout_secs("php.request_timeout_secs", self.request_timeout_secs)?;
         validate_php_limits(self)?;

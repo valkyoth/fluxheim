@@ -4319,12 +4319,19 @@ The list is case-insensitively deduplicated and capped at 64 header names.
 `Expires`, and `Pragma` response headers after Fluxheim has consumed internal PHP
 control headers. It defaults to `false`; use response header policy to set
 replacement cache directives when needed.
-The native adapter strips `X-Accel-Redirect`, `X-Sendfile` and `X-Accel-Expires`
-without performing offload or translating expiry. Earlier
-offload/TTL claims described helper capabilities, not the wired native handler.
-Do not rely on them for download delivery or response privacy. Similarly,
-`cache.preset = "wordpress"` does not enable native FastCGI response caching
-. See [PHP deployment and current gaps](../guides/php.md).
+`php.offload_path_prefixes = ["/downloads/"]` and
+`php.offload_extensions = ["zip", "pdf"]` enable PHP file delivery.
+Both lists default to empty. Set both or neither, up to 32 entries each.
+Prefixes must be slash-delimited non-root directories (up to 512 bytes;
+ASCII letters, digits, dot, underscore and hyphen; no hidden components).
+Use alphanumeric non-script extensions of 1-16 bytes. For GET/HEAD with
+FastCGI status 200, use exactly one of `X-Accel-Redirect` (URI relative to
+PHP root) or `X-Sendfile` (absolute path under the FPM-visible root).
+An invalid or unconfigured delivery request fails with 502. These controls
+do not reroute the request. File responses are private and non-storable.
+`X-Accel-Expires` accepts seconds or `@unix-seconds`; nonpositive expiry
+forces no-store. See [PHP downloads and expiry](../guides/php.md#php-downloads-and-expiry)
+for conditions and examples. None of these headers is forwarded.
 Fluxheim always strips hop-by-hop php-fpm response headers such as
 `Connection`, `Transfer-Encoding`, and headers named by `Connection` before it
 frames the client response.
@@ -4349,8 +4356,8 @@ public path; CGI `REQUEST_URI` includes route rewrites. `SCRIPT_NAME` and
 `max_response_bytes` defaults to `64MiB`; set a smaller value on
 memory-constrained or high-assurance edge nodes. Because PHP responses are
 currently buffered, the configured value is capped at `64MiB`. Serve large
-public files from explicit static routes. Do not rely on X-Accel-Redirect or
-X-Sendfile until the native offload gap is resolved.
+public files from explicit static routes. Offloaded files must fit the
+same size cap, even for a range request.
 `php.fpm.keepalive` enables
 FastCGI keep-connection reuse with an idle pool capped by
 `php.fpm.pool_max_idle`; it is off by default for conservative compatibility.

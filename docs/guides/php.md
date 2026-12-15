@@ -345,15 +345,75 @@ the advanced transport settings, not an assumption of streaming end to end.
 | 413 | Check HTTP and PHP body limits; PHP's own upload settings are separate |
 | 503 | PHP in-flight cap reached; inspect worker capacity before increasing it |
 
+## PHP downloads and expiry
+
+Let PHP decide whether the visitor may download a file, then let Fluxheim
+deliver the bytes. This is opt-in. Use a dedicated directory containing
+only files intended for delivery. If users must go through PHP first, do
+**not** also expose that directory through `web.root` or a static route.
+For example, use a PHP-only virtual host:
+
+```toml
+[vhosts.php]
+enabled = true
+root = "/srv/app"
+offload_path_prefixes = ["/downloads/"]
+offload_extensions = ["pdf", "zip"]
+max_response_bytes = "16MiB"
+
+[vhosts.php.fpm]
+tcp = "127.0.0.1:9000"
+allow_private_tcp_upstreams = true
+```
+
+In `/srv/app/download.php`, after the application has checked access, send
+**one** of these instructions for a known file. Never copy a URL parameter
+directly into a file header.
+
+```php
+<?php
+header('Content-Disposition: attachment; filename="report.pdf"');
+header('X-Accel-Redirect: /downloads/report.pdf');
+exit;
+```
+
+Alternatively use `header('X-Sendfile: ' . __DIR__ . '/downloads/report.pdf');`.
+If PHP sees `/var/www/app` and Fluxheim sees `/srv/app`, set
+`fpm_root = "/var/www/app"` in the PHP block. A worker path of
+`/var/www/app/downloads/report.pdf` maps to the local file
+`/srv/app/downloads/report.pdf`. The URI form always starts at the PHP
+root, not the public route prefix, and never starts another HTTP request.
+
+- Set **both** lists under `vhosts.php` or `vhosts.routes.php`. Use up to
+  32 non-root directory prefixes with trailing slashes and up to 32
+  extensions without dots. The filename may use ASCII letters, digits,
+  spaces, dots, hyphens and underscores. Use `%20` for a space in a URI.
+- Only a `200` FastCGI response to `GET` or `HEAD` may select a file.
+  Disabled, conflicting, malformed or unavailable targets return `502`
+  instead of the PHP response body. Directories, scripts, dotfiles,
+  `deny_path_prefixes`, links and files above `max_response_bytes` (at
+  most 64 MiB) are not eligible. The limit applies even to a short range.
+- The file supplies its own type, length, ETag and modification time.
+  Ranges and conditional requests work as for [static files](static-files.md).
+  Downloads are `private, no-store`. Fluxheim keeps disposition, language,
+  cookies, Vary and supported security headers from PHP, not stale body
+  metadata. It strips all three internal controls from the client response.
+
+For **ordinary** PHP responses, use `header('X-Accel-Expires: 120');` for
+two minutes of freshness or `header('X-Accel-Expires: @' . (time() + 120));`
+for a Unix timestamp. An anonymous `200` GET/HEAD with no existing cache
+directives gets `Cache-Control: max-age=120` (at most one year). Positive
+hints do not override existing cache directives or
+`ignore_origin_cache_headers = true`. They never promote a cookie-bearing,
+authenticated, private, no-cache, no-store or `Vary: *` response to shared
+caching. `header('X-Accel-Expires: 0');`, negative values and past times
+force `private, no-store`. Invalid or repeated controls fail with `502`.
+Expiry metadata alone never enables a server-side cache.
+
 ## Open Native-Runtime Gaps
 
 These are **pending corrections**, not supported alternatives:
 
-- **Current limitation:** the native adapter strips `X-Accel-Redirect`,
-  `X-Sendfile` and `X-Accel-Expires`, but neither serves the offload target nor
-  translates the expiry. Keep downloads within the bounded PHP response or use
-  a separately secured file-serving design. Do not expose private files as a
-  workaround or rely on these headers to make a response cache-safe.
 - **Current limitation:** the documented PHP-only WordPress cache policy
   is rejected by native runtime validation. Adding local static caching can make
   configuration admissible but still does not cache PHP responses. The

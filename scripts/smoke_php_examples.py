@@ -22,14 +22,31 @@ MANAGED = ROOT / "examples/php/managed.toml"
 PHP = """<?php
 header('Content-Type: application/json');
 header('Cache-Control: public, max-age=60');
-if (($_GET['offload'] ?? '') === 'accel') {
-    header('X-Accel-Redirect: /style.css');
-}
-if (($_GET['offload'] ?? '') === 'sendfile') {
-    header('X-Sendfile: ' . __DIR__ . '/style.css');
-}
-if (($_GET['offload'] ?? '') === 'expiry') {
-    header('X-Accel-Expires: 0');
+switch ($_GET['offload'] ?? '') {
+    case 'accel':
+        header('Content-Disposition: attachment; filename="daily.txt"');
+        header('X-Accel-Redirect: /downloads/daily.txt');
+        break;
+    case 'sendfile':
+        header('Content-Disposition: attachment; filename="daily.txt"');
+        header('X-Sendfile: ' . __DIR__ . '/downloads/daily.txt');
+        break;
+    case 'conflict':
+        header('X-Accel-Redirect: /downloads/daily.txt');
+        header('X-Sendfile: ' . __DIR__ . '/downloads/daily.txt');
+        break;
+    case 'denied': header('X-Accel-Redirect: /style.css'); break;
+    case 'script': header('X-Accel-Redirect: /downloads/secret.php'); break;
+    case 'space': header('X-Accel-Redirect: /downloads/two%20words.txt'); break;
+    case 'expiry': header('X-Accel-Expires: 0'); break;
+    case 'fresh':
+        header_remove('Cache-Control');
+        header('X-Accel-Expires: 120');
+        break;
+    case 'cookie':
+        header('Set-Cookie: fixture=1');
+        header('X-Accel-Expires: 120');
+        break;
 }
 $counter = __DIR__ . '/counter';
 $n = file_exists($counter) ? (int)file_get_contents($counter) : 0;
@@ -105,10 +122,10 @@ def gateway(root, source, listen):
         yield
 
 
-def request(listen, path="/index.php", method="GET", body=None):
+def request(listen, path="/index.php", method="GET", body=None, headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", listen, timeout=15)
     try:
-        conn.request(method, path, body=body, headers={"Host": "php.example.test"})
+        conn.request(method, path, body=body, headers={"Host": "php.example.test", **(headers or {})})
         response = conn.getresponse()
         data = response.read(8193)
         assert len(data) <= 8192
@@ -182,17 +199,45 @@ def directory_checks(listen, prefix=""):
     assert json.loads(request(listen, prefix + "/")[2])["script"] == "/index.php"
 
 
+def offload_checks(root, source, listen):
+    enabled = replace_once(source, 'enabled = true', '''enabled = true
+offload_path_prefixes = ["/downloads/"]
+offload_extensions = ["txt"]''')
+    with gateway(root, enabled, listen):
+        for mode in ("accel", "sendfile"):
+            path = "/index.php?offload=" + mode
+            status, fields, data = request(listen, path)
+            assert (status, data) == (200, b"download"), (mode, status, data)
+            assert fields["cache-control"] == "private, no-store"
+            assert fields["content-type"].startswith("text/plain")
+            assert fields["content-disposition"] == 'attachment; filename="daily.txt"'
+            assert not {"x-accel-redirect", "x-sendfile", "x-accel-expires"}.intersection(fields)
+            status, _, data = request(listen, path, headers={"If-None-Match": fields["etag"]})
+            assert status == 304 and data == b""
+            status, headers, data = request(listen, path, "HEAD")
+            assert status == 200 and headers["content-length"] == "8" and data == b""
+            status, headers, data = request(listen, path, headers={"Range": "bytes=1-3"})
+            assert (status, data, headers.get("content-range")) == (206, b"own", "bytes 1-3/8")
+            assert request(listen, path, headers={"Range": "bytes=20-"})[0] == 416
+            assert request(listen, path, "POST")[0] == 502
+        assert request(listen, "/index.php?offload=space")[2] == b"space"
+        for mode in ("conflict", "denied", "script"):
+            status, headers, data = request(listen, "/index.php?offload=" + mode)
+            assert status == 502 and b"<?php" not in data and b"script" not in data
+
+
 def characterize(root, source, listen):
     with gateway(root, source, listen):
         common_checks(listen)
         method_checks(root, listen)
         directory_checks(listen)
-        # documented contract: no offload; internal headers are removed, PHP body retained.
-        for mode in ("accel", "sendfile", "expiry"):
+        assert request(listen, "/index.php?offload=accel")[0] == 502
+        for mode, control in (("expiry", "private, no-store"), ("fresh", "max-age=120"),
+                              ("cookie", "private, no-store")):
             status, fields, data = request(listen, "/index.php?offload=" + mode)
             assert status == 200 and json.loads(data)["query"] == "offload=" + mode
-            assert fields["cache-control"] == "public, max-age=60"
-            assert not {"x-accel-redirect", "x-sendfile", "x-accel-expires"}.intersection(fields)
+            assert fields["cache-control"] == control
+            assert "x-accel-expires" not in fields
 
     # An explicit PHP action does not inherit static fallback for declined assets.
     route = source.replace("[vhosts.php", "[vhosts.routes.php")
@@ -251,6 +296,10 @@ def characterize(root, source, listen):
         assert Path(data["filename"]).parts[-3:] == ("fpm", "blog", "index.php")
         assert Path(data["document_root"]).name == "fpm"
 
+    (alternate / "index.php").write_text(PHP)
+    for recipe in (source, route, split_root):
+        offload_checks(root, recipe, listen)
+
     cached = source + '''\n[vhosts.cache]
 preset = "wordpress"
 enabled = true
@@ -284,6 +333,10 @@ def main():
     os.umask(0o077)
     with private_fixture(fixture_parent(False)) as root:
         site = root / "public"
+        (site / "downloads").mkdir(parents=True)
+        (site / "downloads/daily.txt").write_bytes(b"download")
+        (site / "downloads/two words.txt").write_bytes(b"space")
+        (site / "downloads/secret.php").write_text(PHP)
         (site / "blog").mkdir(parents=True)
         (site / "news desk").mkdir()
         (site / "news desk/index.php").write_text(PHP)
@@ -300,7 +353,7 @@ def main():
             cgi = ROOT / "target" / "php-fixture" / exe
             with running([str(cgi), "-n", "-b", f"127.0.0.1:{fpm}"], fpm):
                 characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
-            print("External PHP FastCGI: methods, body, routing and limits: ok")
+            print("External PHP FastCGI: methods, body, routing, limits, offload and expiry: ok")
             return
         # Existing host package may not have a service-trusted owner in this dev environment.
         # This private copy is test-only; production must install a trusted executable.
@@ -319,7 +372,7 @@ security.limit_extensions = .php
 ''')
         with running([str(binary), "-F", "-y", str(fpm_config)], fpm):
             characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
-        print("PHP external: execution, static assets, routing, limits and method policy: ok")
+        print("PHP external: execution, static assets, routing, limits, methods, offload and expiry: ok")
         managed = replace_once(MANAGED.read_text(), 'listen = ["127.0.0.1:8080"]',
                                f'listen = ["127.0.0.1:{listen}"]')
         managed = replace_once(managed, 'php_fpm_binary = "/usr/sbin/php-fpm"',

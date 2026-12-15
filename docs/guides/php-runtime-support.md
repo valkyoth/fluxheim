@@ -222,9 +222,9 @@ not another PHP execution or arbitrary upstream fetch. PHP transport failure
 returns the generic 502 path; do not assume an error-page entry catches every
 transport/early validation failure.
 
-X-Accel-Redirect, X-Sendfile and X-Accel-Expires are stripped without their
-advertised effects. Native FastCGI response caching is not integrated
-. See [the routing guide's open gaps](php.md#open-native-runtime-gaps).
+See [PHP downloads and expiry](php.md#php-downloads-and-expiry) for the
+two file allowlists, split-root mapping and `X-Accel-Expires` rules.
+Native FastCGI response caching is not integrated.
 
 ## Diagnostics And Metrics
 

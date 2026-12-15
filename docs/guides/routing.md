@@ -291,8 +291,10 @@ one fallback. Names must be nonempty and no more than 128 bytes.
 | `compression` | Optional route compression policy; [compression](compression.md) |
 | `headers` | Request/response policies; [header operations](../reference/config-reference.md#headers) |
 
-For gRPC, `[vhosts.routes.grpc]` has `enabled = false` and
-`require_content_type = true` by default. Enabling it requires a proxy action
+For gRPC, `[vhosts.routes.grpc]` has `enabled = false`,
+`require_content_type = true` and `streaming = false` by default. The
+`streaming` flag opts into [incremental gRPC delivery](grpc.md) over HTTP/2
+on both sides. Enabling gRPC requires a proxy action
 with `upstream_http_version = "http2"` or `"http1-and-http2"`, requires
 content-type checking and rejects enabled response caching. Prefer explicit
 `"http2"` when the origin must use H2. Once selected, the gRPC route admits POST
