@@ -118,10 +118,18 @@ async fn route_admission_keeps_retry_after_and_does_not_duplicate_headers() {
         route.concurrency.max_in_flight = 1;
         route.concurrency.status = 503;
         let router = build(route);
-        let permits = router
-            .acquire_route_concurrency_permits(None, router.select_route("GET", "/route"))
-            .await
-            .unwrap();
+        let mut permits = Vec::new();
+        assert!(
+            router
+                .admit_routes(
+                    None,
+                    router.select_route("GET", "/route"),
+                    None,
+                    &mut permits
+                )
+                .await
+                .is_ok()
+        );
         let (status, headers, _) = exchange(router.clone(), "/route", h2, "GET", INPUT).await;
         assert_eq!(status, 503);
         assert_eq!(headers["retry-after"], "1");

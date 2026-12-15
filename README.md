@@ -54,7 +54,7 @@ corrections and qualification; a table entry is not release approval.
 | Opt-in regex routes, capture variables and path rewrites | ✅ | [Rewrites and current capture limits](docs/guides/routing.md#use-a-bounded-regex-rewrite) |
 | HTTP-to-HTTPS redirects | ✅ | [Listeners and redirects](docs/reference/config-reference.md#server) |
 | Reverse proxy with HTTP/1.1 and HTTP/2 origins | ✅ | [Connections, deadlines and gateway pages](docs/guides/reverse-proxy.md) |
-| HTTP/1.1 WebSocket upgrades | Limited | [Configuration and open authorization/handshake limits](docs/guides/websocket.md) |
+| HTTP/1.1 WebSocket upgrades | ✅ | [Handshake, authorization and tunnel limits](docs/guides/websocket.md) |
 | Unary and streaming gRPC over HTTP/2 | ✅ | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
 | gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
 | Request header forwarding and mutation | ✅ | [Request headers and client identity](docs/guides/request-headers.md) |
@@ -72,7 +72,7 @@ corrections and qualification; a table entry is not release approval.
 | --- | --- | --- |
 | Trusted-proxy-aware IP allow/deny rules | ✅ | [Access policy and dual-stack CIDRs](docs/guides/access-control.md) |
 | GeoIP country and ASN allow/deny rules | ✅ | [GeoIP](docs/guides/geoip.md) |
-| Rate limits, delay mode and concurrency limits | Limited | [Identity budgets, queues and handler lifetime](docs/guides/rate-and-concurrency-limits.md) |
+| Rate limits, delay mode and concurrency limits | ✅ | [Identity budgets, queues and request lifetime](docs/guides/rate-and-concurrency-limits.md) |
 | rustls or OpenSSL TLS backends | ✅ | [HTTPS and TLS](docs/guides/tls.md) |
 | Client certificates, fingerprint rules and upstream mTLS | ✅ | [Fingerprint authorization](docs/guides/access-control.md#require-and-pin-a-client-certificate), [client authentication](docs/guides/tls.md#require-client-certificates-mtls) and [proxy TLS](docs/guides/upstream-tls.md) |
 | FIPS-capable backend build paths | Conditional | [Required provider and deployment evidence](docs/guides/fips.md) |

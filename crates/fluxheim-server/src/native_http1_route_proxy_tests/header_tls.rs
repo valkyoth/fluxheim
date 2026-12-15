@@ -41,7 +41,7 @@ fn dispatch() -> NativeTlsHttp2Dispatch {
 }
 
 #[cfg(feature = "tls-rustls-backend")]
-async fn connect(
+pub(super) async fn connect(
     tasks: &mut JoinSet<()>,
     listener: TcpListener,
     router: Arc<NativeHttp1RouteProxy>,
@@ -111,7 +111,7 @@ async fn connect(
 }
 
 #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
-async fn connect(
+pub(super) async fn connect(
     tasks: &mut JoinSet<()>,
     listener: TcpListener,
     router: Arc<NativeHttp1RouteProxy>,

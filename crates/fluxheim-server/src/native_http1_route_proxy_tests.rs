@@ -10,6 +10,10 @@ use crate::{DownstreamHttp1Policy, NativeHttp1RouteProxy, serve_native_http1_lis
 mod access_policy_tests;
 #[path = "native_http1_route_proxy_tests/acme.rs"]
 mod acme_tests;
+#[path = "native_http1_route_proxy_tests/admission_lifetime.rs"]
+mod admission_lifetime;
+#[path = "native_http1_route_proxy_tests/admission_tunnel.rs"]
+mod admission_tunnel;
 #[path = "native_http1_route_proxy_tests/cache_config.rs"]
 mod cache_config_tests;
 #[path = "native_http1_route_proxy_tests/cache_control.rs"]

@@ -181,27 +181,6 @@ where
     .await
 }
 
-pub(crate) async fn write_takeover_limit_rejection<S>(
-    headers: &NativeRouteResponseHeaderPolicy,
-    stream: &mut S,
-    status: u16,
-    reason: &str,
-    body: &[u8],
-) -> Result<(), NativeHttp1Error>
-where
-    S: tokio::io::AsyncWrite + Unpin,
-{
-    write_takeover_response(
-        stream,
-        headers.rejection(
-            NativeHttp1Response::new(status, reason, body)
-                .with_header("Content-Type", "text/plain")
-                .with_header("Retry-After", "1"),
-        ),
-    )
-    .await
-}
-
 pub(crate) async fn write_takeover_response<S: tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     response: NativeHttp1Response,

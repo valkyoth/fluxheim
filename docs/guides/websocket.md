@@ -19,10 +19,12 @@ also receive a 503 before origin contact if an unsupported hook applies to the
 raw or decoded route.
 The [ABI reference](../reference/wasm-policy-abi.md) describes its scope.
 
-**Concurrency limitation:** the takeover path releases vhost/route permits
-before the origin handshake and tunnel. Two simultaneous tunnels can pass
-`max_in_flight = 1`. These settings are not currently
-an active-tunnel cap; see [admission limits](rate-and-concurrency-limits.md).
+**Plan for simultaneous tunnels.** Each upgrade occupies the applicable
+vhost and route slots through the upstream handshake and until the relay ends.
+With `max_in_flight = 1` and `queue_timeout_ms = 0`, a second upgrade is
+rejected while the first is active. Short HTTP requests share the same vhost
+budget. See [admission limits](rate-and-concurrency-limits.md) for sizing
+and bounded waiting.
 
 ## Configure A Dedicated Route
 

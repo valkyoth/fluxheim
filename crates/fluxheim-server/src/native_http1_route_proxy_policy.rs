@@ -174,115 +174,99 @@ impl NativeHttp1RouteProxy {
             .any(|source| source.contains(address))
     }
 
-    pub(crate) fn check_rate_limits(
+    pub(crate) async fn admit_vhost(
         &self,
-        route: Option<&NativeHttp1RouteProxyRoute>,
-        client_ip: Option<IpAddr>,
-    ) -> NativeRateLimitDecision {
-        let mut delay = None;
-        match self.check_vhost_rate_limit(client_ip) {
-            NativeRateLimitDecision::Allow => {}
-            NativeRateLimitDecision::Delay(vhost_delay) => delay = Some(vhost_delay),
-            decision => return decision,
-        }
-        if let Some(route) = route {
-            match route
-                .rate_limit
-                .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
-            {
-                NativeRateLimitDecision::Allow => {}
-                NativeRateLimitDecision::Delay(route_delay) => {
-                    delay = Some(
-                        delay.map_or(route_delay, |current: Duration| current.max(route_delay)),
-                    );
-                }
-                decision => return decision,
-            }
-        }
-
-        delay
-            .map(NativeRateLimitDecision::Delay)
-            .unwrap_or(NativeRateLimitDecision::Allow)
-    }
-
-    pub(crate) fn check_vhost_rate_limit(
-        &self,
-        client_ip: Option<IpAddr>,
-    ) -> NativeRateLimitDecision {
-        self.rate_limit
-            .check_scoped(&self.metrics_vhost, None, client_ip)
-    }
-
-    pub(crate) fn check_route_rate_limits(
-        &self,
-        first: Option<&NativeHttp1RouteProxyRoute>,
-        second: Option<&NativeHttp1RouteProxyRoute>,
-        client_ip: Option<IpAddr>,
-    ) -> NativeRateLimitDecision {
-        let mut delay = None;
-        for route in unique_route_pair(first, second) {
-            match route
-                .rate_limit
-                .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
-            {
-                NativeRateLimitDecision::Allow => {}
-                NativeRateLimitDecision::Delay(route_delay) => {
-                    delay = Some(
-                        delay.map_or(route_delay, |current: Duration| current.max(route_delay)),
-                    );
-                }
-                decision => return decision,
-            }
-        }
-        delay
-            .map(NativeRateLimitDecision::Delay)
-            .unwrap_or(NativeRateLimitDecision::Allow)
-    }
-
-    pub(crate) async fn acquire_concurrency_permits(
-        &self,
-        route: Option<&NativeHttp1RouteProxyRoute>,
-    ) -> Result<Vec<NativeConcurrencyPermit>, u16> {
-        let mut permits = Vec::with_capacity(2);
-        if let Some(permit) = self.acquire_vhost_concurrency_permit().await? {
-            permits.push(permit);
-        }
-        if let Some(route) = route
-            && let Some(permit) = route
-                .concurrency
-                .acquire_scoped(&self.metrics_vhost, Some(&route.name))
-                .await?
+        ip: Option<IpAddr>,
+        permits: &mut Vec<NativeConcurrencyPermit>,
+    ) -> Result<(), AdmissionRejection> {
+        if let Some(permit) = self
+            .concurrency
+            .acquire_scoped(&self.metrics_vhost, None)
+            .await
+            .map_err(AdmissionRejection::Concurrency)?
         {
             permits.push(permit);
         }
-        Ok(permits)
+        apply_rate(self.rate_limit.check_scoped(&self.metrics_vhost, None, ip)).await
     }
 
-    pub(crate) async fn acquire_vhost_concurrency_permit(
-        &self,
-    ) -> Result<Option<NativeConcurrencyPermit>, u16> {
-        self.concurrency
-            .acquire_scoped(&self.metrics_vhost, None)
-            .await
-    }
-
-    pub(crate) async fn acquire_route_concurrency_permits(
+    pub(crate) async fn admit_routes(
         &self,
         first: Option<&NativeHttp1RouteProxyRoute>,
         second: Option<&NativeHttp1RouteProxyRoute>,
-    ) -> Result<Vec<NativeConcurrencyPermit>, u16> {
-        let mut permits = Vec::with_capacity(2);
+        ip: Option<IpAddr>,
+        permits: &mut Vec<NativeConcurrencyPermit>,
+    ) -> Result<(), AdmissionRejection> {
         for route in unique_route_pair(first, second) {
             if let Some(permit) = route
                 .concurrency
                 .acquire_scoped(&self.metrics_vhost, Some(&route.name))
-                .await?
+                .await
+                .map_err(AdmissionRejection::Concurrency)?
             {
                 permits.push(permit);
             }
         }
-        Ok(permits)
+        apply_rate(self.check_route_rate_limits(first, second, ip)).await
     }
+
+    fn check_route_rate_limits(
+        &self,
+        first: Option<&NativeHttp1RouteProxyRoute>,
+        second: Option<&NativeHttp1RouteProxyRoute>,
+        client_ip: Option<IpAddr>,
+    ) -> NativeRateLimitDecision {
+        let mut delay = None;
+        for route in unique_route_pair(first, second) {
+            match route
+                .rate_limit
+                .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
+            {
+                NativeRateLimitDecision::Allow => {}
+                NativeRateLimitDecision::Delay(route_delay) => {
+                    delay = Some(
+                        delay.map_or(route_delay, |current: Duration| current.max(route_delay)),
+                    );
+                }
+                decision => return decision,
+            }
+        }
+        delay
+            .map(NativeRateLimitDecision::Delay)
+            .unwrap_or(NativeRateLimitDecision::Allow)
+    }
+}
+
+pub(crate) enum AdmissionRejection {
+    Concurrency(u16),
+    Rate(u16),
+}
+
+impl AdmissionRejection {
+    pub(crate) fn response(self) -> NativeHttp1Response {
+        use fluxheim_observability::event::SecurityReason;
+        let (status, body, reason) = match self {
+            Self::Concurrency(status) => (
+                status,
+                "too many requests\n",
+                SecurityReason::AdmissionRejected,
+            ),
+            Self::Rate(status) => (status, "rate limited\n", SecurityReason::RateLimit),
+        };
+        fluxheim_observability::operational::security(reason);
+        NativeHttp1Response::new(status, "Too Many Requests", body)
+            .with_retry_after_secs(1)
+            .close_connection()
+    }
+}
+
+async fn apply_rate(decision: NativeRateLimitDecision) -> Result<(), AdmissionRejection> {
+    match decision {
+        NativeRateLimitDecision::Allow => {}
+        NativeRateLimitDecision::Delay(delay) => tokio::time::sleep(delay).await,
+        NativeRateLimitDecision::Reject(status) => return Err(AdmissionRejection::Rate(status)),
+    }
+    Ok(())
 }
 
 fn unique_route_pair<'a>(

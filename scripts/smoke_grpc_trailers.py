@@ -60,6 +60,12 @@ def streaming(stub, service):
     second = messages.Greeting(text="second")
     watch = stub.Watch(first, timeout=8)
     assert next(watch) == first
+    try:
+        stub.Hello(first, timeout=2)
+    except grpc.RpcError as error:
+        assert error.code() == grpc.StatusCode.UNAVAILABLE, error
+    else:
+        raise AssertionError("an open server stream released route admission")
     service.next_reply.set()
     assert list(watch) == [second]
     assert tuple(watch.trailing_metadata()) == METADATA
@@ -106,6 +112,13 @@ def exercise(root, origin, service):
                               f'tls_listen = ["127.0.0.1:{port}"]')
     source = replace_once(source, "127.0.0.1:9001", f"127.0.0.1:{origin}")
     source = replace_once(source, "app.example.test", "localhost")
+    source += """
+[vhosts.routes.concurrency]
+enabled = true
+max_in_flight = 1
+queue_timeout_ms = 0
+status = 503
+"""
     config = root / "fluxheim.toml"
     config.write_text(source + """
 [tls]

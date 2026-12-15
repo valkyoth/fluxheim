@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Vhost and route concurrency limits cover downstream writes and live WebSocket
+  and streaming gRPC calls. Upgrades enforce both selected and decoded route
+  policies. Review capacity for long-lived traffic before upgrading.
+
 - Enforce rate-limit identity budgets across all shards of each policy.
   Small tables no longer round up. Pressure cleanup waits for idle buckets
   to refill so it cannot reset a burst or discard reserved capacity.

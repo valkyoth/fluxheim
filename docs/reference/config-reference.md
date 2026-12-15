@@ -3933,17 +3933,17 @@ tasks from parking outside the configured concurrency budget; use a conservative
 `max_delay_ms` and `max_in_flight` together for public routes.
 
 `[vhosts.concurrency]` and `[vhosts.routes.concurrency]` cap active in-flight
-handler work. They are local process limits, not distributed cluster limits.
+requests and tunnels. They are local process limits, not distributed cluster limits.
 `max_in_flight` sets the active request budget and `status` controls the
 rejection status when the budget is exhausted. `queue_timeout_ms = 0` rejects
 immediately. A positive `queue_timeout_ms` lets Fluxheim wait briefly for a
 permit before rejecting. `max_queue` caps waiting requests; `0` derives a
 bounded default of `min(4 * max_in_flight, 1_000_000)`. Vhost permits are acquired
-before route permits. Normal handler permits end before downstream response
-writing, and takeover drops them before the origin handshake/tunnel
-. Do not rely on them for full connection/download lifetime or
-simultaneous WebSocket tunnel counts. Ordinary rejection emits a separate bounded
-operational security observation, not the missing scoped legacy policy counter.
+before route permits. Both selected and decoded routes apply when distinct.
+Slots remain occupied through the HTTP/1 response flush, HTTP/2 stream write,
+gRPC relay or WebSocket tunnel. They do not measure client receipt or idle
+keep-alive connections. See [admission limits](../guides/rate-and-concurrency-limits.md)
+for queue, delay and rejection behavior.
 
 Vhosts can also contain ordered route tables. Routes may optionally set
 `methods = ["GET", "HEAD"]`; when present, the route only matches those

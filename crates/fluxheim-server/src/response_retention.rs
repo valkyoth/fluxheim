@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::native_http1_route_limits::NativeConcurrencyPermit;
+
 const STATIC_RESPONSE_BUDGET_UNIT_BYTES: usize = 64 * 1024;
 const MAX_BUFFERED_STATIC_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const STATIC_RESPONSE_ADMISSION_WAIT: Duration = Duration::from_millis(250);
@@ -12,13 +14,34 @@ static STATIC_RESPONSE_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 #[derive(Clone)]
 pub(crate) struct NativeResponseRetention {
-    _permit: Arc<OwnedSemaphorePermit>,
+    _resource: Arc<Retained>,
+}
+
+enum Retained {
+    Buffered {
+        _permit: OwnedSemaphorePermit,
+    },
+    Admitted {
+        _permits: Vec<NativeConcurrencyPermit>,
+        _buffered: Option<NativeResponseRetention>,
+    },
+}
+
+impl NativeResponseRetention {
+    pub(crate) fn admitted(permits: Vec<NativeConcurrencyPermit>, buffered: Option<Self>) -> Self {
+        Self {
+            _resource: Arc::new(Retained::Admitted {
+                _permits: permits,
+                _buffered: buffered,
+            }),
+        }
+    }
 }
 
 impl From<OwnedSemaphorePermit> for NativeResponseRetention {
     fn from(permit: OwnedSemaphorePermit) -> Self {
         Self {
-            _permit: Arc::new(permit),
+            _resource: Arc::new(Retained::Buffered { _permit: permit }),
         }
     }
 }

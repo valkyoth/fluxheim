@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::native_http1_route_action::{write_takeover_limit_rejection, write_takeover_rejection};
+use crate::native_http1_route_action::{write_takeover_rejection, write_takeover_response};
 #[cfg(any(
     feature = "compression-brotli",
     feature = "compression-gzip",
@@ -10,7 +10,6 @@ use crate::native_http1_route_action::{write_takeover_limit_rejection, write_tak
 ))]
 use crate::native_http1_route_compression::apply_native_response_compression;
 use crate::native_http1_route_grpc::native_grpc_rejection_response;
-use crate::native_http1_route_limits::NativeRateLimitDecision;
 use crate::native_http1_route_proxy::{NativeHttp1RouteProxy, NativeHttp1RouteProxyRoute};
 use crate::native_http1_route_redirect::https_redirect_response;
 use crate::native_http1_route_rewrite::{
@@ -27,12 +26,12 @@ use crate::{
     NativeHttp1Request, NativeHttp1Response,
 };
 
-impl NativeHttp1Handler for NativeHttp1RouteProxy {
-    fn handle<'a>(
-        &'a self,
-        mut request: NativeHttp1Request,
-    ) -> Pin<Box<dyn Future<Output = NativeHttp1Response> + Send + 'a>> {
-        Box::pin(async move {
+impl NativeHttp1RouteProxy {
+    async fn admitted_response(&self, mut request: NativeHttp1Request) -> NativeHttp1Response {
+        // Keep every acquired scope across early returns. The response owns the
+        // permits through HTTP/1 writes, HTTP/2 flow control and streaming RPCs.
+        let mut permits = Vec::new();
+        let response = async {
             let Some((path, query)) = request_path_and_query(&request) else {
                 return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                     .close_connection();
@@ -77,38 +76,8 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             // Delay-mode rate limiting sleeps are still live downstream work.
             // Count them against concurrency so an attacker cannot park
             // unlimited delayed tasks outside the configured vhost/route cap.
-            let vhost_concurrency_permit = match self.acquire_vhost_concurrency_permit().await {
-                Ok(permit) => permit,
-                Err(status) => {
-                    fluxheim_observability::operational::security(
-                        fluxheim_observability::event::SecurityReason::AdmissionRejected,
-                    );
-                    return headers.rejection(
-                        NativeHttp1Response::new(
-                            status,
-                            "Too Many Requests",
-                            b"too many requests\n",
-                        )
-                        .with_retry_after_secs(1)
-                        .close_connection(),
-                    );
-                }
-            };
-            match self.check_vhost_rate_limit(client_ip) {
-                NativeRateLimitDecision::Allow => {}
-                NativeRateLimitDecision::Delay(delay) => {
-                    tokio::time::sleep(delay).await;
-                }
-                NativeRateLimitDecision::Reject(status) => {
-                    fluxheim_observability::operational::security(
-                        fluxheim_observability::event::SecurityReason::RateLimit,
-                    );
-                    return headers.rejection(
-                        NativeHttp1Response::new(status, "Too Many Requests", b"rate limited\n")
-                            .with_retry_after_secs(1)
-                            .close_connection(),
-                    );
-                }
+            if let Err(rejection) = self.admit_vhost(client_ip, &mut permits).await {
+                return headers.rejection(rejection.response());
             }
             #[cfg(feature = "wasm")]
             let dispatch_route = selected_route;
@@ -148,41 +117,10 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
                 &route.response_headers
             });
-            let route_concurrency_permits = match self
-                .acquire_route_concurrency_permits(decoded_policy_route, selected_route)
-                .await
-            {
-                Ok(permits) => permits,
-                Err(status) => {
-                    fluxheim_observability::operational::security(
-                        fluxheim_observability::event::SecurityReason::AdmissionRejected,
-                    );
-                    return headers.rejection(
-                        NativeHttp1Response::new(
-                            status,
-                            "Too Many Requests",
-                            b"too many requests\n",
-                        )
-                        .with_retry_after_secs(1)
-                        .close_connection(),
-                    );
-                }
-            };
-            match self.check_route_rate_limits(decoded_policy_route, selected_route, client_ip) {
-                NativeRateLimitDecision::Allow => {}
-                NativeRateLimitDecision::Delay(delay) => {
-                    tokio::time::sleep(delay).await;
-                }
-                NativeRateLimitDecision::Reject(status) => {
-                    fluxheim_observability::operational::security(
-                        fluxheim_observability::event::SecurityReason::RateLimit,
-                    );
-                    return headers.rejection(
-                        NativeHttp1Response::new(status, "Too Many Requests", b"rate limited\n")
-                            .with_retry_after_secs(1)
-                            .close_connection(),
-                    );
-                }
+            if let Err(rejection) = self.admit_routes(
+                decoded_policy_route, selected_route, client_ip, &mut permits,
+            ).await {
+                return headers.rejection(rejection.response());
             }
             #[cfg(feature = "wasm")]
             if let Some(response) = wasm_access_rejection(
@@ -299,9 +237,6 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 .await
                 {
                     return headers.rejection(failure);
-                }
-                if let Some(stream) = &response.grpc {
-                    stream.hold((vhost_concurrency_permit, route_concurrency_permits));
                 }
                 route
                     .response_headers
@@ -420,7 +355,17 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             headers.rejection(
                 NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
             )
-        })
+        }.await;
+        response.with_admission(permits)
+    }
+}
+
+impl NativeHttp1Handler for NativeHttp1RouteProxy {
+    fn handle<'a>(
+        &'a self,
+        request: NativeHttp1Request,
+    ) -> Pin<Box<dyn Future<Output = NativeHttp1Response> + Send + 'a>> {
+        Box::pin(self.admitted_response(request))
     }
 
     fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
@@ -598,41 +543,31 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         }
-        let concurrency_route = decoded_policy_route.or(selected_route);
-        let concurrency_permits = match self.acquire_concurrency_permits(concurrency_route).await {
-            Ok(permits) => permits,
-            Err(status) => {
-                fluxheim_observability::operational::security(
-                    fluxheim_observability::event::SecurityReason::AdmissionRejected,
-                );
-                return write_takeover_limit_rejection(
-                    headers,
-                    &mut stream,
-                    status,
-                    "Too Many Requests",
-                    b"too many requests\n",
-                )
-                .await;
-            }
-        };
-        match self.check_rate_limits(concurrency_route, client_ip) {
-            NativeRateLimitDecision::Allow => {}
-            NativeRateLimitDecision::Delay(delay) => tokio::time::sleep(delay).await,
-            NativeRateLimitDecision::Reject(status) => {
-                fluxheim_observability::operational::security(
-                    fluxheim_observability::event::SecurityReason::RateLimit,
-                );
-                return write_takeover_limit_rejection(
-                    headers,
-                    &mut stream,
-                    status,
-                    "Too Many Requests",
-                    b"rate limited\n",
-                )
-                .await;
-            }
+        // Takeover writes directly to the socket, so this future owns the
+        // admission until the handshake fails or the entire relay ends.
+        let mut permits = Vec::new();
+        let admission = async {
+            self.admit_vhost(client_ip, &mut permits).await?;
+            self.admit_routes(
+                decoded_policy_route,
+                selected_route,
+                client_ip,
+                &mut permits,
+            )
+            .await
         }
-        drop(concurrency_permits);
+        .await;
+        if let Err(rejection) = admission {
+            return write_takeover_response(
+                &mut stream,
+                headers.rejection(
+                    rejection
+                        .response()
+                        .with_header("Content-Type", "text/plain"),
+                ),
+            )
+            .await;
+        }
         if let Some(route) = selected_route {
             let captures = route.matcher.captures(&path);
             let rewrite_policy = NativeRouteRewritePolicy::new(

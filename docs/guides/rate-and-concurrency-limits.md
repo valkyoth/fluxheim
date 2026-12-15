@@ -1,7 +1,7 @@
 # Rate and Concurrency Limits
 
 Rate limits control how frequently a client can start work. Concurrency limits
-control how much request-handler work may run at once. They solve different
+control how many admitted requests or tunnels may be active at once. They solve different
 problems and often belong together: a slow origin can exhaust capacity even at
 a modest request rate, while a fast origin can receive too many requests without
 ever reaching a concurrency cap.
@@ -11,19 +11,18 @@ They are not distributed quotas, billing counters or application authentication.
 Use [access policy](access-control.md) and application authorization separately.
 TCP stream limits and PHP-pool capacity have separate controls.
 
-**Current limitation:** HTTP takeover releases concurrency permits before the
-upstream WebSocket handshake/tunnel. Two active tunnels can pass limits of
-one. Ordinary handler permits also end before writing the response downstream;
-they are not a full connection/download-lifetime budget.
+**Upgrade note:** A slow download or long-lived WebSocket now keeps its slot
+after the handler returns. Size shared vhost limits for the expected number of
+simultaneous transfers and tunnels, with headroom for short requests. Consider
+a separate, lower route cap for long-lived traffic.
 
-Do not treat these settings as a
-complete connection or memory ceiling. Keep independently qualified listener,
+Do not treat these settings as a complete connection or memory ceiling. Keep independently qualified listener,
 upstream and deployment-level resource controls in place.
 
 ## Start With a Small Local Example
 
 The [complete recipe](../../examples/limits/local.toml) forwards to a loopback
-origin on port 9001. The vhost allows one active handler and rejects excess work
+origin on port 9001. The vhost allows one active request and rejects excess work
 immediately. `/limited` additionally allows one request per second per client,
 with an initial burst of one. Other paths have no rate limit in this demo.
 
@@ -110,7 +109,7 @@ or the calculated wait exceeds max_delay_ms. This is not an unlimited queue.
 Cancelling a delayed request does not refund its reserved rate token; elapsed
 time refills the bucket normally.
 
-Pair delay mode with enabled concurrency limits. Ordinary request processing
+Pair delay mode with enabled concurrency limits. Request processing, including WebSocket upgrades,
 holds the vhost permit during vhost delay and the relevant route permits during
 route delay. Without enabled concurrency controls, a short sleep is not by itself
 a bound on the total number of tasks. Different scopes have separate waits;
@@ -156,7 +155,7 @@ The same settings work under `[vhosts.concurrency]` and
 | Field | Default | Meaning / validation when enabled |
 | --- | --- | --- |
 | `enabled` | `false` | Activate this scope's shared semaphore and waiting count. |
-| `max_in_flight` | `0` | Active handler permits; 1 to 1,000,000 when enabled. Shared across client IPs. |
+| `max_in_flight` | `0` | Active requests and tunnels; 1 to 1,000,000 when enabled. Shared across client IPs. |
 | `max_queue` | `0` | Waiting tasks; 0 to 1,000,000. Zero derives min(4 * max_in_flight, 1,000,000), rather than disabling the queue. |
 | `status` | `503` | Rejection code; 400 through 599. |
 | `queue_timeout_ms` | `0` | Zero rejects immediately when no permit is available. Positive values allow waiting, at most 60,000 milliseconds per acquisition. |
@@ -184,31 +183,49 @@ An admitted vhost request may hold its vhost permit while waiting for a route
 permit. Therefore one busy route can consume shared vhost capacity. Queue sizes
 are per scope and not one global memory allocation budget.
 
-### Lifetime Limitation
+### When a Slot Becomes Free
 
-Normal route handling acquires permits around action execution and drops them
-when the response object is returned. The connection layer writes that response
-afterward. A slow download or subsequent response-body processing is not covered
-by a promise that the handler permit survives until the client finishes.
+An admitted request holds each acquired slot during work and downstream
+response writing. This includes locally generated errors after admission.
+A write failure, timeout or cancellation ends that work and releases its slots.
 
-The takeover path explicitly drops its permits even earlier: before upstream
-WebSocket handshake/tunnelling. The live example opens and exchanges frames on
-two tunnels while both vhost and route max_in_flight equal one. This is
-the documented limitation. It does not mean all server-wide transport protections are absent,
-but these route/vhost settings do not currently cap simultaneous tunnels.
+| Traffic | How long is a slot held? |
+| --- | --- |
+| HTTP/1.1 | Through the response write and flush. An idle keep-alive connection uses no request slot. |
+| HTTP/2 | Per stream, including waits for send capacity, until the final data or trailers are handed to the HTTP/2 transport. |
+| [Streaming gRPC](grpc.md) | Through the streamed exchange, not just the initial response headers. |
+| [WebSocket](websocket.md) | Through the upstream handshake and the lifetime of the tunnel, including graceful draining. |
+
+A finished write does not prove that the remote application read the bytes.
+These are not TCP connection limits or a limit on clients still sending request
+headers. A client disconnect frees capacity when Fluxheim detects it and the
+work ends; keep finite transport timeouts.
+
+For example, use the following on a dedicated WebSocket route to admit up to
+20 simultaneous upgrades or tunnels. The next request receives 503 immediately
+while all slots are occupied, without opening another origin connection.
+
+```toml
+[vhosts.routes.concurrency]
+enabled = true
+max_in_flight = 20
+queue_timeout_ms = 0
+status = 503
+```
 
 ## Scope, Ordering and Rejections
 
-Ordinary request handling checks access first, then acquires vhost concurrency,
-checks/waits for vhost rate, acquires route concurrency and checks/waits for route
+HTTP requests and WebSocket upgrades check access first, then acquire vhost concurrency,
+check/wait for vhost rate, acquire route concurrency and check/wait for route
 rate before executing the selected action. Both vhost and route limits apply;
 disabling a route limiter does not disable its vhost limiter. Different route
 policies have separate state, while the vhost rate budget spans its routes.
 
 The decoded-policy route and selected route can both contribute limits, without
-double-checking the same route object. The takeover path currently chooses only
-one of that pair; full admission parity belongs in the the local follow-up review. This
-is source-reviewed scope, not new live proof of an encoded WebSocket bypass.
+double-checking the same route object. This applies to WebSocket upgrades too.
+For example, if the raw path selects a prefix and the decoded path selects a
+different exact route, both policies must admit the request. When both route
+rates request a delay, the longer of those delays applies.
 
 Rate consumption is not transactional across scopes. For example, a vhost token
 already spent is not refunded if route admission later rejects. Failed origin
@@ -219,8 +236,8 @@ response quotas.
 Generated rate and concurrency rejections include `Retry-After: 1`. It is a fixed
 hint, not an exact next-slot calculation; selected status numbers may differ from
 the generic HTTP/1 reason phrase. Ordinary HTTP/1 rejection closes the connection.
-The early-response policy gap the documented limitation still applies. Do not assume a custom
-error page or every response header is applied before admission.
+Only the [early rejection header subset](response-headers.md) applies, not the full
+response policy.
 
 With metrics enabled outside privacy mode, `fluxheim_edge_policy_events_total`
 counts each enabled scope evaluated: `rate_limit` reports `allow`, `delay` or
@@ -253,7 +270,8 @@ python3 scripts/smoke_admission_examples.py
 
 The smoke starts actual loopback server/origin processes, holds a request with
 explicit synchronization, checks exact table sizes and observes rejection and
-recovery. Native unit tests separately cover cancellation, queue fullness,
+recovery. It also keeps a WebSocket open, verifies the next upgrade is denied,
+then closes the first and retries successfully. Native unit tests separately cover cancellation, queue fullness,
 missing identity and frozen token accounting. A local functional smoke is not a
 load benchmark, native-platform qualification or denial-of-service guarantee.
 
@@ -264,9 +282,5 @@ load benchmark, native-platform qualification or denial-of-service guarantee.
 | max_queue = 0 still waits | Zero derives queue capacity; set queue_timeout_ms to zero to disable waiting. |
 | 503 while another route is busy | Shared vhost concurrency, including its delayed or route-waiting requests. |
 | Delayed client retries too soon | Retry-After is fixed, scopes are independent, and consumed tokens are not refunded. |
-| More than one tunnel with max_in_flight = 1 | the documented limitation; do not rely on handler permits for tunnel lifetime. |
+| Unexpected 503 on a short request | Check for long-lived downloads, gRPC calls and WebSocket tunnels sharing the vhost. |
 | Counters stay empty | Check metrics, privacy mode and whether the request reached the enabled policy. |
-
-The [coverage ledger](../reference/documentation-coverage.md) separates new Linux
-HTTP/1.1/WebSocket proof from still-required HTTP/2, TLS, container and native
-Windows/macOS qualification. No runtime fixes are delivered by this guide.

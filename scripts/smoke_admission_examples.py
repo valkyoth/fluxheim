@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bounded local admission tests; includes explicit known-limit characterizations."""
+"""Live HTTP rate, request admission and WebSocket tunnel lifetimes."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 from pathlib import Path
 import queue
 import socket
@@ -142,19 +142,36 @@ def tunnels(source):
     source = replace_once(source, 'path_prefix = "/limited"', 'path_prefix = "/socket/"')
     source = replace_once(source, "[vhosts.routes.rate_limit]\nenabled = true", "[vhosts.routes.rate_limit]\nenabled = false")
     source = replace_once(source, '[vhosts.routes.proxy]', '[vhosts.routes.proxy]\nwebsocket = true')
-    with held_origin(websocket=True) as (upstream, _, _), gateway(source, upstream) as port:
-        with ExitStack() as stack:
-            streams = []
-            for _ in range(2):
-                stream = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=3))
-                stream.sendall(websocket_request("/socket/echo").replace(b"app.example.test", b"api.example.test"))
-                assert head(stream).startswith(b"HTTP/1.1 101 ")
-                streams.append(stream)
-            # Both tunnels are open despite vhost and route max_in_flight = 1.
-            for stream in streams:
-                stream.sendall(FRAME)
-                assert exact(stream, 6) == b"\x81\x04pong"
-    print("admission: documented contract concurrent tunnels exceed the configured one-request budget: reproduced")
+    handshake = websocket_request("/socket/echo").replace(b"app.example.test", b"api.example.test")
+    for scope in ("vhosts", "vhosts.routes"):
+        other = "vhosts.routes" if scope == "vhosts" else "vhosts"
+        variant = replace_once(source, f"[{other}.concurrency]\nenabled = true",
+                               f"[{other}.concurrency]\nenabled = false")
+        with held_origin(websocket=True) as (upstream, entered, _), gateway(variant, upstream) as port:
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as active:
+                active.sendall(handshake)
+                assert head(active).startswith(b"HTTP/1.1 101 ")
+                entered.clear()
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as second:
+                    second.sendall(handshake)
+                    rejection = head(second)
+                    assert rejection.startswith(b"HTTP/1.1 503 "), (scope, rejection)
+                    assert b"retry-after: 1" in rejection.lower()
+                    assert not entered.is_set()
+                active.sendall(FRAME)
+                assert exact(active, 6) == b"\x81\x04pong"
+            deadline = time.monotonic() + 3
+            while True:
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as next_client:
+                    next_client.sendall(handshake)
+                    status = head(next_client)
+                    if status.startswith(b"HTTP/1.1 101 "):
+                        next_client.sendall(FRAME)
+                        assert exact(next_client, 6) == b"\x81\x04pong"
+                        break
+                    assert status.startswith(b"HTTP/1.1 503 ") and time.monotonic() < deadline
+                    time.sleep(0.02)
+    print("admission: vhost and route limits retained through WebSocket relay and released on close: ok")
 
 
 def main():

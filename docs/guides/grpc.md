@@ -120,7 +120,9 @@ Avoid treating the h2c OPTIONS upgrade probe as a gRPC compatibility mechanism.
 A stream relays opaque HTTP/2 DATA, not decoded protobuf messages. The gateway
 waits for outbound flow-control capacity before returning inbound credit.
 Per-connection limits, the upstream stream pool, route and vhost concurrency
-limits and a separate process limit of 256 streaming calls apply. Size limits
+limits and a separate process limit of 256 streaming calls apply. A live call
+occupies its [concurrency slots](rate-and-concurrency-limits.md) until the
+relay ends, even after response headers have been sent. Size limits
 apply to the **sum of DATA bytes** in each direction, not to each message.
 Request metadata belongs in the initial headers. Native gRPC requests end with
 DATA; late request trailers are rejected. Responses can use trailing metadata.

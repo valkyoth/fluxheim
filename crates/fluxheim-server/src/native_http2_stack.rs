@@ -298,7 +298,12 @@ where
         }
     } else {
         let mut request = request;
-        prepare_native_http2_response(&mut request, policy, handler).await?
+        // A reset can arrive while a handler is queued, delayed, or awaiting
+        // origin headers. Drop that work before waiting for a response write.
+        tokio::select! {
+            result = prepare_native_http2_response(&mut request, policy, handler) => result?,
+            _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => return Ok(()),
+        }
     };
     tokio::time::timeout(
         policy.response_write_lifetime(),

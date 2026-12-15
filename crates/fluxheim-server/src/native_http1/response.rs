@@ -120,6 +120,16 @@ impl NativeHttp1Response {
         self.retention.clone()
     }
 
+    pub(crate) fn with_admission(
+        mut self,
+        permits: Vec<crate::native_http1_route_limits::NativeConcurrencyPermit>,
+    ) -> Self {
+        if !permits.is_empty() {
+            self.retention = Some(NativeResponseRetention::admitted(permits, self.retention));
+        }
+        self
+    }
+
     pub const fn status(&self) -> u16 {
         self.status
     }
