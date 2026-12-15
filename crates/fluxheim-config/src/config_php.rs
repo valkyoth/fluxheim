@@ -38,6 +38,15 @@ pub use crate::config_php_validation::{
     validate_php_stderr_failure_patterns,
 };
 
+const PHP_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+fn default_php_allowed_methods() -> Vec<String> {
+    PHP_METHODS
+        .iter()
+        .map(|method| (*method).to_owned())
+        .collect()
+}
+
 pub const DEFAULT_PHP_MAX_IN_FLIGHT: usize = 8;
 pub const MAX_PHP_MAX_IN_FLIGHT: usize = 4096;
 
@@ -58,6 +67,8 @@ pub struct PhpConfig {
     pub fpm_root: Option<PathBuf>,
     #[serde(default = "default_php_index")]
     pub index: String,
+    #[serde(default = "default_php_allowed_methods")]
+    pub allowed_methods: Vec<String>,
     #[serde(default = "default_php_allowed_extensions")]
     pub allowed_extensions: Vec<String>,
     #[serde(default)]
@@ -118,6 +129,7 @@ impl Default for PhpConfig {
             resolve_root_symlink: false,
             fpm_root: None,
             index: default_php_index(),
+            allowed_methods: default_php_allowed_methods(),
             allowed_extensions: default_php_allowed_extensions(),
             deny_path_prefixes: Vec::new(),
             request_timeout_secs: default_php_request_timeout_secs(),
@@ -147,6 +159,22 @@ impl Default for PhpConfig {
 }
 
 impl PhpConfig {
+    pub fn validate_allowed_methods(&self) -> Result<(), ConfigError> {
+        let methods = &self.allowed_methods;
+        if methods.is_empty()
+            || methods.len() > PHP_METHODS.len()
+            || methods.iter().enumerate().any(|(i, method)| {
+                !PHP_METHODS.contains(&method.as_str()) || methods[..i].contains(method)
+            })
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.allowed_methods",
+                reason: "use a non-empty list of unique methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+            });
+        }
+        Ok(())
+    }
+
     pub fn apply_preset_defaults(&mut self) {
         apply_php_preset_defaults(self);
     }
@@ -230,6 +258,7 @@ impl PhpConfig {
         }
 
         validate_php_index(&self.index)?;
+        self.validate_allowed_methods()?;
         validate_php_extensions(&self.allowed_extensions)?;
         validate_php_deny_path_prefixes(&self.deny_path_prefixes)?;
         validate_php_params(&self.params)?;

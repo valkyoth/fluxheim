@@ -59,6 +59,9 @@ mod header_policy_tests;
 mod header_tls;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]
 mod php_fpm_tests;
+#[cfg(feature = "php-fpm")]
+#[path = "native_http1_route_proxy_tests/php_methods.rs"]
+mod php_methods;
 #[path = "native_http1_route_proxy_tests/protocol_request.rs"]
 mod protocol_request;
 #[path = "native_http1_route_proxy_tests/rate_concurrency.rs"]

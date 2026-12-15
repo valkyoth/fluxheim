@@ -359,3 +359,38 @@ fn rejects_managed_php_fpm_without_unix_process_support() {
         }
     );
 }
+
+#[test]
+fn php_methods_default_and_narrow_allowlist_are_validated() {
+    use crate::PhpConfig;
+    let defaults = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+    let config: PhpConfig = toml::from_str("").unwrap();
+    assert_eq!(config.allowed_methods, defaults);
+    assert_eq!(PhpConfig::default().allowed_methods, defaults);
+    let narrow: PhpConfig = toml::from_str(r#"allowed_methods = ["GET", "HEAD"]"#).unwrap();
+    narrow.validate_allowed_methods().unwrap();
+    assert_eq!(narrow.allowed_methods, ["GET", "HEAD"]);
+    for methods in [
+        vec![],
+        vec!["POST", "POST"],
+        vec!["get"],
+        vec!["GET "],
+        vec!["TRACE"],
+        vec!["CONNECT"],
+        vec!["*"],
+        vec!["OPTIONS\r\n"],
+        vec!["GET"; 8],
+    ] {
+        let config = PhpConfig {
+            allowed_methods: methods.into_iter().map(String::from).collect(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            config.validate_allowed_methods(),
+            Err(ConfigError::InvalidPhpConfig {
+                field: "php.allowed_methods",
+                ..
+            })
+        ));
+    }
+}

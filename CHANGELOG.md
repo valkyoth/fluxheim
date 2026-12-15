@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Align PHP method admission for explicit routes and vhost fallbacks. Both
+  accept GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS by default. Set
+  `allowed_methods = ["GET", "HEAD", "POST"]` in a PHP table to preserve
+  the previous explicit-route restriction. Other methods now get 405.
+
 - Count UDP work independently of route and source caps, including unlimited
   routes. On shutdown UDP listeners cancel pending exchanges and release slots.
 

@@ -128,6 +128,58 @@ identity, configure `user` and `group` together, and separately arrange socket,
 session and upload-directory access. Do not run Fluxheim as root merely to avoid
 planning permissions. See the advanced guide for those settings and supervision.
 
+## Choose Allowed Methods
+
+By default both `[vhosts.php]` and `[vhosts.routes.php]` let PHP receive
+GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS. To restrict an application,
+put `allowed_methods` inside its PHP table, **before** its `.fpm` subtable.
+For instance, to support only reading a site:
+
+```toml
+[vhosts.php]
+enabled = true
+root = "/srv/site/public"
+allowed_methods = ["GET", "HEAD"]
+
+[vhosts.php.fpm]
+tcp = "127.0.0.1:9000"
+allow_private_tcp_upstreams = true
+```
+
+For a separate API, choose the methods it actually implements:
+
+```toml
+[[vhosts.routes]]
+name = "orders"
+path_prefix = "/orders/"
+
+[vhosts.routes.php]
+enabled = true
+root = "/srv/orders/public"
+try_files = "front-controller"
+allowed_methods = ["GET", "HEAD", "POST", "PATCH"]
+
+[vhosts.routes.php.fpm]
+tcp = "127.0.0.1:9001"
+allow_private_tcp_upstreams = true
+```
+
+- Write at least one of the seven names, in uppercase, with no duplicates.
+  Include HEAD explicitly if monitoring tools need it. HEAD sends no response body.
+- Route `methods` chooses a handler; a mismatch can select a different route or
+  fallback. PHP `allowed_methods` is enforced **after** selection. A method
+  rejected there gets 405 and an `Allow` header without contacting FastCGI.
+  Configure every PHP handler that can reach the same application.
+- A [CORS](cors.md) preflight handled locally does not invoke PHP. An ordinary
+  OPTIONS request must be allowed to reach the application.
+- Passing the method check neither authorizes a user nor changes body limits,
+  FastCGI retry rules, or static file handling. The application still controls
+  what each operation may do.
+
+**Migration:** explicit PHP actions previously allowed only GET, HEAD and POST.
+Add `allowed_methods = ["GET", "HEAD", "POST"]` to retain that restriction.
+Fallback applications that used other methods outside the seven now get 405.
+
 ## Understand Request Routing
 
 `[vhosts.php]` is the fallback PHP handler for a vhost. Explicit routes win
@@ -270,10 +322,6 @@ the advanced transport settings, not an assumption of streaming end to end.
 
 These are **pending corrections**, not supported alternatives:
 
-- **Current limitation:** explicit PHP actions accept GET/HEAD/POST only,
-  but pre-resolved vhost fallback currently forwards methods such as PUT. Do not
-  use this inconsistency as authorization. Applications must enforce their own
-  permitted operations; moving an API between route types can change behavior.
 - **Current limitation:** a directory-slash redirect drops the query, and
   `/blog/` can execute `blog/index.php` while sending `SCRIPT_NAME=/index.php`.
   Use explicit script URLs where CGI script identity matters until corrected.
@@ -293,7 +341,9 @@ These are **pending corrections**, not supported alternatives:
 installed PHP-FPM over private loopback, then tests managed static/dynamic/
 ondemand pools. It covers PHP execution, POST body/query, static assets,
 front-controller/strict/PATH_INFO routing, upload execution denial, hidden paths,
-HEAD, declared oversized uploads and the four open findings. It is deliberately
-a Linux/Unix test, not a replacement for native Windows/macOS qualification or a
-fresh WordPress/database/container test. The existing WordPress and PHP-image
-smokes remain separate application/release gates.
+HEAD, declared oversized uploads and method restrictions. Each rejected method
+is checked against the application execution counter. For an external-only
+native run, put a trusted PHP CGI executable and its dependencies in
+`target/php-fixture/` (`php-cgi.exe` on Windows, `php-cgi` on Unix) and run
+`python3 scripts/smoke_php_examples.py --external-cgi`. This does not start
+managed pools. WordPress/database and image tests remain separate gates.

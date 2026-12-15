@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux/Unix loopback qualification against real installed PHP-FPM, not a mock."""
 
+import argparse
 from contextlib import contextmanager
 import http.client
 import json
@@ -13,6 +14,7 @@ import tempfile
 import time
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL = ROOT / "examples/php/external.toml"
@@ -136,16 +138,41 @@ def common_checks(listen):
         response.close()
 
 
+PHP_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def method_checks(root, listen, allowed=PHP_METHODS):
+    counter = root / "public" / "counter"
+    for method in (*PHP_METHODS, "PROPFIND", "TRACE"):
+        before = int(counter.read_text()) if counter.exists() else 0
+        body = b"sample" if method in ("POST", "PUT", "PATCH", "DELETE") else None
+        status, fields, data = request(listen, method=method, body=body)
+        if method not in allowed:
+            assert status == 405, (method, status)
+            assert fields["allow"] == ", ".join(allowed)
+            assert int(counter.read_text()) == before, method
+            if method == "HEAD":
+                assert data == b""
+            continue
+        assert status == 200 and int(counter.read_text()) == before + 1, (method, status)
+        if method == "HEAD":
+            assert data == b""
+        else:
+            decoded = json.loads(data)
+            assert decoded["method"] == method
+            assert decoded["body"] == (body or b"").decode()
+
+
 def characterize(root, source, listen):
     with gateway(root, source, listen):
         common_checks(listen)
-        # documented contract: fallback accepts methods rejected by explicit PHP routes.
-        assert json.loads(request(listen, method="PUT", body=b"put-body")[2])["method"] == "PUT"
+        method_checks(root, listen)
         # documented contract: redirect loses query, and directory CGI names use root index.
         status, fields, _ = request(listen, "/blog?keep=1")
         assert status == 308 and fields["location"] == "/blog/"
         data = json.loads(request(listen, "/blog/")[2])
-        assert data["filename"].endswith("/blog/index.php") and data["script"] == "/index.php"
+        assert Path(data["filename"]).parts[-2:] == ("blog", "index.php")
+        assert data["script"] == "/index.php"
         # documented contract: no offload; internal headers are removed, PHP body retained.
         for mode in ("accel", "sendfile", "expiry"):
             status, fields, data = request(listen, "/index.php?offload=" + mode)
@@ -160,8 +187,13 @@ def characterize(root, source, listen):
     route = route.split("[vhosts.web]", 1)[0]
     with gateway(root, route, listen):
         assert request(listen)[0] == 200
-        assert request(listen, method="PUT", body=b"put-body")[0] == 405
+        method_checks(root, listen)
         assert request(listen, "/style.css")[0] == 404
+
+    for recipe in (source, route):
+        restricted = replace_once(recipe, 'enabled = true', 'enabled = true\nallowed_methods = ["GET", "POST"]')
+        with gateway(root, restricted, listen):
+            method_checks(root, listen, ("GET", "POST"))
 
     split = replace_once(source, 'path_info = "disabled"', 'path_info = "split"')
     with gateway(root, split, listen):
@@ -197,13 +229,13 @@ max_size_bytes = "1MiB"
 def main():
     if not __debug__:
         raise SystemExit("smoke requires assertions")
-    if os.name != "posix" or os.geteuid() == 0:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--external-cgi", action="store_true")
+    args = parser.parse_args()
+    if not args.external_cgi and (os.name != "posix" or os.geteuid() == 0):
         raise SystemExit("run as a non-root Unix account with /usr/sbin/php-fpm installed")
     os.umask(0o077)
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh"), "short"],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="p.", dir=parent) as directory:
-        root = Path(directory)
+    with private_fixture(fixture_parent(False)) as root:
         site = root / "public"
         (site / "blog").mkdir(parents=True)
         (site / "wp-content/uploads").mkdir(parents=True)
@@ -212,12 +244,19 @@ def main():
         (site / "style.css").write_bytes(b"body{}")
         (site / "wp-content/uploads/photo.txt").write_bytes(b"public asset")
         (site / ".env").write_text("fixture-not-public")
+        listen, fpm = port(), port()
+        if args.external_cgi:
+            exe = "php-cgi.exe" if os.name == "nt" else "php-cgi"
+            cgi = ROOT / "target" / "php-fixture" / exe
+            with running([str(cgi), "-n", "-b", f"127.0.0.1:{fpm}"], fpm):
+                characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
+            print("External PHP FastCGI: methods, body, routing and limits: ok")
+            return
         # Existing host package may not have a service-trusted owner in this dev environment.
         # This private copy is test-only; production must install a trusted executable.
         binary = root / "php-fpm"
         shutil.copyfile("/usr/sbin/php-fpm", binary)
         binary.chmod(0o700)
-        listen, fpm = port(), port()
         fpm_config = root / "fpm.conf"
         fpm_config.write_text(f'''[global]
 daemonize = no
@@ -230,7 +269,7 @@ security.limit_extensions = .php
 ''')
         with running([str(binary), "-F", "-y", str(fpm_config)], fpm):
             characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
-        print("PHP external: execution, static assets, routing, limits and four contract gaps: ok")
+        print("PHP external: execution, static assets, routing, limits and method policy: ok")
         managed = replace_once(MANAGED.read_text(), 'listen = ["127.0.0.1:8080"]',
                                f'listen = ["127.0.0.1:{listen}"]')
         managed = replace_once(managed, 'php_fpm_binary = "/usr/sbin/php-fpm"',

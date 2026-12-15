@@ -65,6 +65,9 @@ impl NativePhpFpmRoute {
         if !config.enabled {
             return Ok(None);
         }
+        config.validate_allowed_methods().map_err(|_| {
+            NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
+        })?;
         let scope = scope.to_string();
         let root = native_php_root(&scope, config).map_err(|_| {
             NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
@@ -121,25 +124,7 @@ impl NativePhpFpmRoute {
     }
 
     pub(crate) async fn handle(&self, request: NativeHttp1Request) -> NativeHttp1Response {
-        let metrics =
-            crate::native_php_metrics::PhpRequestMetrics::start(&self.vhost_name, &request.method);
-        let response = self.handle_inner(request).await;
-        metrics.finish(response.status());
-        response
-    }
-
-    async fn handle_inner(&self, request: NativeHttp1Request) -> NativeHttp1Response {
-        if !native_php_method_allowed(&request.method) {
-            return NativeHttp1Response::new(405, "Method Not Allowed", b"method not allowed\n")
-                .with_header("allow", "GET, HEAD, POST")
-                .close_connection();
-        }
-        let Some((path, _)) = request_path_and_query(&request) else {
-            return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
-                .close_connection();
-        };
-        let resolved = self.files.resolve_php_script(&self.config, &path, true);
-        self.handle_resolved_inner(request, path, resolved).await
+        self.dispatch(request, None).await
     }
 
     pub(crate) async fn handle_resolved(
@@ -148,19 +133,47 @@ impl NativePhpFpmRoute {
         path: String,
         resolved: io::Result<NativePhpScriptResolve>,
     ) -> NativeHttp1Response {
+        self.dispatch(request, Some((path, resolved))).await
+    }
+
+    async fn dispatch(
+        &self,
+        request: NativeHttp1Request,
+        resolved: Option<(String, io::Result<NativePhpScriptResolve>)>,
+    ) -> NativeHttp1Response {
         let metrics =
             crate::native_php_metrics::PhpRequestMetrics::start(&self.vhost_name, &request.method);
-        let response = self.handle_resolved_inner(request, path, resolved).await;
+        let response = self.handle_inner(request, resolved).await;
         metrics.finish(response.status());
         response
     }
 
-    async fn handle_resolved_inner(
+    async fn handle_inner(
         &self,
         request: NativeHttp1Request,
-        path: String,
-        resolved: io::Result<NativePhpScriptResolve>,
+        resolved: Option<(String, io::Result<NativePhpScriptResolve>)>,
     ) -> NativeHttp1Response {
+        if !self.config.allowed_methods.contains(&request.method) {
+            let body = if request.method == "HEAD" {
+                Vec::new()
+            } else {
+                b"method not allowed\n".to_vec()
+            };
+            return NativeHttp1Response::new(405, "Method Not Allowed", body)
+                .with_header("allow", self.config.allowed_methods.join(", "))
+                .close_connection();
+        }
+        let (path, resolved) = match resolved {
+            Some(parts) => parts,
+            None => {
+                let Some((path, _)) = request_path_and_query(&request) else {
+                    return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                        .close_connection();
+                };
+                let resolved = self.files.resolve_php_script(&self.config, &path, true);
+                (path, resolved)
+            }
+        };
         let script = match resolved {
             Ok(NativePhpScriptResolve::Execute(script)) => script,
             Ok(NativePhpScriptResolve::RedirectDirectorySlash) => {
@@ -335,10 +348,6 @@ fn native_php_error_pages_from_config(
         });
     }
     Ok(pages)
-}
-
-fn native_php_method_allowed(method: &str) -> bool {
-    matches!(method, "GET" | "HEAD" | "POST")
 }
 
 fn native_php_server_port(

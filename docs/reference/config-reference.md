@@ -4057,6 +4057,7 @@ resolve_root_symlink = false
 fpm_root = "/app/public"
 index = "index.php"
 allowed_extensions = ["php"]
+allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 deny_path_prefixes = ["/wp-content/uploads/"]
 # `wordpress` and `front-controller` fall back to index.php for missing paths.
 # `strict` only executes explicit PHP scripts or directory PHP indexes.
@@ -4259,6 +4260,10 @@ execute. This is defense in depth on top of filesystem permissions; it blocks
 Fluxheim's PHP execution path for matching URI prefixes even if a writable
 upload directory accidentally contains a `.php` file. The list is capped at 128
 prefixes.
+`php.allowed_methods` defaults to GET, HEAD, POST, PUT, PATCH, DELETE and
+OPTIONS for both virtual hosts and routes. Use a non-empty subset of those
+uppercase names without duplicates. Rejected methods receive 405 with
+`Allow`; see [PHP method policy](../guides/php.md#choose-allowed-methods).
 `php.allowed_extensions` is capped at 16 plain extension names and rejects
 case-insensitive duplicates.
 PHP request, script, and `PATH_INFO` segments use one portable namespace on all

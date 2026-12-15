@@ -193,9 +193,10 @@ for application secret provisioning or a guarantee that a framework reads it.
   interpreter/extensions and web-server setup. Verify the version you deploy;
   this generic recipe is not a tested replacement for all vendor-specific rules.
 
-Test GET, POST and any PUT/PATCH/DELETE API routes explicitly. The current native
-direct-PHP versus vhost-fallback method difference is the documented limitation; changing a
-working fallback into an explicit PHP route can change method admission.
+Test GET, POST and any PUT/PATCH/DELETE API routes explicitly. Set
+[`allowed_methods`](php.md#choose-allowed-methods) on each PHP application
+to limit the default seven methods. Route `methods` alone selects a handler,
+so a mismatch could still reach a fallback.
 
 ### Release Symlinks And Mounted Prefixes
 
