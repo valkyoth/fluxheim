@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Report native PHP pool activity, retries and capped STDERR summaries.
+  Diagnostic logging never includes backend text; failure matching remains
+  independent of filtering and sink availability.
+
 - Stream large PHP uploads to private replay files as HTTP/1 or HTTP/2
   bytes arrive. Keep the full upload charged to the shared request budget
   and release the original request allocation before FastCGI dispatch.

@@ -6,7 +6,49 @@ use fluxheim_config::PhpConfig;
 use fluxheim_php_fpm::{PhpRequestBody, PhpUploadSpool};
 use tokio::sync::Semaphore;
 
-use crate::NativeHttp1RequestBody;
+use crate::{NativeHttp1Request, NativeHttp1RequestBody};
+
+pub(crate) async fn native_php_request_body(
+    request: &mut NativeHttp1Request,
+    php: &PhpConfig,
+) -> io::Result<PhpRequestBody> {
+    let len = request.body.received_len();
+    if let Some(limit) = php.max_request_body_bytes
+        && len as u64 > limit.as_u64()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "PHP request body exceeds configured limit",
+        ));
+    }
+    if let Some(upload) = request.body.php_upload.take() {
+        return upload.into_replay(php.pass_request_body);
+    }
+    // Move the bytes, not the admission guard. The original request keeps
+    // accounting for the replay source until FastCGI finishes.
+    let bytes = request.body.take_buffered_bytes();
+    if !php.pass_request_body {
+        drop(crate::NativeHttp1RequestBody::from_vec(bytes));
+        return Ok(PhpRequestBody::memory(Vec::new()));
+    }
+    if php
+        .request_body_spool_threshold_bytes
+        .is_none_or(|threshold| len as u64 <= threshold.as_u64())
+    {
+        return Ok(PhpRequestBody::memory(bytes));
+    }
+    // A hook can select PHP after a buffered request was received.
+    let pending = crate::NativeHttp1RequestBody::from_vec(bytes);
+    let dir = php
+        .request_body_spool_dir
+        .as_deref()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    fluxheim_php_fpm::PhpUploadSpool::open(dir)
+        .await?
+        .append(&pending)
+        .await?
+        .finish(len)
+}
 
 /// Only native PHP handlers can opt an upload into a private spool.
 pub struct NativePhpUploadPlan {

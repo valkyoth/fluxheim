@@ -216,6 +216,8 @@ pub fn metrics_php_fpm_retry_reason_label(reason: &str) -> &'static str {
     match reason {
         "connect_timeout" => "connect_timeout",
         "connection_error" => "connection_error",
+        "status" => "status",
+        "invalid_response" => "invalid_response",
         _ => "other",
     }
 }
@@ -227,6 +229,9 @@ pub fn metrics_php_fpm_pool_event_label(event: &str) -> &'static str {
         "return" => "return",
         "drop_stale" => "drop_stale",
         "discard_full" => "discard_full",
+        "connect_error" => "connect_error",
+        "exchange_error" => "exchange_error",
+        "abandoned" => "abandoned",
         _ => "other",
     }
 }
@@ -234,6 +239,7 @@ pub fn metrics_php_fpm_pool_event_label(event: &str) -> &'static str {
 pub fn metrics_php_stderr_state_label(state: &str) -> &'static str {
     match state {
         "emitted" => "emitted",
+        "observed" => "observed",
         "truncated" => "truncated",
         _ => "other",
     }

@@ -64,9 +64,9 @@ continues to bound shared HTTP collection; spooling does not replace that budget
 
 | Field | Default | Meaning and constraints |
 | --- | --- | --- |
-| `stderr_log` | `true` | Accepted logging switch, not wired into native STDERR output. |
-| `stderr_log_level` | `"warn"` | `error`, `warn`, `info`, `debug`; same native wiring gap. |
-| `stderr_max_bytes` | `"2KiB"` | Accepted positive log cap up to 1 MiB, not an independent wire collection cap; same wiring gap. |
+| `stderr_log` | `true` | Submit a fixed summary, never raw STDERR. Disabling it also suppresses the STDERR counter, not failure matching. |
+| `stderr_log_level` | `"warn"` | Summary level: `error`, `warn`, `info`, `debug`. The runtime log filter still applies. |
+| `stderr_max_bytes` | `"2KiB"` | Positive diagnostic prefix and reported size cap up to 1 MiB, not an independent collection limit. |
 | `stderr_failure_patterns` | `[]` | Up to 32 distinct literal case-sensitive substrings, each 1-512 bytes without ASCII controls; a match invalidates the response. This path is wired. |
 | `hide_response_headers` | `[]` | Up to 64 valid names; case-insensitive duplicates rejected. Removes backend fields before response policy. |
 | `ignore_origin_cache_headers` | `false` | Strip Cache-Control, Expires and Pragma. Can remove privacy protections; not a cache-enable switch. |

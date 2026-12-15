@@ -276,18 +276,53 @@ invalidates the response even with STDERR logging disabled:
 [vhosts.php]
 enabled = true
 root = "/srv/site/public"
+stderr_log = true
+stderr_log_level = "warn"
+stderr_max_bytes = "2KiB"
 stderr_failure_patterns = ["PHP Fatal error:"]
 ```
 
-**Current limitation:** native output handling does not currently emit
-STDERR through the documented stderr_log/stderr_log_level/stderr_max_bytes
-controls. Native pools receive empty metric callbacks, and the dedicated PHP
-retry/STDERR recorder functions lack production callers. Do not interpret
-missing series as evidence of zero retries/errors. Generic operational PHP
-failure events, PHP request counts/durations and upstream-attempt telemetry are
-separate working paths; this finding does not declare all PHP observability absent.
-Keep PHP-FPM's own logs available and private. Do not expose raw PHP errors in
-public HTTP responses.
+For each completed FastCGI response with nonempty STDERR, Fluxheim submits
+one summary to the bounded logger under `fluxheim::php_fpm::stderr`. For example:
+
+```text
+PHP FastCGI STDERR: class=warning bytes=2048 state=truncated
+```
+
+`bytes` is capped at `stderr_max_bytes`. The prefix within that cap determines
+the class: `warning`, `notice`, `deprecated`, `fatal`, `parse` or `other`.
+Fluxheim never copies the raw message into this log. Use PHP's private error
+log for the application details. The cap is **not** a wire limit. Failure
+patterns still see the full STDERR within the combined response limit.
+
+Use `stderr_log = false` to suppress the summary and its STDERR counter.
+Otherwise the normal log filter applies to the selected level. A filtered or
+dropped log is not a failed request, and the counter measures backend output,
+not log delivery. Privacy mode suppresses these diagnostics.
+
+This only measures STDERR sent on the FastCGI connection. For example, PHP
+with `fastcgi.logging = 0` or a separate PHP error log may send no messages
+to Fluxheim even if PHP itself reports errors.
+
+With [metrics](metrics.md) enabled, a successful retry counts as one PHP
+request and one additional attempt. The following series use configured vhost
+and pool names, never request headers, paths or STDERR text:
+
+| Metric | What to look for |
+| --- | --- |
+| `fluxheim_php_stderr_events_total` | One per nonempty FastCGI STDERR result with logging enabled: `observed` or `truncated`, including rejected responses. |
+| `fluxheim_php_fpm_retries_total` | Each retry that starts, classified as `connect_timeout`, `connection_error`, `status`, `invalid_response` or `other`. |
+| `fluxheim_php_fpm_pool_idle_connections` | Last idle count at checkout or return. Idle expiry is checked on pool use, not by a periodic timer. |
+| `fluxheim_php_fpm_pool_events_total` | `connect`, `reuse`, `return`, `discard_full`, `drop_stale` (one pruning pass), `connect_error`, `exchange_error` or `abandoned` (including cancellation by a deadline). |
+
+Pool metrics require `[vhosts.php.fpm]` or `[vhosts.routes.php.fpm]` with
+`keepalive = true`. The default pool is named `default`; multiple endpoints
+add a zero-based suffix. A series may be absent until its first event.
+For a retry rate over the last five minutes in Prometheus:
+
+```promql
+sum by (vhost, reason) (rate(fluxheim_php_fpm_retries_total[5m]))
+```
 
 ## Managed Process Lifecycle
 

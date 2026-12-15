@@ -190,8 +190,11 @@ impl fluxheim_server::NativeWasmMetricsRecorder for NativeWasmPrometheusRecorder
 #[cfg(feature = "proxy")]
 pub fn install_native_cache_metrics_recorder(edge_enabled: bool) {
     #[cfg(feature = "php-fpm")]
-    let _ =
-        fluxheim_server::install_native_php_metrics_recorder(Arc::new(NativePhpPrometheusRecorder));
+    if edge_enabled {
+        let _ = fluxheim_server::install_native_php_metrics_recorder(Arc::new(
+            NativePhpPrometheusRecorder,
+        ));
+    }
     let _ = fluxheim_server::install_native_cache_metrics_recorder(Arc::new(
         NativeCachePrometheusRecorder,
     ));
@@ -218,6 +221,22 @@ impl fluxheim_server::NativePhpMetricsRecorder for NativePhpPrometheusRecorder {
         duration: Duration,
     ) {
         record_php_request(vhost, method, status, outcome, duration);
+    }
+
+    fn record_retry(&self, vhost: &str, reason: &'static str) {
+        record_php_fpm_retry(vhost, reason);
+    }
+
+    fn record_pool_event(&self, vhost: &str, pool: &str, event: &str) {
+        record_php_fpm_pool_event(vhost, pool, event);
+    }
+
+    fn record_pool_idle(&self, vhost: &str, pool: &str, idle: usize) {
+        record_php_fpm_pool_idle(vhost, pool, idle);
+    }
+
+    fn record_stderr(&self, vhost: &str, state: &'static str) {
+        record_php_stderr(vhost, state);
     }
 }
 

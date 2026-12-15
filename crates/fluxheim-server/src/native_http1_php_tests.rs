@@ -371,6 +371,7 @@ async fn native_php_execute_fpm_rejects_missing_endpoint() {
     )
     .unwrap();
     let result = native_php_execute_fpm(
+        "app.example",
         &php,
         &plan,
         fluxheim_php_fpm::PhpRequestBody::memory(Vec::new()),

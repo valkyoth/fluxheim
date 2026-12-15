@@ -51,6 +51,21 @@ enum PhpFpmPooledClient {
     ),
 }
 
+// A caller can drop the whole operation during checkout, I/O or checkin.
+// Record that once, separately from transport errors returned to the caller.
+struct PoolAttempt<'a> {
+    pool: &'a PhpFpmPool,
+    event: Option<&'static str>,
+}
+
+impl Drop for PoolAttempt<'_> {
+    fn drop(&mut self) {
+        if let Some(event) = self.event {
+            self.pool.record_pool_event(event);
+        }
+    }
+}
+
 impl std::fmt::Debug for PhpFpmPoolMetrics {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -174,12 +189,21 @@ impl PhpFpmPool {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> io::Result<fastcgi_client::Response> {
-        let mut entry = self.checkout(connect_timeout).await?;
+        let mut attempt = PoolAttempt {
+            pool: self,
+            event: Some("abandoned"),
+        };
+        let mut entry = self.checkout(connect_timeout).await.inspect_err(|_| {
+            attempt.event = Some("connect_error");
+        })?;
         let result = entry
             .execute(params, body, request_timeout, self.max_response_bytes)
             .await;
         if result.is_ok() {
             self.checkin(entry).await;
+            attempt.event = None;
+        } else {
+            attempt.event = Some("exchange_error");
         }
         result
     }

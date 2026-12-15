@@ -4308,16 +4308,16 @@ HTTP request body is sent to php-fpm; when disabled, Fluxheim still drains and
 limits the downstream body, skips PHP replay storage and sends empty FastCGI
 STDIN with `CONTENT_LENGTH=0`. Neither the request method nor retry policy
 changes. Keep forwarding enabled for forms, uploads and JSON APIs.
-`php.stderr_log`, `php.stderr_log_level` and `php.stderr_max_bytes` are accepted
-but not wired into native STDERR logging. The accepted level values
-are `error`, `warn`, `info`, `debug` (default warn); the accepted log cap defaults
-to 2 KiB. These settings do not prove that a diagnostic was emitted.
+`php.stderr_log` enables [fixed FastCGI diagnostic summaries](../guides/php-runtime-support.md#diagnostics-and-metrics)
+without raw backend text. `php.stderr_log_level` accepts `error`, `warn`, `info`,
+`debug` (default warn); `php.stderr_max_bytes` caps the classified prefix
+and reported size (default 2 KiB). It does not shorten failure matching.
 `php.stderr_failure_patterns` is a default-empty list of literal ASCII-safe
 substrings. If any configured pattern appears in FastCGI STDERR, Fluxheim treats
 the PHP response as invalid. With `php.fpm.retry_invalid_response = true`, this
 can fail over safe methods to another php-fpm upstream for fatal PHP runtime
 failures such as `PHP Fatal error:`. Pattern rejection works independently of
-the missing native logging path. Up to 32 patterns are allowed, each 1 to
+diagnostic logging or sink availability. Up to 32 patterns are allowed, each 1 to
 512 bytes without ASCII control characters.
 `php.hide_response_headers` removes selected headers emitted by php-fpm before
 Fluxheim applies the normal response header policy. This is useful for

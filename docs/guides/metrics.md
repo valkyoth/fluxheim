@@ -225,7 +225,7 @@ the event meanings and supported runtime; do not invent zeros for missing series
 | --- | --- |
 | [Cache](cache.md) | Configuration, memory/disk occupancy, activity, latency and purge families. Configuration capacity is not measured resident memory. Cache activity reset does not reset Prometheus lifetime counters. |
 | [Load balancer](load-balancer.md) | Configured pools, selection/retry/ejection events and queue-wait histogram; not complete active-health status or every accepted latency policy. |
-| [PHP](php.md) | Request/outcome/duration producers are live. Specific native pool/retry/STDERR metric producers remain unwired. |
+| [PHP](php-runtime-support.md#diagnostics-and-metrics) | Requests, outcomes, durations, retries, keepalive pool activity and bounded FastCGI STDERR counts. |
 | [Access control](access-control.md) | Legacy scoped edge-policy producer remains unwired for auth/ACL/admission decisions. Operational security observations are a different signal. |
 | [ACME](acme.md) | Bounded lifecycle event counter; not certificate-expiry inventory. A separate one-shot companion process does not share the server's registry. |
 | [Wasm](wasm-extensibility.md) | Execution count, duration and admission rejection by bounded plugin/phase/outcome identities; not application-internal spans. |

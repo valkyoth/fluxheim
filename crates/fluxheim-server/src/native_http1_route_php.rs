@@ -116,7 +116,7 @@ impl NativePhpFpmRoute {
             &runtime_config,
             vhost_name,
             metric_pool,
-            fluxheim_php_fpm::PhpFpmPoolMetrics::default(),
+            crate::native_php_metrics::pool_metrics(),
         );
         runtime_config.fpm.mode = fluxheim_config::PhpFpmMode::External;
         Ok(Some(Self {
@@ -314,6 +314,7 @@ impl NativePhpFpmRoute {
             }
         };
         match native_php_execute_fpm(
+            &self.vhost_name,
             &self.config,
             plan,
             body,

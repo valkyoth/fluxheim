@@ -56,49 +56,10 @@ pub(crate) enum NativePhpScriptResolve {
     Forbidden,
 }
 
-pub(crate) async fn native_php_request_body(
-    request: &mut NativeHttp1Request,
-    php: &PhpConfig,
-) -> io::Result<PhpRequestBody> {
-    let len = request.body.received_len();
-    if let Some(limit) = php.max_request_body_bytes
-        && len as u64 > limit.as_u64()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "PHP request body exceeds configured limit",
-        ));
-    }
-    if let Some(upload) = request.body.php_upload.take() {
-        return upload.into_replay(php.pass_request_body);
-    }
-    // Move the bytes, not the admission guard. The original request keeps
-    // accounting for the replay source until FastCGI finishes.
-    let bytes = request.body.take_buffered_bytes();
-    if !php.pass_request_body {
-        drop(crate::NativeHttp1RequestBody::from_vec(bytes));
-        return Ok(PhpRequestBody::memory(Vec::new()));
-    }
-    if php
-        .request_body_spool_threshold_bytes
-        .is_none_or(|threshold| len as u64 <= threshold.as_u64())
-    {
-        return Ok(PhpRequestBody::memory(bytes));
-    }
-    // A hook can select PHP after a buffered request was received.
-    let pending = crate::NativeHttp1RequestBody::from_vec(bytes);
-    let dir = php
-        .request_body_spool_dir
-        .as_deref()
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    fluxheim_php_fpm::PhpUploadSpool::open(dir)
-        .await?
-        .append(&pending)
-        .await?
-        .finish(len)
-}
+pub(crate) use crate::native_php_upload::native_php_request_body;
 
 pub(crate) async fn native_php_execute_fpm(
+    vhost: &str,
     php: &PhpConfig,
     plan: &NativePhpRequestPlan,
     body: PhpRequestBody,
@@ -125,6 +86,7 @@ pub(crate) async fn native_php_execute_fpm(
     let retry_deadline = deadline.for_retries(php.fpm.retry_timeout_secs);
     let start_index = native_php_select_endpoint_index(next_endpoint, endpoints.len());
     let mut attempts = 0_u8;
+    let mut retry_reason = None;
     loop {
         let endpoint_index = (start_index + usize::from(attempts)) % endpoints.len();
         let attempt_deadline = if attempts == 0 {
@@ -134,6 +96,9 @@ pub(crate) async fn native_php_execute_fpm(
         };
         let result = crate::native_request_telemetry::transport_attempt(
             attempt_deadline.run(async {
+                if let Some(reason) = retry_reason {
+                    crate::native_php_metrics::retry(vhost, reason);
+                }
                 fluxheim_php_fpm::execute_php_fpm_once(
                     pools.get(endpoint_index).map(Arc::as_ref),
                     &endpoints[endpoint_index],
@@ -166,41 +131,46 @@ pub(crate) async fn native_php_execute_fpm(
             });
         });
         match result {
-            Ok(output) => match native_php_fpm_output_plan(php, output, plan).inspect_err(|_| {
-                fluxheim_observability::operational::emit(
-                    fluxheim_observability::event::EventData::Error {
-                        reason: fluxheim_observability::event::FailureReason::PhpProtocol,
-                        attempt: Some(u32::from(attempts) + 1),
-                    },
-                );
-            }) {
-                Ok(response)
-                    if native_php_response_retryable(php, &response)
-                        && attempts < max_retries
-                        && retry_deadline.open() =>
-                {
-                    attempts += 1;
-                    continue;
-                }
-                Ok(response) => return Ok(response),
-                Err(error)
-                    if php.fpm.retry_invalid_response
-                        && attempts < max_retries
-                        && retry_deadline.open() =>
-                {
-                    attempts += 1;
-                    log::debug!(
-                        target: "fluxheim::native_http1",
-                        "retrying native php-fpm request after invalid response: {error}"
+            Ok(output) => {
+                match native_php_fpm_output_plan(vhost, php, output, plan).inspect_err(|_| {
+                    fluxheim_observability::operational::emit(
+                        fluxheim_observability::event::EventData::Error {
+                            reason: fluxheim_observability::event::FailureReason::PhpProtocol,
+                            attempt: Some(u32::from(attempts) + 1),
+                        },
                     );
+                }) {
+                    Ok(response)
+                        if native_php_response_retryable(php, &response)
+                            && attempts < max_retries
+                            && retry_deadline.open() =>
+                    {
+                        retry_reason = Some("status");
+                        attempts += 1;
+                        continue;
+                    }
+                    Ok(response) => return Ok(response),
+                    Err(error)
+                        if php.fpm.retry_invalid_response
+                            && attempts < max_retries
+                            && retry_deadline.open() =>
+                    {
+                        retry_reason = Some("invalid_response");
+                        attempts += 1;
+                        log::debug!(
+                            target: "fluxheim::native_http1",
+                            "retrying native php-fpm request after invalid response: {error}"
+                        );
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
-            },
+            }
             Err(error)
                 if attempts < max_retries
                     && fluxheim_php_fpm::php_fpm_retryable_error(&error)
                     && retry_deadline.open() =>
             {
+                retry_reason = Some(fluxheim_php_fpm::php_fpm_error_outcome(&error));
                 attempts += 1;
                 log::debug!(
                     target: "fluxheim::native_http1",
@@ -213,13 +183,20 @@ pub(crate) async fn native_php_execute_fpm(
 }
 
 fn native_php_fpm_output_plan(
+    vhost: &str,
     php: &PhpConfig,
     output: fastcgi_client::Response,
     plan: &NativePhpRequestPlan,
 ) -> io::Result<NativePhpResponsePlan> {
     let stdout = output.stdout.unwrap_or_default();
-    if let Some(stderr) = output.stderr.as_deref()
-        && native_php_stderr_matches_failure_pattern(stderr, php)
+    if let Some(stderr) = output.stderr.as_deref() {
+        crate::native_php_metrics::stderr(vhost, php, stderr);
+    }
+    if !php.stderr_failure_patterns.is_empty()
+        && output
+            .stderr
+            .as_deref()
+            .is_some_and(|stderr| native_php_stderr_matches_failure_pattern(stderr, php))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
