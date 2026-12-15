@@ -178,7 +178,11 @@ fn native_openssl_server_stream(
 
 fn native_openssl_request_context<S>(stream: &SslStream<S>) -> NativeHttp1RequestContext {
     let ssl = stream.ssl();
-    let peer_certificate = ssl.peer_certificate();
+    let peer_certificate = ssl.peer_certificate().filter(|_| {
+        ssl.verify_mode()
+            .contains(openssl::ssl::SslVerifyMode::PEER)
+            && ssl.verify_result() == openssl::x509::X509VerifyResult::OK
+    });
     NativeHttp1RequestContext {
         local_addr: None,
         effective_client_addr: None,
@@ -202,11 +206,13 @@ fn native_openssl_request_context<S>(stream: &SslStream<S>) -> NativeHttp1Reques
 }
 
 fn openssl_certificate_organization(certificate: &openssl::x509::X509) -> Option<String> {
-    certificate
+    let mut names = certificate
         .subject_name()
-        .entries_by_nid(openssl::nid::Nid::ORGANIZATIONNAME)
+        .entries_by_nid(openssl::nid::Nid::ORGANIZATIONNAME);
+    names
         .next()
         .and_then(|entry| entry.data().to_string().ok())
+        .filter(|value| names.next().is_none() && super::valid_organization(value))
 }
 
 fn openssl_certificate_serial(certificate: &openssl::x509::X509) -> Option<String> {

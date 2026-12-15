@@ -502,3 +502,11 @@ pub(super) fn sha256_hex(input: &[u8]) -> String {
     }
     output
 }
+
+#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
+fn valid_organization(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.trim() == value
+        && value.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}

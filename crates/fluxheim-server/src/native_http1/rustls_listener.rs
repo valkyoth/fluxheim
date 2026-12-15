@@ -153,6 +153,12 @@ fn native_rustls_request_context<S>(
     stream: &tokio_rustls::server::TlsStream<S>,
 ) -> NativeHttp1RequestContext {
     let (_, connection) = stream.get_ref();
+    let leaf = connection
+        .peer_certificates()
+        .and_then(|chain| chain.first());
+    let (organization, serial_number) = leaf
+        .map(|cert| client_certificate_metadata(cert.as_ref()))
+        .unwrap_or_default();
     NativeHttp1RequestContext {
         local_addr: None,
         effective_client_addr: None,
@@ -164,13 +170,41 @@ fn native_rustls_request_context<S>(
             version: connection
                 .protocol_version()
                 .map(|version| format!("{version:?}")),
-            organization: None,
-            serial_number: None,
-            cert_sha256: connection
-                .peer_certificates()
-                .and_then(|certificates| certificates.first())
-                .map(|certificate| sha256_hex(certificate.as_ref())),
+            organization,
+            serial_number,
+            cert_sha256: leaf.map(|certificate| sha256_hex(certificate.as_ref())),
         }),
         geo_context: None,
     }
+}
+
+// Verification has already completed in Rustls. Never infer identity from
+// HTTP fields, or choose between distinct subject organizations.
+fn client_certificate_metadata(der: &[u8]) -> (Option<String>, Option<String>) {
+    let Ok(([], certificate)) = x509_parser::parse_x509_certificate(der) else {
+        return (None, None);
+    };
+    let mut names = certificate.subject().iter_organization();
+    let organization = names
+        .next()
+        .and_then(|name| name.as_str().ok())
+        .filter(|value| names.next().is_none() && super::valid_organization(value))
+        .map(str::to_owned);
+    let bytes = certificate.raw_serial();
+    let serial_number = if bytes.is_empty() || bytes.len() > 21 || bytes[0] & 0x80 != 0 {
+        None
+    } else {
+        let bytes = if bytes.len() > 1 && bytes[0] == 0 {
+            &bytes[1..]
+        } else {
+            bytes
+        };
+        let mut serial = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(serial, "{byte:02X}");
+        }
+        Some(serial)
+    };
+    (organization, serial_number)
 }

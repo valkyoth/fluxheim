@@ -96,8 +96,7 @@ Do not define the same field through multiple replacement aliases at one scope.
 Use lowercase names consistently. Limits apply to effective collections: 128
 removal names, 128 replacement names and 128 append names, with at most 32 values
 per appended name. Static values must be nonempty after trimming and contain no
-ASCII controls, including tab, CR, LF or DEL. These are not a separate total
-rendered-byte or CPU budget. Keep templates and header values small.
+non-printable characters. See the rendering limits below.
 
 ## Trusted Proxies and Client Identity
 
@@ -169,29 +168,36 @@ x-diagnostic-id = "{request_id}"
 | `{query}` | Current query without `?`; empty when absent. |
 | `{request_id}` | Current X-Request-Id header. Normal correlation handling can generate/replace it, but this renderer itself does not establish provenance. Custom correlation header settings and disabled correlation need separate review. Diagnostic only, never an authentication token. |
 | `{http.upgrade}` | Current Upgrade header; not permission to establish a tunnel. Use the [WebSocket route controls](websocket.md). |
-| `{http.<other-name>}` | Accepted by validation but **not resolved** by this native renderer. Existing ordinary headers already pass through unless policy/transport removes them. |
+| `{http.user-agent}` | A single User-Agent field. This is client-supplied diagnostic text, not a verified identity. |
 | `{tls.version}` | Listener-provided TLS protocol when available. Empty on plain HTTP or absent context. |
 | `{tls.client_cert_sha256}` | Listener-provided client certificate fingerprint when available. Configure certificate verification/access policy independently. |
 | `{tls.client_cert_serial}` | Listener-provided client certificate serial when available. Not a unique authorization principal by itself. |
-| `{tls.cipher}` | Accepted but currently unresolved even with populated TLS cipher context. |
-| `{tls.client_cert_organization}` | Accepted but currently unresolved even with populated organization context. |
+| `{tls.cipher}` | Negotiated downstream cipher, using the active TLS provider's name. Empty over plaintext. |
+| `{tls.client_cert_organization}` | A single organization from the verified client certificate subject, if present and representable as 1-256 printable ASCII bytes without surrounding whitespace. |
 | `{route.regex.<name>}` / `{route.regex.<number>}` | Use in a regex route's request-header policy. Position 0 is the whole match; positions 1 through 15 and their names access groups. A required capture must match 1 to 256 bytes or the request is rejected. See [Required Captures](routing.md#required-captures). |
 
 The recipe maps `/items/alpha?q=one` to `/internal/alpha?q=one`; `{path}` sees
 `/internal/alpha`, `{query}` sees `q=one`, and `{route.regex.id}` sees `alpha`.
 These headers do not preserve the original pre-rewrite URL automatically.
 
-Missing variables become empty strings. If the whole rendered value is empty,
-no field is inserted; otherwise literal surrounding text remains. For example,
-`prefix-{http.user-agent}` currently becomes `prefix-`, not an error. Control
-characters are filtered from substituted values, and the upstream serializer
-also checks header validity. This is not general-purpose escaping or a safe
-substitute for verifying a required identity value.
+A missing optional value becomes empty. When the complete result is empty,
+Fluxheim omits that field. For example, `prefix-{http.user-agent}` produces
+`prefix-fixture` for User-Agent `fixture`, or `prefix-` if the field is missing.
+Required regex captures instead reject the request when unavailable.
 
-Unknown variables and malformed template syntax fail validation. There are no
-conditionals, arbitrary functions or documented literal-brace escape mechanism.
-Avoid repeatedly expanding large inputs; rendered values have no dedicated
-template-specific allocation/admission budget in this implementation.
+Only `{http.upgrade}` and `{http.user-agent}` can read named headers. Other
+`http.*` templates, including Cookie and Authorization, are rejected at
+validation. Remove old expressions that previously expanded to empty text.
+Ordinary input fields can still pass through the proxy unless filtered. A
+template reading repeated field lines rejects the request rather than guessing
+which value to use. Treat even a single User-Agent as client-controlled.
+
+Use printable ASCII. Each template and its result are limited to 8,192 bytes,
+with up to 64 variable references per value. Each policy application can
+produce 64 KiB of replacements and appends, counting field names, values and
+four bytes per field. Oversized or invalid expansions reject the request before
+forwarding; values are not truncated. Unknown names and unmatched braces fail
+configuration validation. Response header strings are separate, literal values.
 
 ## Host and TLS Identity Examples
 
@@ -216,6 +222,9 @@ For verified client-certificate forwarding, use replacement, not append:
 x-client-cert-sha256 = "{tls.client_cert_sha256}"
 x-client-cert-serial = "{tls.client_cert_serial}"
 x-client-tls-version = "{tls.version}"
+x-client-tls-cipher = "{tls.cipher}"
+x-client-org = "{tls.client_cert_organization}"
+x-diagnostic-agent = "{http.user-agent}"
 ```
 
 Pair this with [TLS client authentication and access rules](tls.md). Configure
@@ -303,11 +312,9 @@ python3 scripts/smoke_request_headers.py
 
 | Finding | Proof and disposition |
 | --- | --- |
-| the documented limitation | Live User-Agent copy becomes empty despite present input; native helper with populated TLS context loses cipher/organization. the local follow-up aligns supported template validation and native resolution. |
 | the documented limitation | Live Host self-template causes backend-authority fallback and removes another Host-derived field. the local follow-up defines immutable source context and mutation ordering. |
 | the documented limitation | Live ACL/restored-IP versus forwarded-IP mismatch, and duplicate-client append chain. the local follow-up is security-priority for origins authorizing on forwarded identity; requires consistent resolution before stripping. |
 
-[Coverage](../reference/documentation-coverage.md) records evidence separately:
-Linux HTTP/1.1 actual-server tests and synthetic native TLS/privacy context tests
-do not constitute new TLS handshake, HTTP/2, native Windows/macOS or container
-qualification. No runtime fix is delivered by this guide.
+The listener tests compare headers received by a real backend over HTTP/1.1
+and HTTP/2 with TLS and mutual TLS. The live example also verifies plaintext
+requests do not populate TLS replacements from inbound copies.

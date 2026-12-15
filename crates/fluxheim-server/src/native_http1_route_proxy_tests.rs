@@ -50,6 +50,9 @@ mod forwarded_header_tests;
 mod header_defaults_tests;
 #[path = "native_http1_route_proxy_tests/header_policy.rs"]
 mod header_policy_tests;
+#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
+#[path = "native_http1_route_proxy_tests/header_tls.rs"]
+mod header_tls;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]
 mod php_fpm_tests;
 #[path = "native_http1_route_proxy_tests/protocol_request.rs"]

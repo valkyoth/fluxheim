@@ -8,7 +8,11 @@ use fluxheim_headers::{ForwardedProto, build_forwarded_header, effective_client_
 use crate::NativeHttp1Request;
 #[cfg(not(feature = "privacy-mode"))]
 use crate::ProxyProtocolTrustedSource;
-use crate::native_http1_route_matcher::{MAX_CAPTURE_RENDER_BYTES, RouteCaptures};
+use crate::native_http1_route_matcher::RouteCaptures;
+use fluxheim_config::config_header::{
+    MAX_REQUEST_HEADER_VALUE_BYTES, RequestHeaderVariable, request_header_parts,
+};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct NativeRouteRequestHeaderPolicy {
@@ -118,6 +122,7 @@ impl NativeRouteRequestHeaderPolicy {
                 .headers
                 .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
         }
+        let mut budget = 64 * 1024_usize;
         for (name, value) in &self.set {
             if is_owned(name) {
                 continue;
@@ -129,6 +134,11 @@ impl NativeRouteRequestHeaderPolicy {
                 return false;
             };
             if !value.is_empty() {
+                let cost = name.len().saturating_add(value.len()).saturating_add(4);
+                let Some(remaining) = budget.checked_sub(cost) else {
+                    return false;
+                };
+                budget = remaining;
                 request.headers.push((name.clone(), value));
             }
         }
@@ -140,6 +150,11 @@ impl NativeRouteRequestHeaderPolicy {
                 return false;
             };
             if !value.is_empty() {
+                let cost = name.len().saturating_add(value.len()).saturating_add(4);
+                let Some(remaining) = budget.checked_sub(cost) else {
+                    return false;
+                };
+                budget = remaining;
                 request.headers.push((name.clone(), value));
             }
         }
@@ -262,6 +277,7 @@ pub(crate) fn default_native_request_header_policy() -> NativeRouteRequestHeader
     NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig::default())
 }
 
+#[cfg(any(test, not(feature = "privacy-mode")))]
 fn request_header_value<'a>(request: &'a NativeHttp1Request, name: &str) -> Option<&'a str> {
     request
         .headers
@@ -325,99 +341,101 @@ fn render_native_request_header_template(
     request: &NativeHttp1Request,
     context: Option<&RouteCaptures<'_>>,
 ) -> Option<String> {
-    let limit = if value.contains("{route.regex.") {
-        MAX_CAPTURE_RENDER_BYTES
-    } else {
-        usize::MAX
-    };
-    if value.len() > limit {
-        return None;
-    }
-    let mut rendered = String::with_capacity(value.len());
-    let mut rest = value;
-
-    while let Some(open) = rest.find('{') {
-        if open > limit - rendered.len() {
+    let mut rendered = String::new();
+    for part in request_header_parts(value) {
+        let (variable, text) = part.ok()?;
+        if let Some(variable) = variable {
+            let input = match variable {
+                RequestHeaderVariable::RouteCapture(name) => {
+                    Cow::Borrowed(context?.variable(name)?)
+                }
+                other => native_request_header_template_variable(other, request)?,
+            };
+            if input.len() > MAX_REQUEST_HEADER_VALUE_BYTES - rendered.len()
+                || !input.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+            {
+                return None;
+            }
+            rendered.push_str(&input);
+        }
+        if text.len() > MAX_REQUEST_HEADER_VALUE_BYTES - rendered.len() {
             return None;
         }
-        rendered.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        let close = after_open.find('}')?;
-        let variable = &after_open[..close];
-        if variable.starts_with("route.regex.") {
-            let capture = context?.variable(variable)?;
-            if capture.len() > limit - rendered.len() || capture.chars().any(char::is_control) {
-                return None;
-            }
-            rendered.push_str(capture);
-        } else if let Some(value) = native_request_header_template_variable(variable, request) {
-            if value.len() > limit - rendered.len() {
-                return None;
-            }
-            rendered.extend(value.chars().filter(|character| !character.is_control()));
-        }
-        rest = &after_open[close + 1..];
+        rendered.push_str(text);
     }
-
-    if rest.len() > limit - rendered.len() {
-        return None;
-    }
-    rendered.push_str(rest);
     Some(rendered)
 }
 
-fn native_request_header_template_variable(
-    variable: &str,
-    request: &NativeHttp1Request,
-) -> Option<String> {
-    match variable {
-        "host" => request_header_value(request, "host").map(str::to_owned),
-        "scheme" => Some(
+fn template_header<'a>(request: &'a NativeHttp1Request, name: &str) -> Option<&'a str> {
+    let mut values = request
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let value = values.next().map_or("", |(_, value)| value.as_str());
+    if values.next().is_some() {
+        return None;
+    }
+    Some(value.trim_matches(' '))
+}
+
+fn native_request_header_template_variable<'a>(
+    variable: RequestHeaderVariable<'_>,
+    request: &'a NativeHttp1Request,
+) -> Option<Cow<'a, str>> {
+    use RequestHeaderVariable as V;
+    let tls = request
+        .tls_identity
+        .as_ref()
+        .filter(|_| request.downstream_tls);
+    let client = tls.filter(|identity| identity.cert_sha256.is_some());
+    let value = match variable {
+        V::Host => template_header(request, "host")?,
+        V::Scheme => {
             if request.downstream_tls {
                 "https"
             } else {
                 "http"
             }
-            .to_owned(),
-        ),
-        "uri" => Some(request.target.clone()),
-        "path" => Some(
-            request
-                .target
-                .split_once('?')
-                .map(|(path, _)| path)
-                .unwrap_or(request.target.as_str())
-                .to_owned(),
-        ),
-        "query" => request
+        }
+        V::Uri => &request.target,
+        V::Path => request
             .target
             .split_once('?')
-            .map(|(_, query)| query.to_owned()),
-        "request_id" => request_header_value(request, "x-request-id").map(str::to_owned),
-        "tls.client_cert_sha256" => request
-            .tls_identity
-            .as_ref()
-            .and_then(|identity| identity.cert_sha256.clone()),
-        "tls.client_cert_serial" => request
-            .tls_identity
-            .as_ref()
-            .and_then(|identity| identity.serial_number.clone()),
-        "tls.version" => request
-            .tls_identity
-            .as_ref()
-            .and_then(|identity| identity.version.clone()),
-        "http.upgrade" => request_header_value(request, "upgrade").map(str::to_owned),
+            .map_or(request.target.as_str(), |(path, _)| path),
+        V::Query => request.target.split_once('?').map_or("", |(_, q)| q),
+        V::RequestId => template_header(request, "x-request-id")?,
+        V::Upgrade => template_header(request, "upgrade")?,
+        V::UserAgent => template_header(request, "user-agent")?,
+        V::TlsCipher => tls
+            .and_then(|identity| identity.cipher.as_deref())
+            .unwrap_or_default(),
+        V::TlsVersion => tls
+            .and_then(|identity| identity.version.as_deref())
+            .unwrap_or_default(),
+        V::ClientOrganization => client
+            .and_then(|identity| identity.organization.as_deref())
+            .unwrap_or_default(),
+        V::ClientSerial => client
+            .and_then(|identity| identity.serial_number.as_deref())
+            .unwrap_or_default(),
+        V::ClientFingerprint => client
+            .and_then(|identity| identity.cert_sha256.as_deref())
+            .unwrap_or_default(),
         #[cfg(not(feature = "privacy-mode"))]
-        "remote_addr" => request
-            .effective_client_addr
-            .as_ref()
-            .or(request.peer_addr.as_ref())
-            .map(std::net::SocketAddr::ip)
-            .map(|ip| ip.to_string()),
+        V::RemoteAddr => {
+            return Some(Cow::Owned(
+                request
+                    .effective_client_addr
+                    .or(request.peer_addr)
+                    .map(|address| address.ip().to_string())
+                    .unwrap_or_default(),
+            ));
+        }
         #[cfg(feature = "privacy-mode")]
-        "remote_addr" => None,
-        _ => None,
-    }
+        V::RemoteAddr => "",
+        V::RouteCapture(_) => return None,
+    };
+    Some(Cow::Borrowed(value))
 }
 
 fn flatten_append_headers(

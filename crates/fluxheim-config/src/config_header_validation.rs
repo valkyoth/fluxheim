@@ -321,65 +321,104 @@ pub fn validate_dynamic_header_template(
     name: &str,
     value: &str,
 ) -> Result<(), ConfigError> {
-    let mut rest = value;
-    while let Some(open) = rest.find('{') {
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('}') else {
-            return Err(ConfigError::InvalidHeaderTemplate {
-                field,
-                name: name.to_owned(),
-                variable: after_open.to_owned(),
-            });
-        };
-        let variable = &after_open[..close];
-        if !valid_dynamic_header_variable(variable) {
-            return Err(ConfigError::InvalidHeaderTemplate {
-                field,
-                name: name.to_owned(),
-                variable: variable.to_owned(),
-            });
-        }
-        rest = &after_open[close + 1..];
-    }
-
-    if let Some(variable) = rest.split_once('}').map(|(before, _)| before) {
-        return Err(ConfigError::InvalidHeaderTemplate {
+    for part in request_header_parts(value) {
+        part.map_err(|variable| ConfigError::InvalidHeaderTemplate {
             field,
             name: name.to_owned(),
             variable: variable.to_owned(),
-        });
+        })?;
     }
-
     Ok(())
 }
 
+pub const MAX_REQUEST_HEADER_VALUE_BYTES: usize = 8192;
+const MAX_REQUEST_HEADER_VARIABLES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestHeaderVariable<'a> {
+    Host,
+    RemoteAddr,
+    Scheme,
+    Uri,
+    Path,
+    Query,
+    RequestId,
+    TlsCipher,
+    TlsVersion,
+    ClientOrganization,
+    ClientSerial,
+    ClientFingerprint,
+    Upgrade,
+    UserAgent,
+    RouteCapture(&'a str),
+}
+
+impl<'a> RequestHeaderVariable<'a> {
+    fn parse(name: &'a str) -> Option<Self> {
+        Some(match name {
+            "host" => Self::Host,
+            "remote_addr" => Self::RemoteAddr,
+            "scheme" => Self::Scheme,
+            "uri" => Self::Uri,
+            "path" => Self::Path,
+            "query" => Self::Query,
+            "request_id" => Self::RequestId,
+            "tls.cipher" => Self::TlsCipher,
+            "tls.version" => Self::TlsVersion,
+            "tls.client_cert_organization" => Self::ClientOrganization,
+            "tls.client_cert_serial" => Self::ClientSerial,
+            "tls.client_cert_sha256" => Self::ClientFingerprint,
+            "http.upgrade" => Self::Upgrade,
+            "http.user-agent" => Self::UserAgent,
+            _ if name
+                .strip_prefix("route.regex.")
+                .is_some_and(valid_route_regex_capture_variable) =>
+            {
+                Self::RouteCapture(name)
+            }
+            _ => return None,
+        })
+    }
+}
+
 pub fn valid_dynamic_header_variable(variable: &str) -> bool {
-    matches!(
-        variable,
-        "host"
-            | "remote_addr"
-            | "scheme"
-            | "uri"
-            | "path"
-            | "query"
-            | "request_id"
-            | "tls.cipher"
-            | "tls.version"
-            | "tls.client_cert_organization"
-            | "tls.client_cert_serial"
-            | "tls.client_cert_sha256"
-    ) || variable
-        .strip_prefix("route.regex.")
-        .is_some_and(valid_route_regex_capture_variable)
-        || variable
-            .strip_prefix("http.")
-            .is_some_and(valid_http_header_name)
+    RequestHeaderVariable::parse(variable).is_some()
+}
+
+/// Common, allocation-free syntax for configuration checks and native rendering.
+/// The initial part is literal text; each later variable precedes its trailing literal.
+pub fn request_header_parts(
+    value: &str,
+) -> impl Iterator<Item = Result<(Option<RequestHeaderVariable<'_>>, &str), &str>> {
+    value.split('{').enumerate().map(move |(index, chunk)| {
+        if index == 0
+            && (value.len() > MAX_REQUEST_HEADER_VALUE_BYTES
+                || !value.is_ascii()
+                || header_value_contains_disallowed_control(value))
+        {
+            return Err("expected at most 8192 printable ASCII bytes");
+        }
+        if index > MAX_REQUEST_HEADER_VARIABLES {
+            return Err("expected at most 64 variables");
+        }
+        let (variable, text) = if index == 0 {
+            (None, chunk)
+        } else {
+            let (name, text) = chunk.split_once('}').ok_or("missing closing brace")?;
+            (Some(RequestHeaderVariable::parse(name).ok_or(name)?), text)
+        };
+        if text.contains('}') {
+            return Err("unexpected closing brace");
+        }
+        Ok((variable, text))
+    })
 }
 
 pub fn valid_route_regex_capture_variable(value: &str) -> bool {
-    if value
-        .parse::<usize>()
-        .is_ok_and(|index| index < MAX_ROUTE_REGEX_CAPTURE_VALUES)
+    if value.bytes().all(|byte| byte.is_ascii_digit())
+        && value
+            .parse::<usize>()
+            .is_ok_and(|index| index < MAX_ROUTE_REGEX_CAPTURE_VALUES)
     {
         return true;
     }

@@ -265,10 +265,9 @@ remove = ["server"]
 
 Route request headers use the same renderer as global request headers. See the
 [request-header guide](request-headers.md) for supported values, privacy and
-trusted-client limits. Generic `{http.<header-name>}` values currently render
-empty except `{http.upgrade}`; TLS cipher/organization are also unresolved.
-Unknown variables fail validation, but successful validation does not prove
-runtime support.
+trusted-client limits. The only named inputs are `{http.upgrade}` and
+`{http.user-agent}`. TLS values come from the downstream connection. Other
+arbitrary header variables fail validation.
 
 Leave Host untouched when preserving it: `host = "{host}"` currently removes its
 input before rendering. URL templates see the rewritten target,

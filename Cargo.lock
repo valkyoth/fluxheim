@@ -1423,6 +1423,7 @@ dependencies = [
  "wat",
  "windows-permissions",
  "windows-sys 0.61.2",
+ "x509-parser",
  "zeroize",
 ]
 

@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Support bounded request templates for User-Agent, TLS cipher and verified
+  client organization. Both TLS providers expose certificate serials. Replace
+  previously ignored arbitrary `http.*` references with supported inputs;
+  unsupported names now fail validation. See [request headers](docs/guides/request-headers.md).
+
 - Apply the selected site's bounded browser protection headers to local
   request and upgrade rejections, preserving the original status and protocol
   fields without adding cookies, CORS grants or representation metadata.

@@ -104,12 +104,18 @@ def main():
             fields = capture(port, extra={"X-Real-IP": "198.51.100.90", "X-Internal-User": "spoof"})["headers"]
             assert fields["x-real-ip"] == ["198.51.100.90"] and fields["x-internal-user"] == ["spoof"]
             assert "x-public-host" not in fields
-        unsupported = replace_once(source, '[headers.request.add]',
-            '[headers.request.add]\nx-copy-agent = "{http.user-agent}"\nx-absent = "prefix-{http.user-agent}"')
-        with gateway(unsupported, upstream) as port:
+        variables = replace_once(source, '[headers.request.add]',
+            '[headers.request.add]\nx-copy-agent = "{http.user-agent}"\nx-absent = "prefix-{http.user-agent}"\nx-cert = "{tls.client_cert_sha256}"\nx-organization = "{tls.client_cert_organization}"\nx-cipher = "{tls.cipher}"')
+        with gateway(variables, upstream) as port:
             fields = capture(port, extra={"User-Agent": "fixture-agent"})["headers"]
             assert fields["user-agent"] == ["fixture-agent"]
-            assert "x-copy-agent" not in fields and fields["x-absent"] == ["prefix-"]
+            assert fields["x-copy-agent"] == ["fixture-agent"]
+            assert fields["x-absent"] == ["prefix-fixture-agent"]
+            absent = capture(port, extra={"X-Cert": "client", "X-Organization": "client",
+                                           "X-Cipher": "client"})["headers"]
+            assert absent["x-absent"] == ["prefix-"]
+            for name in ("x-copy-agent", "x-cert", "x-organization", "x-cipher"):
+                assert name not in absent
         own_host = replace_once(source, '[headers.request.add]', '[headers.request.add]\nhost = "{host}"')
         with gateway(own_host, upstream) as port:
             fields = capture(port)["headers"]
@@ -147,7 +153,7 @@ def main():
             fields = capture(port, "/items/alpha", {"X-Edge-Note": "client"})["headers"]
             assert fields["x-public-host"] == ["child"] and fields["x-edge-note"] == ["reset"]
     print("request headers: spoof stripping, typed forwarding, rewritten templates, captures and scopes: ok")
-    print("request headers: unsupported templates, mutable Host, trusted client loss and scoped resets: ok")
+    print("request headers: bounded templates, mutable Host, trusted client loss and scoped resets: ok")
 
 
 if __name__ == "__main__":

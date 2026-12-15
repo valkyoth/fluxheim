@@ -18,7 +18,17 @@ fn request_header_recipe_and_modes_validate() {
 
 #[test]
 fn request_header_guide_rejects_invalid_and_unsafe_templates() {
-    for value in ["{unknown}", "{http.bad name}", "{host", "bad\nvalue"] {
+    for value in [
+        "{unknown}",
+        "{http.cookie}",
+        "{http.authorization}",
+        "{http.x-forwarded-for}",
+        "{http.custom}",
+        "bad}{host}",
+        "{http.bad name}",
+        "{host",
+        "bad\nvalue",
+    ] {
         let mut config: Config = toml::from_str(RECIPE).unwrap();
         let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
         config
@@ -46,7 +56,7 @@ fn request_header_guide_rejects_invalid_and_unsafe_templates() {
 }
 
 #[test]
-fn request_header_unsupported_native_templates_currently_validate() {
+fn request_header_agent_and_tls_metadata_validate() {
     let mut config: Config = toml::from_str(RECIPE).unwrap();
     let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
     for (name, value) in [
@@ -58,4 +68,23 @@ fn request_header_unsupported_native_templates_currently_validate() {
         config.headers.request.add.insert(name.into(), value.into());
     }
     config.validate().unwrap();
+}
+
+#[test]
+fn request_template_limits_and_input_names_match_the_renderer() {
+    let validate = |value: &str| {
+        crate::config_header::validate_dynamic_header_template("headers.request", "x-test", value)
+    };
+    assert!(validate(&"a".repeat(8192)).is_ok());
+    assert!(validate(&"a".repeat(8193)).is_err());
+    assert!(validate(&"{host}".repeat(64)).is_ok());
+    assert!(validate(&"{host}".repeat(65)).is_err());
+    for name in [
+        "http.authorization",
+        "http.cookie",
+        "http.x-request-id",
+        "route.regex.+1",
+    ] {
+        assert!(validate(&format!("{{{name}}}")).is_err());
+    }
 }

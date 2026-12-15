@@ -348,7 +348,7 @@ proptest! {
             "route.regex.1",
             "route.regex.version",
             "http.upgrade",
-            "http.x-forwarded-host",
+            "http.user-agent",
         ]),
     ) {
         let template = format!("{prefix}{{{variable}}}{suffix}");

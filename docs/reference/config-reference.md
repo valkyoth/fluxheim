@@ -1332,11 +1332,14 @@ Request header values can use a small safe dynamic template set:
 - `{http.upgrade}`: current Upgrade header; does not authorize a tunnel.
 - `{route.regex.<name>}` / `{route.regex.<number>}`: selected route captures when
   provided; see the [routing limits](../guides/routing.md).
-- `{tls.cipher}`, `{tls.client_cert_organization}` and other
-  `{http.<header-name>}` expressions pass validation but currently resolve to
-  empty in the native renderer, even with populated input.
+- `{tls.cipher}`: negotiated downstream cipher.
+- `{tls.client_cert_organization}`: one usable organization from the verified
+  client certificate subject.
+- `{http.user-agent}`: User-Agent. Other arbitrary header names are not available.
 
-Unknown variables fail config validation. Rendered values are still passed
+Unknown variables fail config validation. Each template and result allow 8192
+printable ASCII bytes. See [request header limits](../guides/request-headers.md)
+for repeated and missing inputs, expansion counts and total output limits. Rendered values are still passed
 through HTTP header validation before Fluxheim sends them upstream.
 Do not put TLS identity templates in `[headers.request.append]` or
 `[vhosts.headers.request.append]`; Fluxheim rejects that configuration because
