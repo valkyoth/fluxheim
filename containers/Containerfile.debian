@@ -21,12 +21,8 @@ COPY src ./src
 COPY scripts/validate-features.sh scripts/feature-policy.sh ./scripts/
 
 ARG FLUXHEIM_FEATURES=profile-full,acme-client,metrics,metrics-otlp,otel-tracing,otel-otlp
-RUN if [ "${FLUXHEIM_FEATURES}" = "default" ]; then \
-        cargo build --locked --release; \
-    else \
-        scripts/validate-features.sh "${FLUXHEIM_FEATURES}" && \
-        cargo build --locked --release --no-default-features --features "${FLUXHEIM_FEATURES}"; \
-    fi
+RUN scripts/validate-features.sh "${FLUXHEIM_FEATURES}" \
+    && cargo build --locked --release --no-default-features --features "${FLUXHEIM_FEATURES}"
 
 FROM ${RUNTIME_IMAGE}
 ARG FLUXHEIM_CONFIG=packaging/container/fluxheim.toml

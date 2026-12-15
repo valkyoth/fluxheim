@@ -167,17 +167,17 @@ class InstallationProfileTests(unittest.TestCase):
         for selection in PROFILES.values():
             self.assertTrue(shell_accepts(selection))
 
-    def test_shell_policy_gaps_remain_explicit(self):
-        # Characterization of the current profile preflight, not approval.
-        self.assertTrue(shell_accepts("profile-fips-openssl,tls-rustls"))
+    def test_aliases_and_direct_features_reject_the_same_conflicts(self):
+        self.assertFalse(shell_accepts("profile-fips-openssl,tls-rustls"))
         self.assertFalse(shell_accepts("tls-openssl-fips,tls-rustls"))
-        self.assertTrue(shell_accepts("privacy-mode,geoip"))
+        self.assertFalse(shell_accepts("privacy-mode,geoip"))
         self.assertFalse(shell_accepts("privacy-mode,cache"))
         selection = expanded(["profile-fips-openssl", "tls-rustls"])
         self.assertTrue({"tls-openssl", "tls-rustls"} <= selection)
         source = (ROOT / "src/lib.rs").read_text()
         self.assertIn('all(feature = "privacy-mode", feature = "geoip")', source)
         self.assertIn('all(feature = "tls-rustls-backend", feature = "tls-openssl")', source)
+        self.assertIn('all(feature = "privacy-mode", feature = "wasm")', source)
 
     def test_recipe_has_bounded_stop_and_no_optional_services(self):
         recipe = tomllib.loads((ROOT / "examples/installation/container.toml").read_text())

@@ -4476,6 +4476,7 @@ Before packaging a custom feature set, validate it:
 scripts/validate-features.sh proxy,web,tls-rustls
 ```
 
-This catches some unsupported combinations before Cargo starts compiling Fluxheim;
-it is not complete for nested TLS/privacy feature graphs.
+This checks nested TLS and privacy selections before Cargo compiles Fluxheim.
+Defaults are off unless the selection includes `default`. The check does not
+replace a locked build and validation of your deployment configuration.
 See [Feature Matrix](features.md) for the complete feature/profile list.

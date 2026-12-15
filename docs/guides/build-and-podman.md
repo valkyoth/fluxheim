@@ -176,8 +176,9 @@ preflight before invoking Cargo:
 scripts/validate-features.sh proxy,web,tls-rustls
 ```
 
-Preflight is an additional policy check, not a complete expansion of Cargo's
-feature graph or a substitute for compilation. Always build the exact selection
+Preflight includes nested root features and assumes defaults are disabled.
+Add `default` to the selection to model a build with defaults enabled.
+This additional policy check is not a substitute for compilation. Build the exact selection
 and validate the actual deployment config with that binary. Enabling a Cargo
 feature does not install an external daemon, provision a certificate, or make
 every enabled module active in configuration.

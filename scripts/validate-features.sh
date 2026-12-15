@@ -1,23 +1,42 @@
 #!/usr/bin/env sh
-set -eu
+set -efu
 
-. scripts/feature-policy.sh
+script_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+. "$script_dir/feature-policy.sh"
 
-requested_features="${1:-}"
+if [ "$#" -ne 1 ]; then
+    echo 'usage: validate-features.sh default|FEATURES (defaults disabled unless selected)' >&2
+    exit 2
+fi
+
+# Cargo accepts comma- or whitespace-separated root names. Split words only
+# with pathname expansion disabled. Never interpret feature input as shell code.
+selection=$(printf '%s' "$1" | tr ',' ' ')
+set -- $selection
+if [ "$#" -eq 0 ]; then
+    echo 'select at least one Fluxheim feature or default' >&2
+    exit 2
+fi
 features=""
+for requested do
+    # Check direct eligibility even when a previous alias implies this name.
+    if ! expanded=$(expand_fluxheim_feature "$requested"); then
+        echo "unknown or internal Fluxheim package feature" >&2
+        exit 2
+    fi
+    case ",$features," in
+        *",$requested,"*) continue ;;
+        *) features="${features:+$features,}$expanded" ;;
+    esac
+done
+
+TLS_BACKENDS="tls-rustls tls-rustls-fips tls-openssl"
+PHP_RUNTIMES="php-fpm"
+PRIVACY_INCOMPATIBLE_FEATURES="cache geoip metrics-otlp metrics otel-otlp otel-tracing compression wasm"
 tls_count=0
 tls_selected=""
 php_count=0
 php_selected=""
-
-for feature in $(printf '%s' "$requested_features" | tr ',' ' '); do
-    expanded="$(expand_fluxheim_feature "$feature")"
-    if [ -n "$features" ]; then
-        features="$features,$expanded"
-    else
-        features="$expanded"
-    fi
-done
 
 contains_feature() {
     feature="$1"

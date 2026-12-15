@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Exercise the POSIX packaging interface independently of the Cargo graph check."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+import unittest
+
+from generate_feature_policy import INTERNAL, ROOT
+from portable_release_plan import PROFILES
+
+POLICY = ROOT / "scripts/validate-features.sh"
+FEATURES = tomllib.loads((ROOT / "Cargo.toml").read_text())["features"]
+
+
+def run(*selections, cwd=ROOT):
+    return subprocess.run(
+        ["sh", POLICY, *selections], cwd=cwd, check=False,
+        text=True, capture_output=True, timeout=5,
+    )
+
+
+class FeaturePolicyTests(unittest.TestCase):
+    def accept(self, selection):
+        result = run(selection)
+        self.assertEqual(result.returncode, 0, (selection, result.stderr))
+        self.assertEqual(result.stdout, "")
+
+    def reject(self, selection, message):
+        result = run(selection)
+        self.assertNotEqual(result.returncode, 0, selection)
+        self.assertIn(message, result.stderr)
+
+    def test_all_public_choices_and_release_bundles(self):
+        for choice in sorted(set(FEATURES) - INTERNAL):
+            self.accept(choice)
+        for selection in PROFILES.values():
+            self.accept(selection)
+
+    def test_duplicate_order_and_explicit_defaults(self):
+        self.accept("default,tls-rustls,default,profile-core")
+        self.accept("tls-openssl-fips tls-openssl\tprofile-iso19790-openssl")
+        self.accept("profile-privacy,privacy-mode")
+        self.accept("profile-iso19790-rustls,tls-rustls-fips,tls-rustls-iso19790")
+        self.reject("default,tls-openssl", "only one Fluxheim TLS")
+        self.reject("privacy-mode,default", "the cache feature")
+
+    def test_provider_combinations(self):
+        providers = [
+            ["tls-rustls", "profile-core", "profile-full", "profile-wasm", "profile-observability"],
+            ["tls-rustls-fips", "tls-rustls-iso19790", "profile-fips-rustls", "profile-iso19790-rustls"],
+            ["tls-openssl", "tls-openssl-fips", "tls-openssl-iso19790",
+             "profile-fips-openssl", "profile-iso19790-openssl"],
+        ]
+        for index, choices in enumerate(providers):
+            for other in providers[index + 1:]:
+                for a in choices:
+                    for b in other:
+                        self.reject(f"{a},{b}", "only one Fluxheim TLS")
+                        self.reject(f"{b},{a}", "only one Fluxheim TLS")
+
+    def test_privacy_conflicts(self):
+        for conflict in (
+            "cache", "metrics", "metrics-otlp", "otel-tracing", "otel-otlp",
+            "geoip", "compression", "compression-gzip", "compression-brotli",
+            "compression-zstd", "wasm", "wasm-wasi", "wasm-proxy-abi",
+            "profile-core", "profile-development", "profile-web-server",
+            "profile-proxy-edge", "profile-full", "profile-wasm", "profile-observability",
+        ):
+            self.reject(f"privacy-mode,{conflict}", "privacy-mode cannot be combined")
+        for feature in ["metrics", "metrics-otlp", "otel-tracing", "otel-otlp"]:
+            self.reject(f"profile-privacy,{feature}", f"cannot be combined with {feature}")
+
+    def test_rejects_unrecognized_inputs_even_after_expansion(self):
+        for value in [*INTERNAL, "default,tls", "tls-rustls,tls-rustls-backend",
+                      "php-fpm,php", "dep:tokio", "fluxheim-server/wasm", "tls-boringssl",
+                      "profile-fast", "DEFAULT", "proxy;unused", "*", "--all-features"]:
+            self.reject(value, "unknown or internal")
+        for args in [(), ("",), (", ,",), ("proxy", "web")]:
+            self.assertEqual(run(*args).returncode, 2)
+
+    def test_script_does_not_depend_on_callers_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(run("profile-full", cwd=temp).returncode, 0)
+            self.assertEqual(run("profile-fips-openssl,tls-rustls", cwd=temp).returncode, 1)
+
+    def test_builder_policy_precedes_compilation(self):
+        recipes = [ROOT / "Containerfile", *(ROOT / "containers").rglob("Containerfile.*")]
+        self.assertGreaterEqual(len(recipes), 8)
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                source = recipe.read_text()
+                if "COPY . ." not in source:
+                    self.assertIn("COPY scripts/validate-features.sh scripts/feature-policy.sh ./scripts/", source)
+                check = source.index("RUN scripts/validate-features.sh ")
+                self.assertLess(check, source.index("cargo build --locked"))
+                self.assertIn("--no-default-features", source[check:])
+
+
+if __name__ == "__main__":
+    unittest.main()

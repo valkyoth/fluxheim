@@ -68,6 +68,9 @@ compile_error!(
 #[cfg(all(feature = "privacy-mode", feature = "geoip"))]
 compile_error!("privacy-mode builds do not include GeoIP lookup or Geo-Context metadata");
 
+#[cfg(all(feature = "privacy-mode", feature = "wasm"))]
+compile_error!("privacy-mode cannot be combined with wasm policy extensions");
+
 #[cfg(all(
     feature = "tls-rustls-backend",
     not(any(feature = "tls-rustls", feature = "tls-rustls-fips"))

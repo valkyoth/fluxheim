@@ -184,6 +184,8 @@ jobs:
 
       - name: Validate feature policy
         run: |
+          python3 scripts/generate_feature_policy.py --check
+          python3 scripts/test_feature_policy.py
           scripts/validate-features.sh default
           scripts/validate-features.sh profile-core
           scripts/validate-features.sh profile-core,acme-client

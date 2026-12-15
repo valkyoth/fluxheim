@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Check complete Cargo feature selections before packaging, including nested
+  TLS aliases and privacy conflicts. Custom package inputs must select public
+  root features; include `default` explicitly when retaining Cargo defaults.
+  The root build now also enforces the published privacy/Wasm exclusion.
+
 - Allow 45 seconds before systemd forces shutdown. This leaves 15 seconds
   beyond the default 30-second async drain. Size the supervisor or container
   limit for configured grace, drain and teardown; check existing unit overrides.

@@ -61,9 +61,9 @@ cargo build --locked --release --no-default-features \
 
 Do not combine an ordinary rustls-selecting profile with OpenSSL, or use
 `--all-features`. Read the [feature reference](../reference/features.md) and
-[installation guide](installation.md). The shell preflight has a recorded
-nested-alias limitation; its success does not replace the locked
-Cargo build.
+[installation guide](installation.md). The preflight resolves nested aliases
+such as `profile-iso19790-openssl`. It does not replace a locked Cargo build
+or validation of the installed provider.
 
 ## All Required-Mode Options
 

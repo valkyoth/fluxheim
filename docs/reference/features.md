@@ -11,13 +11,44 @@ Use `scripts/validate-features.sh` before packaging custom feature strings:
 
 ```bash
 scripts/validate-features.sh proxy,web,tls-rustls
+cargo build --locked --no-default-features --features proxy,web,tls-rustls
+
+# Keep the ordinary defaults and add metrics:
+scripts/validate-features.sh default,metrics
+cargo build --locked --features metrics
 ```
 
-The shell validator is an early policy check, not Cargo's resolver. It expands
-aliases only once and currently misses some conflicting nested TLS selections
-and the privacy/GeoIP conflict. The real
-locked build remains mandatory. See [installation/package selection](../guides/installation.md)
-for the difference between these aliases and published artifacts.
+Pass one nonempty, quoted argument for selections containing spaces. Commas
+and whitespace separate names. Duplicate selections have no additional
+effect. Preflight assumes **no defaults** unless you include `default`.
+Use `default` alone for a plain `cargo build --locked`. The checker is silent
+on success. Exit 1 indicates a policy conflict; 2 indicates an invalid
+selection. Direct package choices must be public root features: unknown
+names, dependency selectors such as `dep:tokio`, crate/feature paths and
+the internal markers `tls`, `tls-rustls-backend`, `php` and `pingora-compat`
+are not choices. Select a concrete TLS provider or `php-fpm` instead.
+
+The POSIX script uses a checked-in table of complete Cargo-resolved root
+features. It works offline without a Rust compiler or Python. Success is
+not proof that a package is published, that the target can link the build
+or that it can run your configuration. Keep the locked build and validate
+the actual binary. See [installation/package selection](../guides/installation.md).
+
+When changing Cargo features, maintainers can regenerate and verify the
+table from the repository root with Python 3.11+ and the pinned Rust toolchain:
+
+```sh
+python3 scripts/generate_feature_policy.py --write
+python3 scripts/generate_feature_policy.py --check
+python3 scripts/test_feature_policy.py
+# Optional: rootless Podman with the pinned builder images already cached.
+python3 scripts/smoke_feature_builders.py
+```
+
+The generator queries locked Cargo trees for each selectable feature and
+each official bundle. It may need to download locked dependencies. CI checks
+the generated table; changes to the dependency graph need the matching table
+in the same commit.
 
 ## Stable Core Features
 
@@ -67,10 +98,13 @@ Select at most one:
 | `tls-rustls-fips` | Optional rustls/AWS-LC FIPS-capable candidate. |
 | `tls-rustls-iso19790` | ISO/IEC 19790 terminology alias for `tls-rustls-fips`. |
 | `tls-openssl` | Optional OpenSSL backend. |
+| `tls-openssl-fips` | OpenSSL with the FIPS-capable provider integration. |
+| `tls-openssl-iso19790` | ISO/IEC 19790 terminology alias for `tls-openssl-fips`. |
 
 Cargo features are additive. TLS serving needs one concrete backend; HTTP-only
-custom builds can omit TLS. Rust build guards reject conflicting backends even
-where the preliminary shell validator misses them. BoringSSL and s2n-tls are no longer supported Fluxheim backends because
+custom builds can omit TLS. Both preflight and Rust build guards reject
+conflicting providers, including nested FIPS and ISO profile aliases.
+BoringSSL and s2n-tls are no longer supported Fluxheim backends because
 their integrations did not provide the same complete policy, SNI, upstream TLS,
 and client-auth coverage as rustls and OpenSSL.
 Use `scripts/validate-tls-backends.sh` to validate the supported TLS backends on
@@ -271,7 +305,7 @@ Focused image profile status:
 | `privacy-mode` + `metrics-otlp` | Zero-retention builds must not compile metrics export. |
 | `privacy-mode` + `otel-tracing` | Zero-retention builds must not compile trace context propagation. |
 | `privacy-mode` + `otel-otlp` | Zero-retention builds must not compile trace export. |
-| `privacy-mode` + `geoip` | Rust compilation rejects GeoIP lookup in privacy mode; the shell validator currently misses this. |
+| `privacy-mode` + `geoip` | Privacy builds exclude GeoIP lookup and Geo-Context metadata. |
 | `privacy-mode` + compression or any compression codec | Zero-retention builds must not transform response bodies. |
 | `privacy-mode` + `wasm` | Zero-retention builds must not compile sandboxed policy extensions. |
 | `privacy-mode` + `wasm-proxy-abi` | Zero-retention builds must not compile sandboxed policy extensions. |

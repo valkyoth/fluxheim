@@ -161,7 +161,8 @@ class BuildGuideTests(unittest.TestCase):
     def test_config_checks_are_not_documented_as_runtime_qualification(self):
         for phrase in ("does not start an HTTP", "not every filesystem read",
                        "not a strict readiness gate", "not complete release-profile models",
-                       "not a complete expansion of Cargo", "does not install an external daemon"):
+                       "includes nested root features", "assumes defaults are disabled",
+                       "not a substitute for compilation", "does not install an external daemon"):
             self.assertIn(phrase, GUIDE)
         self.assertIn("command-line.md#standalone-configuration-tester", GUIDE)
 

@@ -121,6 +121,8 @@ python3 scripts/validate_windows_security_audit.py
 scripts/validate-instant-acme-patch.sh
 scripts/validate-fips-image-evidence-plan.sh
 scripts/capture-runtime-baseline.sh check
+python3 scripts/generate_feature_policy.py --check
+python3 scripts/test_feature_policy.py
 scripts/validate-pingora-dependency-policy.sh check
 scripts/validate-native-web-tls.sh check
 scripts/validate-native-runtime-cutover.sh
@@ -182,6 +184,10 @@ expect_feature_validation_failure "profile-privacy,metrics" "privacy-mode cannot
 expect_feature_validation_failure "profile-privacy,metrics-otlp" "privacy-mode cannot be combined with metrics-otlp"
 expect_feature_validation_failure "profile-privacy,otel-tracing" "privacy-mode cannot be combined with otel-tracing"
 expect_feature_validation_failure "profile-privacy,otel-otlp" "privacy-mode cannot be combined with otel-otlp"
+expect_feature_validation_failure "profile-fips-openssl,tls-rustls" "select only one Fluxheim TLS backend feature"
+expect_feature_validation_failure "privacy-mode,geoip" "privacy-mode cannot be combined with geoip"
+expect_cargo_check_failure_no_defaults "privacy-mode,geoip" "privacy-mode builds do not include GeoIP"
+expect_cargo_check_failure_no_defaults "privacy-mode,wasm" "privacy-mode cannot be combined with wasm"
 expect_feature_validation_failure "profile-core,tls-openssl" "select only one Fluxheim TLS backend feature"
 expect_feature_validation_failure "tls-rustls,tls-openssl" "select only one Fluxheim TLS backend feature"
 expect_feature_validation_failure "tls-rustls,tls-rustls-fips" "select only one Fluxheim TLS backend feature"

@@ -78,8 +78,9 @@ The current Rust feature graph rejects these combinations:
 - `privacy-mode` with `wasm`, `wasm-proxy-abi` or `wasm-wasi`.
 
 Use the [feature reference](../reference/features.md) for dependency expansion.
-The shell feature preflight is not authoritative for every nested/conflicting
-combination; the real locked build remains required.
+Run `scripts/validate-features.sh profile-privacy` before the locked build.
+It expands nested root features and rejects the combinations above. Do not
+add `default`: the default selection includes the cache.
 
 Do not infer that every other feature combination is rejected. PHP, auxiliary
 protocols, ACME, external authorization and other additions are not part of the

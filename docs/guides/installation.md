@@ -221,11 +221,10 @@ needs its package list; do not infer a working custom PHP image from the
 Containerfile filename alone. See [container variants](build-and-podman.md#container-variants)
 for those complete commands.
 
-`validate-features.sh` is a preliminary check, not authoritative Cargo feature
-resolution. Its nonrecursive alias expansion and incomplete privacy checks
-currently miss some invalid combinations. Always
-run the real locked build and executable validation. Cargo/source guards still
-reject the reproduced invalid combinations; a shell-check success is not proof
+Use [feature preflight](../reference/features.md) on the same selection as
+the builder, including `default` only if you want Cargo defaults. It resolves
+nested profile aliases and checks TLS and privacy conflicts. Always run the
+locked build and executable validation: a successful policy check is not proof
 that a custom package is buildable or supported. Avoid `--all-features` at the
 root: mutually exclusive TLS backends and privacy conflicts are intentional.
 

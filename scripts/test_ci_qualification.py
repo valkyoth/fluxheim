@@ -27,7 +27,9 @@ class QualificationTests(unittest.TestCase):
     def test_sensitive_release_inputs_trigger_full_gate(self):
         for path in ("Cargo.lock", "crates/fluxheim-config/Cargo.toml", "rust-toolchain.toml",
                      "build.rs", ".cargo/config.toml", "packaging/container/full.toml",
-                     "containers/Containerfile.wolfi", "scripts/build_release_assets.ps1",
+                     "Containerfile", "containers/Containerfile.wolfi", "scripts/build_release_assets.ps1",
+                     "scripts/feature-policy.sh", "scripts/validate-features.sh",
+                     "scripts/generate_feature_policy.py",
                      "scripts/reproducible_build_check.sh", "scripts/native_archive.py",
                      "scripts/portable_release_plan.py", "scripts/smoke_windows_archive_profiles.ps1",
                      "scripts/test_native_archives.py", "scripts/generate-sbom.sh",
