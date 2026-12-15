@@ -421,27 +421,27 @@ async fn native_wasm_access_admission_budget_is_fair_across_vhosts() {
     };
     let router =
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
+    // Hold actual tenant and global capacity instead of trying to sample a
+    // short-lived guest between scheduler ticks.
+    let hooks = &router.select(Some("tenant-a.test")).unwrap().routes[0].wasm_hooks;
+    let site = hooks.access_site_admission_for_test();
+    let global = hooks.access_global_admission_for_test();
+    let held = (site.try_acquire().unwrap(), global.try_acquire().unwrap());
     let proxy = router_listener(router).await;
-
-    let first_left = tokio::spawn(async move {
-        downstream_request(
-            proxy,
-            "GET /route HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n",
-        )
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    let second_left = downstream_request(
-        proxy,
-        "GET /route HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n",
-    )
-    .await;
+    let left = "GET /route HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n";
+    let second_left = downstream_request(proxy, left).await;
     let right = downstream_request(
         proxy,
         "GET /route HTTP/1.1\r\nHost: tenant-b.test\r\nConnection: close\r\n\r\n",
     )
     .await;
-    let first_left = first_left.await.unwrap();
+    assert_eq!(site.active_executions(), 1);
+    assert_eq!(global.active_executions(), 1);
+    drop(held);
+    let resumed = downstream_request(proxy, left).await;
+    assert!(!resumed.ends_with("wasm access decision fail_closed\n"));
+    assert_eq!(site.active_executions(), 0);
+    assert_eq!(global.active_executions(), 0);
 
     assert!(
         second_left.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
@@ -451,8 +451,8 @@ async fn native_wasm_access_admission_budget_is_fair_across_vhosts() {
     assert!(right.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(right.ends_with("right-ok"));
     assert!(
-        first_left.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
-        "unexpected first access response: {first_left:?}"
+        resumed.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "unexpected resumed access response: {resumed:?}"
     );
 }
 
@@ -493,12 +493,19 @@ async fn native_wasm_cache_admission_budget_does_not_starve_access_hooks() {
     };
     let router =
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
+    let cache = router.select(Some("route.test")).unwrap().routes[0]
+        .wasm_hooks
+        .cache_global_admission_for_test();
+    let held = cache.try_acquire().unwrap();
     let proxy = router_listener(router).await;
-
-    let cache_request = tokio::spawn(async move { downstream_get(proxy, "/cache/item").await });
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    let cache_response = downstream_get(proxy, "/cache/item").await;
+    assert!(cache_response.ends_with("wasm cache lookup fail_closed\n"));
     let access_response = downstream_get(proxy, "/access/item").await;
-    let cache_response = cache_request.await.unwrap();
+    assert_eq!(cache.active_executions(), 1);
+    drop(held);
+    let cache_response = downstream_get(proxy, "/cache/item").await;
+    assert_eq!(cache.active_executions(), 0);
+    assert!(!cache_response.ends_with("wasm cache lookup fail_closed\n"));
 
     assert!(access_response.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(access_response.ends_with("access-ok"));
@@ -564,27 +571,27 @@ async fn native_wasm_cache_admission_budget_is_fair_across_vhosts() {
     };
     let router =
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
+    // Hold actual tenant and global capacity instead of trying to sample a
+    // short-lived guest between scheduler ticks.
+    let hooks = &router.select(Some("tenant-a.test")).unwrap().routes[0].wasm_hooks;
+    let site = hooks.cache_site_admission_for_test();
+    let global = hooks.cache_global_admission_for_test();
+    let held = (site.try_acquire().unwrap(), global.try_acquire().unwrap());
     let proxy = router_listener(router).await;
-
-    let first_left = tokio::spawn(async move {
-        downstream_request(
-            proxy,
-            "GET /cache/item HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n",
-        )
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    let second_left = downstream_request(
-        proxy,
-        "GET /cache/item HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n",
-    )
-    .await;
+    let left = "GET /cache/item HTTP/1.1\r\nHost: tenant-a.test\r\nConnection: close\r\n\r\n";
+    let second_left = downstream_request(proxy, left).await;
     let right = downstream_request(
         proxy,
         "GET /cache/item HTTP/1.1\r\nHost: tenant-b.test\r\nConnection: close\r\n\r\n",
     )
     .await;
-    let first_left = first_left.await.unwrap();
+    assert_eq!(site.active_executions(), 1);
+    assert_eq!(global.active_executions(), 1);
+    drop(held);
+    let resumed = downstream_request(proxy, left).await;
+    assert!(!resumed.ends_with("wasm cache lookup fail_closed\n"));
+    assert_eq!(site.active_executions(), 0);
+    assert_eq!(global.active_executions(), 0);
 
     assert!(
         second_left.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
@@ -594,8 +601,8 @@ async fn native_wasm_cache_admission_budget_is_fair_across_vhosts() {
     assert!(right.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(right.ends_with("right-ok"));
     assert!(
-        first_left.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
-        "unexpected first cache response: {first_left:?}"
+        resumed.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "unexpected resumed cache response: {resumed:?}"
     );
 }
 

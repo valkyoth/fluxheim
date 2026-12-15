@@ -6,6 +6,7 @@ output="target/wasm-policy-examples"
 cargo run --locked -p fluxheim-wasm --example build_policy_examples --quiet
 
 for name in \
+    limit-proof \
     irules-access-policy \
     openresty-header-policy \
     haproxy-spoe-routing-policy \

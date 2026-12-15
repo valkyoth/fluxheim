@@ -244,17 +244,16 @@ budgets. Plugin and attachment budgets add narrower limits; queues are bounded
 and default to no waiting slots. These are execution budgets, not a promise of
 a fixed total process RSS.
 
-**Current limitation:** overrides now merge field by field.
+**Overrides merge field by field.**
 Omitted fields inherit from the configured global defaults; an empty table is
 equivalent to omitting all its fields. Explicit values always win, even if they
 equal stock defaults. Plugin and attachment admission each inherit directly
 from `wasm.default_admission`; attachment defaults do not come from the plugin.
 Both budgets still apply independently, along with the process-wide ceilings.
 
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-was implemented early and awaits its acceptance gates. Older binaries used
-whole-table replacement, so repeat all intended values when configuring those.
-Full explicit policies remain supported in the corrected version:
+**Upgrading from 1.8:** older binaries used whole-table replacement. For
+mixed fleets, repeat all intended values. To keep a particular stock value
+instead of inheriting a customized global one, specify it explicitly:
 
 ```toml
 # Place directly after the relevant [[wasm.plugins]] declaration.
@@ -296,6 +295,21 @@ the preceding defaults. An empty default table changes nothing. Plugin
 overrides resolve against the final merged defaults, not the values present
 when a plugin's fragment was first read. These changes still require process
 upgrade; they are not live-reloaded into an existing compiled runtime.
+
+To check the behavior locally with a real gateway and a small example module:
+
+```sh
+cargo run --locked -p fluxheim-wasm --example build_policy_examples
+cargo build --locked --no-default-features --features profile-wasm --bin fluxheim
+python3 scripts/smoke_wasm_runtime.py
+```
+
+The fixture needs 2 MiB of linear memory and more than 1,000 fuel.
+The same request returns 503 when either inherited budget is insufficient
+and 200 when both are sufficient. Raising just the timeout cannot grant
+more fuel or memory. A queued call releases its place when cancelled.
+If execution has started, the slot stays occupied until that work finishes,
+even if the client disconnects.
 
 Tune limits with your real module: very small fuel or memory limits may reject
 legitimate work. Effective settings are validated against the hard ceilings.
@@ -432,7 +446,7 @@ Do not assume planned compile-cache or generation metrics exist.
 | Import/export failure | Exact namespace, phase-specific imports, export name and function signature |
 | Policy never applies | Enabled registry, correct vhost name/route, matching path/method and attachment phases |
 | Unexpected 503 or rejected execution | Invalid decision, trap, fuel/deadline, admission capacity or missing route branch |
-| Limits differ from the global table | Check explicit override fields; older binaries have the documented limitation whole-table behavior |
+| Limits differ from the global table | Check explicit plugin fields and the final merged defaults. On older binaries, set all fields explicitly |
 | Edited module still runs old policy | Existing compiled registry; perform the required process upgrade |
 | Header absent on MISS but present on HIT | Cache-store header mutation changes the cached object only |
 

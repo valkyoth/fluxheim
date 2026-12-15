@@ -7,6 +7,10 @@ use sha2::{Digest as _, Sha256};
 const OUTPUT_DIR: &str = "target/wasm-policy-examples";
 const POLICY_SOURCES: &[(&str, &str)] = &[
     (
+        "limit-proof",
+        include_str!("../../../examples/wasm/limit-proof.wat"),
+    ),
+    (
         "irules-access-policy",
         include_str!("../../../examples/wasm/irules-access-policy.wat"),
     ),

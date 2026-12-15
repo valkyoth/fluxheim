@@ -149,3 +149,95 @@ async fn queue_only_overrides_retain_active_caps_and_release_cancelled_admission
         assert_eq!(hook.attachment_admission.active_executions(), 0);
     }
 }
+
+async fn invoke_with(
+    hook: &NativeWasmHook,
+    function: WasmI32HostFunction,
+) -> Result<i32, NativeWasmHookError> {
+    hook.run_i32_with_hosts(
+        ACCESS_DECISION_PHASE,
+        ACCESS_DECISION_FUNCTION,
+        vec![function],
+        wasm_default_outcome_label,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn inherited_slots_follow_running_guest_not_cancelled_caller() {
+    // A test-only blocking host call holds the real guest while the async
+    // caller goes away. No sleeps or instruction-count timing assumptions.
+    let (_directory, base) = fixture(
+        r#"(module
+        (import "test" "wait" (func $wait (param i32 i32) (result i32)))
+        (func (export "fluxheim_access_decision") (result i32)
+            i32.const 0 i32.const 0 call $wait))"#,
+    );
+    for plugin_scope in [false, true] {
+        let mut config = base.clone();
+        config.wasm.plugins[0].limits.as_mut().unwrap().timeout_ms = Some(5_000);
+        // Enlarge only the other scope. Both must inherit directly from global.
+        let other = if plugin_scope {
+            &mut config.wasm.attachments[0].admission
+        } else {
+            &mut config.wasm.plugins[0].admission
+        };
+        other.as_mut().unwrap().max_concurrent_executions = Some(2);
+        let registry = NativeWasmHookRegistry::from_config(&config)
+            .unwrap()
+            .unwrap();
+        let hooks = registry.hooks_for("app", None);
+        let hook = &hooks.access_decision[0];
+        let limited = if plugin_scope {
+            &hook.plugin.admission
+        } else {
+            &hook.attachment_admission
+        };
+        let (entered, mut started) = tokio::sync::mpsc::channel(1);
+        let (release, listener) = std::sync::mpsc::channel();
+        let listener = std::sync::Mutex::new(listener);
+        let held = WasmI32HostFunction::new("test", "wait", move |_, _| {
+            entered.try_send(()).map_err(|_| "entry".to_owned())?;
+            listener
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(|_| "release".to_owned())?;
+            Ok(1)
+        });
+        let active = hook.clone();
+        let caller = tokio::spawn(async move { invoke_with(&active, held).await });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), started.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        caller.abort();
+        assert!(caller.await.is_err());
+        let next = WasmI32HostFunction::new("test", "wait", |_, _| Ok(1));
+        let mut waiting = Box::pin(invoke_with(hook, next));
+        std::future::poll_fn(|cx| {
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(limited.active_executions(), 1);
+        assert_eq!(limited.queued_executions(), 1);
+        assert_eq!(hook.global_admission.active_executions(), 1);
+        assert!(limited.try_acquire().is_err());
+        release.send(()).unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), waiting).await,
+            Ok(Ok(1))
+        ));
+        for scope in [
+            &hook.plugin.admission,
+            &hook.attachment_admission,
+            &hook.global_admission,
+        ] {
+            assert_eq!(scope.active_executions(), 0);
+            assert_eq!(scope.queued_executions(), 0);
+        }
+    }
+}

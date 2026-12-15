@@ -101,7 +101,7 @@ Narrower admission and process-wide admission both apply; a plugin override
 does not disable global limits. Preview and cache families have their own
 global pools. Admission rejection follows the plugin failure policy.
 
-### Field Inheritance: the documented limitation
+### Field Inheritance
 
 Plugin limits, plugin admission and attachment admission retain field presence.
 Absent or empty override tables inherit every field. A partial table overrides
@@ -128,9 +128,11 @@ the lower-level `resolve` method only merges fields, it does not validate them.
 Admin custom-limit/admission indicators describe the presence of configured
 tables, not whether every resolved value differs from the global defaults.
 
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-corrects the prior whole-table behavior. Native qualification, pentest and CI
-acceptance remain open; older binaries need full explicit overrides as a workaround.
+With a global active limit of 1, raising a plugin's active limit to 2 still
+leaves each queue-only attachment at 1. Two attachments can each execute
+one call only if the other shared budgets permit it. Cancelling a queued
+call frees its queue slot, but cancelling a running caller does not release
+its permits until execution finishes. See the [examples and live check](../guides/wasm-extensibility.md#limits-and-admission).
 
 ## WASI Capability Table
 

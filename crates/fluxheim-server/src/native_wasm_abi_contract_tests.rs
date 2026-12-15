@@ -1,6 +1,28 @@
 use super::*;
 
 impl NativeWasmHooks {
+    pub(crate) fn access_site_admission_for_test(&self) -> FluxWasmAdmissionController {
+        self.access_decision[0]
+            .vhost_admission
+            .as_ref()
+            .unwrap()
+            .0
+            .clone()
+    }
+
+    pub(crate) fn cache_site_admission_for_test(&self) -> FluxWasmAdmissionController {
+        self.cache_lookup[0]
+            .vhost_admission
+            .as_ref()
+            .unwrap()
+            .0
+            .clone()
+    }
+
+    pub(crate) fn cache_global_admission_for_test(&self) -> FluxWasmAdmissionController {
+        self.cache_lookup[0].global_admission.clone()
+    }
+
     pub(crate) fn access_plugin_admission_for_test(&self) -> FluxWasmAdmissionController {
         self.access_decision[0].plugin.admission.clone()
     }

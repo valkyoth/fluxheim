@@ -28,15 +28,7 @@ fn config(overrides: &str) -> Config {
 }
 
 fn parse(source: &str) -> Config {
-    // Keep policy assertions native on Windows without touching its filesystem.
-    let source = if cfg!(windows) {
-        source
-            .replace("/srv/fluxheim/plugins", "C:/fluxheim/test/plugins")
-            .replace("/etc/fluxheim/plugins", "C:/fluxheim/test/plugins")
-    } else {
-        source.to_owned()
-    };
-    toml::from_str(&source).unwrap()
+    super::parse_fixture(source).unwrap()
 }
 
 #[test]

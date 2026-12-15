@@ -4,9 +4,31 @@ use super::{Config, ConfigError};
 #[path = "config_tests_wasm_contract.rs"]
 mod contract;
 
+// Validation fixtures use Unix absolute examples. Supply the native drive on
+// Windows without changing relative inputs, component depth or containment.
+fn parse_fixture(source: &str) -> Result<Config, toml::de::Error> {
+    let config: Config = toml::from_str(source)?;
+    #[cfg(windows)]
+    let config = {
+        let mut config = config;
+        let wasm = &mut config.wasm;
+        for path in wasm
+            .plugin_roots
+            .iter_mut()
+            .chain(wasm.plugins.iter_mut().map(|p| &mut p.path))
+        {
+            if path.has_root() && !path.is_absolute() {
+                *path = std::path::Path::new("C:").join(&*path);
+            }
+        }
+        config
+    };
+    Ok(config)
+}
+
 #[cfg(feature = "wasm")]
 fn base_wasm_config(extra: &str) -> Config {
-    toml::from_str(&format!(
+    parse_fixture(&format!(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -40,7 +62,7 @@ fn base_wasm_config(extra: &str) -> Config {
 #[cfg(feature = "wasm")]
 #[test]
 fn irules_access_policy_example_config_validates() {
-    let config: Config = toml::from_str(include_str!(
+    let config: Config = parse_fixture(include_str!(
         "../../../examples/wasm/irules-access-policy.toml"
     ))
     .unwrap();
@@ -51,7 +73,7 @@ fn irules_access_policy_example_config_validates() {
 #[cfg(feature = "wasm")]
 #[test]
 fn openresty_header_policy_example_config_validates() {
-    let config: Config = toml::from_str(include_str!(
+    let config: Config = parse_fixture(include_str!(
         "../../../examples/wasm/openresty-header-policy.toml"
     ))
     .unwrap();
@@ -62,7 +84,7 @@ fn openresty_header_policy_example_config_validates() {
 #[cfg(feature = "wasm")]
 #[test]
 fn haproxy_spoe_routing_policy_example_config_validates() {
-    let config: Config = toml::from_str(include_str!(
+    let config: Config = parse_fixture(include_str!(
         "../../../examples/wasm/haproxy-spoe-routing-policy.toml"
     ))
     .unwrap();
@@ -74,14 +96,14 @@ fn haproxy_spoe_routing_policy_example_config_validates() {
 #[test]
 fn vcl_cache_policy_example_config_validates() {
     let config: Config =
-        toml::from_str(include_str!("../../../examples/wasm/cache-policy.toml")).unwrap();
+        parse_fixture(include_str!("../../../examples/wasm/cache-policy.toml")).unwrap();
 
     assert_eq!(config.validate(), Ok(()));
 }
 
 #[cfg(feature = "wasm")]
 fn proxy_preview_wasm_config(plugin_fields: &str) -> Config {
-    toml::from_str(&format!(
+    parse_fixture(&format!(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -109,7 +131,7 @@ fn proxy_preview_wasm_config(plugin_fields: &str) -> Config {
 
 #[cfg(feature = "wasm")]
 fn wasi_preview_wasm_config(plugin_fields: &str) -> Config {
-    toml::from_str(&format!(
+    parse_fixture(&format!(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -174,7 +196,7 @@ fn wasm_registry_and_attachments_validate() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_orders_attachments_by_priority_then_declaration_order() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -276,7 +298,7 @@ fn wasm_registry_builds_loader_manifests_with_defaults() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_builds_loader_manifest_with_plugin_overrides() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -623,7 +645,7 @@ fn wasm_attachment_rejects_phase_not_declared_by_plugin() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_fail_open_security_decision() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -659,7 +681,7 @@ fn wasm_registry_rejects_fail_open_security_decision() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_plugin_outside_roots() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -690,7 +712,7 @@ fn wasm_registry_rejects_plugin_outside_roots() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_broad_plugin_roots() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -724,7 +746,7 @@ fn wasm_registry_rejects_broad_plugin_roots() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_requires_sha256_for_security_decision_plugins() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -758,7 +780,7 @@ fn wasm_registry_requires_sha256_for_security_decision_plugins() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_invalid_admission_budget() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -795,7 +817,7 @@ fn wasm_registry_rejects_invalid_admission_budget() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_invalid_total_admission_budget() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -845,7 +867,7 @@ fn wasm_registry_rejects_invalid_preview_admission_budget() {
             hosts = ["app.test"]
             "#
         );
-        let config: Config = toml::from_str(&source).unwrap();
+        let config: Config = parse_fixture(&source).unwrap();
 
         assert!(matches!(
             config.validate(),
@@ -860,7 +882,7 @@ fn wasm_registry_rejects_invalid_preview_admission_budget() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_execution_budgets_above_runtime_ceiling() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -891,7 +913,7 @@ fn wasm_registry_rejects_execution_budgets_above_runtime_ceiling() {
         })
     ));
 
-    let queued: Config = toml::from_str(
+    let queued: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -927,7 +949,7 @@ fn wasm_registry_rejects_execution_budgets_above_runtime_ceiling() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_rejects_invalid_total_cache_admission_budget() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -963,7 +985,7 @@ fn wasm_registry_rejects_invalid_total_cache_admission_budget() {
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_registry_requires_enabled_flag_for_plugins() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
@@ -993,7 +1015,7 @@ fn wasm_registry_requires_enabled_flag_for_plugins() {
 #[cfg(not(feature = "wasm"))]
 #[test]
 fn wasm_registry_rejects_when_wasm_feature_is_absent() {
-    let config: Config = toml::from_str(
+    let config: Config = parse_fixture(
         r#"
         [server]
         listen = ["127.0.0.1:8080"]
