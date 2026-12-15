@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Wasm modules must be regular files. On Windows, copy plugins from UNC
+  locations to a protected drive-based directory before upgrading. Device
+  names, alternate data streams and network namespace paths are rejected.
+
 - PHP sites now restrict static files to public assets, including explicit
   routes and overlapping web roots. Review `web.public_extensions` before
   upgrading, especially for custom downloads, indexes and error pages.

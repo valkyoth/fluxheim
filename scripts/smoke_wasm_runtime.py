@@ -13,6 +13,7 @@ from smoke_protocol_examples import ACCEPT, FRAME, exact, head, origin_fixture, 
 from smoke_proxy_transport import request
 
 MODULES = Path(__file__).resolve().parents[1] / "target/wasm-policy-examples"
+BINARY = Path(__file__).resolve().parents[1] / "target/debug/fluxheim"
 
 
 def directory(root):
@@ -138,8 +139,7 @@ def websocket(root, listen):
             invalid = websocket_config(listen, origin, deny, route, selected=False)
             config = root / "fluxheim.toml"
             config.write_text(invalid)
-            binary = Path(__file__).resolve().parents[1] / "target/debug/fluxheim"
-            result = subprocess.run([str(binary), "--config", str(config), "--validate-config"],
+            result = subprocess.run([str(BINARY), "--config", str(config), "--validate-config"],
                                     timeout=20, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             assert result.returncode != 0 and b"WebSocket-enabled proxy scopes" in result.stderr
@@ -172,6 +172,64 @@ def websocket(root, listen):
     print("Wasm: WebSocket vhost/route phases, denial before origin and buffered relay: ok")
 
 
+def plugin_file(root, listen):
+    directory(root / "conf.d")
+    plugin = directory(root / "plugins") / "proof.wasm"
+    module = (MODULES / "irules-access-policy.wasm").read_bytes()
+    (directory(root / "site") / "asset.txt").write_bytes(b"served")
+    source = server(listen) + f"""
+[[wasm.plugins]]
+name = "proof"
+path = "plugins/proof.wasm"
+sha256 = "{hashlib.sha256(module).hexdigest()}"
+phases = ["access-decision"]
+fail_mode = "fail-closed"
+[[wasm.attachments]]
+plugin = "proof"
+vhost = "app"
+[[vhosts]]
+name = "app"
+hosts = ["app.example.test"]
+[vhosts.web]
+root = "site"
+"""
+    config = root / "fluxheim.toml"
+    config.write_text(source)
+
+    def rejected():
+        # run() kills and waits for the child if startup does not terminate.
+        result = subprocess.run(
+            [str(BINARY), "--config", str(config)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=8,
+        )
+        assert result.returncode > 0
+        assert b"native route wasm hook configuration error" in result.stderr, result.stderr[:512]
+
+    plugin.mkdir()
+    rejected()
+    plugin.rmdir()
+    if os.name == "posix":
+        os.mkfifo(plugin, 0o600)
+        rejected()
+        plugin.unlink()
+    if os.name == "nt":
+        config.write_text(source.replace("proof.wasm", "proof.wasm:alternate"))
+        result = subprocess.run(
+            [str(BINARY), "--config", str(config), "--validate-config"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, timeout=8,
+        )
+        assert result.returncode > 0 and b"drive-based plugin path" in result.stderr
+        config.write_text(source)
+    plugin.write_bytes((MODULES / "limit-proof.wasm").read_bytes())
+    rejected()
+    plugin.write_bytes(module)
+    with gateway(root, source, listen):
+        status, _, body = request(listen, "/asset.txt")
+        assert status == 403 and body != b"served"
+    print("Wasm: invalid plugin startup, digest check and repaired policy: ok")
+
+
 def main():
     if not __debug__:
         raise SystemExit("run with Python assertions enabled")
@@ -180,6 +238,8 @@ def main():
         inheritance(root, port())
     with private_fixture(fixture_parent(False)) as root:
         websocket(root, port())
+    with private_fixture(fixture_parent(False)) as root:
+        plugin_file(root, port())
 
 
 if __name__ == "__main__":

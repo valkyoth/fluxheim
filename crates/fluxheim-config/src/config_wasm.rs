@@ -944,6 +944,14 @@ fn validate_wasm_path(field: &'static str, path: &Path) -> Result<(), ConfigErro
             reason: "path must be absolute and must not contain '.' or '..' components",
         });
     }
+    #[cfg(all(feature = "wasm", windows))]
+    if !fluxheim_wasm::windows_plugin_disk_path(path) {
+        return Err(ConfigError::InvalidWasmPolicy {
+            scope: field.to_owned(),
+            field,
+            reason: "use a drive-based plugin path without devices or alternate streams",
+        });
+    }
     Ok(())
 }
 

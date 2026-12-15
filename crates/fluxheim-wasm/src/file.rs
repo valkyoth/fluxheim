@@ -8,8 +8,9 @@ use thiserror::Error;
 use crate::WasmSandboxLimits;
 
 #[cfg(unix)]
-const WASM_PLUGIN_OPEN_FLAGS: i32 =
-    (rustix::fs::OFlags::NOFOLLOW.bits() | rustix::fs::OFlags::NONBLOCK.bits()) as i32;
+const WASM_PLUGIN_OPEN_FLAGS: i32 = (rustix::fs::OFlags::NOFOLLOW.bits()
+    | rustix::fs::OFlags::NONBLOCK.bits()
+    | rustix::fs::OFlags::NOCTTY.bits()) as i32;
 #[cfg(windows)]
 const WASM_PLUGIN_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(windows)]
@@ -226,6 +227,13 @@ fn reject_non_normal_components(path: &Path) -> Result<(), WasmPluginError> {
             path: path.to_path_buf(),
         });
     }
+    #[cfg(windows)]
+    if !crate::windows_plugin_disk_path(path) {
+        return Err(WasmPluginError::UnsafePath {
+            path: path.to_path_buf(),
+            message: "expected a regular drive-based path",
+        });
+    }
     Ok(())
 }
 
@@ -241,10 +249,10 @@ fn reject_symlink_components(path: &Path) -> Result<(), WasmPluginError> {
             path: current.clone(),
             source,
         })?;
-        if metadata_is_link(&metadata) {
+        if metadata_is_link(&metadata) || !(metadata.is_dir() || metadata.is_file()) {
             return Err(WasmPluginError::UnsafePath {
                 path: current,
-                message: "path contains a symlink",
+                message: "path contains a link or special file",
             });
         }
     }

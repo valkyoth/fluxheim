@@ -33,7 +33,7 @@ fn wasm_fifo_loader_child() {
     assert!(matches!(
         error,
         WasmPluginError::UnsafePath {
-            message: "plugin handle must be a regular file",
+            message: "path contains a link or special file",
             ..
         }
     ));

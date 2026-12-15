@@ -258,21 +258,14 @@ do not treat an approved root as a sandbox for a concurrently hostile local
 writer. Pin all modules, including optional-pin header/lookup modules. A pin
 does not authenticate config.
 
-**Current limitation:** the earlier Unix FIFO startup stall is corrected by opening
-with `O_NONBLOCK | O_NOFOLLOW` before inspecting the retained handle. The loader
-rejects the FIFO without a writer and still rejects a leaf symlink. A bounded
-child test exercises both public loader/path-validation APIs, deterministic
-leaf replacement at the open helper, and recovery to a regular file with the
-expected bytes and digest. It does not claim a probabilistic parent-race test.
-
-The standalone binary smoke also checks prompt nonzero startup failure, restores
-the original module, and then runs the normal policy tests. This does not add
-a total filesystem I/O deadline: kernel/device/network-filesystem stalls and
-atomic parent-path traversal are outside this narrow change. Retain the trusted
-directory requirement and external service startup timeout.
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-was implemented early; native qualification, pentest and CI acceptance remain
-required. Windows open behavior is unchanged by the Unix-specific flag change.
+Unix opens use `O_NONBLOCK | O_NOFOLLOW | O_NOCTTY` before inspecting the
+retained handle. A named pipe is rejected without a writer, including if the
+leaf changed after the initial metadata checks. Windows accepts drive paths
+and their canonical drive forms. Both configuration and loader reject UNC and
+device namespaces, alternate data streams and reserved DOS names. The loader
+opens the leaf with `FILE_FLAG_OPEN_REPARSE_POINT` and rejects reparse points.
+These checks do not impose a total filesystem I/O deadline. Keep an external
+service startup timeout.
 
 Fuel/deadline/linear-memory limits do not bound every host-side allocation.
 Compilation deadlines report a late synchronous result rather than kill it.

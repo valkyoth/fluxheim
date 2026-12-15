@@ -110,14 +110,16 @@ and preferably by the service identity. Pin **every** module. A digest checks
 the loaded bytes against configuration; it does not authenticate whoever
 supplied that configuration or prove the module's policy is correct.
 
-**Current limitation:** Unix plugin opens now use nonblocking
-mode together with no-follow protection, then verify that the opened handle is
-a regular file. A FIFO is rejected without waiting for a writer, including when
-the leaf changes after path checks. Normal reads, byte bounds and digest checks
-are unchanged. [the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-was implemented early and still needs its acceptance gates. This is not a total
-filesystem I/O deadline or atomic parent traversal. Deploy verified regular
-artifacts in trusted directories and retain an external service startup timeout.
+**Use a regular file.** On Linux and macOS, named pipes are rejected without
+waiting for a writer. On Windows, use a drive-based path such as
+`C:\ProgramData\Fluxheim\plugins\access.wasm`. Copy the module from a network
+share to a protected deployment directory before starting Fluxheim. UNC
+paths, device names, alternate streams and reparse points are not supported.
+
+If startup rejects a plugin, check the deployed file type, permissions, path
+and digest. Install the approved bytes as a regular file and retry startup.
+The loader checks the open file handle but does not impose a total disk I/O
+deadline. Retain an external service startup timeout.
 
 ### Access-Denial Example
 

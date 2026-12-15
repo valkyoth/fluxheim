@@ -7,11 +7,15 @@
 use std::time::Duration;
 
 mod file;
+#[cfg(windows)]
+mod file_windows;
 mod manifest;
 mod policy;
 #[cfg(feature = "runtime")]
 mod runtime;
 pub use file::{WasmPluginError, WasmPluginFile, load_plugin_file, validate_plugin_path};
+#[cfg(windows)]
+pub use file_windows::windows_plugin_disk_path;
 pub use manifest::{
     LoadedWasmPlugin, ValidatedWasmPluginManifest, WasmHostCallNamespace, WasmManifestError,
     WasmPluginAbi, WasmPluginFailMode, WasmPluginLoadError, WasmPluginManifest, WasmPluginPhase,

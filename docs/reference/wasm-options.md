@@ -25,6 +25,9 @@ Use absolute paths in deployment examples. The file-based configuration loader
 can resolve relative configured paths before validation; direct programmatic
 configuration must supply the resolved paths. This does not grant access outside
 approved roots. Keep the roots and config under trusted ownership/ACLs.
+Use regular files only. On Windows, use drive-based paths without UNC or
+device prefixes, alternate streams, reserved device names, trailing spaces
+or trailing dots. See [loader behavior](wasm-policy-abi.md#loader-and-execution-trust-boundaries).
 
 ## Plugin Declaration
 
