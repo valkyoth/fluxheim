@@ -1,4 +1,4 @@
-//! Characterizations of beta boundaries, not acceptance of unresolved findings.
+//! UDP runtime contracts for the documented beta modes.
 use super::{UdpProxyApp, udp_log_millis};
 use crate::config::Config;
 use std::sync::atomic::Ordering;
@@ -24,16 +24,16 @@ fn datagram_deadline_is_independent_of_phase_budget() {
 }
 
 #[test]
-fn unlimited_route_loses_active_count_while_source_slot_is_held() {
+fn unlimited_route_counts_active_work_while_source_slot_is_held() {
     let mut route = recipe();
     route.max_sessions = 0;
     let app = UdpProxyApp::from_config(&route).unwrap();
     let source = "127.0.0.1".parse().unwrap();
     let slot = app.acquire_session_slot(source).unwrap();
     assert_eq!(app.lock_source_sessions().get(&source), Some(&1));
-    // documented contract: the metric samples this zero despite active work.
-    assert_eq!(app.active_sessions.load(Ordering::Acquire), 0);
+    assert_eq!(app.active_sessions.load(Ordering::Acquire), 1);
     drop(slot);
+    assert_eq!(app.active_sessions.load(Ordering::Acquire), 0);
     assert!(app.lock_source_sessions().is_empty());
 }
 

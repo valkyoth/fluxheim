@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Count UDP work independently of route and source caps, including unlimited
+  routes. On shutdown UDP listeners cancel pending exchanges and release slots.
+
 - Enforce `max_datagram_bytes` on complete UDP requests and replies, including
   IPv6 packets larger than the maximum route cap. Never forward a truncated prefix.
 

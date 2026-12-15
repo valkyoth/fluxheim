@@ -255,7 +255,7 @@ require_loopback = true
 | --- | --- |
 | `fluxheim_udp_datagrams_total{route,mode,direction,outcome}` | Stage events, not unique packets: one exchange can count downstream accepted, upstream sent and downstream sent |
 | `fluxheim_udp_drops_total{route,reason}` | Local size/admission/response-rate drops; upstream timeouts instead produce upstream error events |
-| `fluxheim_udp_active_sessions{route}` | In-flight tasks, not distinct clients; see unlimited-cap defect below |
+| `fluxheim_udp_active_sessions{route}` | In-flight datagrams, not distinct clients, even with unlimited caps |
 
 Modes use bounded underscore labels such as `dns_load_balance`; route names
 come from configuration. No DNS questions, syslog messages or client IPs become
@@ -263,11 +263,16 @@ metric labels. Logs can contain source addresses and configured member labels.
 Drop and ejection warning logs are throttled per route; do not infer exact drop
 counts from warning line counts. Upstream failure debug logs are separate.
 
-**Current limitation:** `max_sessions = 0` disables the active counter as
-well as the cap. The gauge then reports zero while real work is pending, even
-when per-source accounting still holds a slot. Keep a finite cap if monitoring
-this gauge; zero is not proof that the route is idle. The correction will
-separate counting from enforcement and qualify concurrent gauge updates.
+Setting `max_sessions = 0` or `max_sessions_per_source = 0` disables the
+corresponding limit, not accounting. A datagram counts once it passes both
+admission checks. It stops counting at completion, timeout, failure or
+cancellation. On shutdown the listener cancels pending exchanges and waits
+for their slots to be released.
+
+For example, three queries awaiting their replies show a gauge of 3, even
+if they all came from one IP. Short syslog sends may finish between scrapes,
+so use the change in `fluxheim_udp_datagrams_total` to measure throughput.
+A zero gauge means no active work at the sampling instant, not no traffic.
 
 With `admin` and `udp-proxy` compiled, authenticated control-token
 `GET /_fluxheim/udp/status` reports **configured** route counts, limits and public
@@ -281,7 +286,7 @@ or delivery acknowledgements. Observer tokens cannot access this endpoint.
 | Failure despite another healthy member | No replay; health affects future packets only |
 | One source port works and another drops | Per-source limits are shared by IP, including NAT clients |
 | Syslog reports sent but collector is empty | UDP send success is not delivery or durability proof |
-| Zero active gauge with traffic | Unlimited route cap currently disables accounting |
+| Zero active gauge with traffic | Compare the accepted/sent counters; exchanges can finish between scrapes |
 | Changed route has no effect | UDP service restart required; check include replacement semantics |
 
 ## Reproduce The Guide Checks
@@ -301,7 +306,3 @@ the portable forwarding, timeout and small-cap checks on Linux, macOS or
 Windows without requiring the OS to send maximum-size packets.
 It does not run a real DNS resolver or qualify QUIC, production load, public
 reflection resistance or deployment network policy.
-
-Known-defect assertions describe today's behavior, not a successful fix. Follow
-the [coverage ledger](../reference/documentation-coverage.md) and
-[correction plan](../roadmap/observability-commit-plan.md) before changing claims.

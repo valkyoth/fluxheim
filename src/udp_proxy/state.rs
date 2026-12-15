@@ -55,20 +55,19 @@ pub(super) enum UdpAcquireError {
 }
 
 pub(super) struct UdpSessionSlot {
-    pub(super) route_counter: Option<Arc<AtomicUsize>>,
+    pub(super) route_counter: Arc<AtomicUsize>,
+    #[cfg(feature = "metrics")]
+    pub(super) activity: Option<prometheus::IntGauge>,
     pub(super) source_counter: Option<(UdpSourceSessions, IpAddr)>,
     pub(super) route_name: Arc<str>,
 }
 
 impl Drop for UdpSessionSlot {
     fn drop(&mut self) {
-        if let Some(counter) = &self.route_counter {
-            counter.fetch_sub(1, Ordering::AcqRel);
-            #[cfg(feature = "metrics")]
-            crate::metrics::set_udp_active_sessions(
-                &self.route_name,
-                counter.load(Ordering::Acquire),
-            );
+        self.route_counter.fetch_sub(1, Ordering::AcqRel);
+        #[cfg(feature = "metrics")]
+        if let Some(gauge) = &self.activity {
+            gauge.dec();
         }
         if let Some((sessions, source)) = &self.source_counter {
             // Poisoning would mean per-source UDP accounting is no longer

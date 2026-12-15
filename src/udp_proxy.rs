@@ -49,6 +49,8 @@ struct UdpProxyApp {
     passive_health_failures: usize,
     response_rate_tracked_sources: usize,
     active_sessions: Arc<AtomicUsize>,
+    #[cfg(feature = "metrics")]
+    activity: Option<prometheus::IntGauge>,
     source_sessions: UdpSourceSessions,
     response_rate_windows: UdpResponseRateWindows,
     datagrams_total: AtomicU64,
@@ -120,6 +122,8 @@ impl UdpProxyApp {
             passive_health_failures: route.passive_health_failures,
             response_rate_tracked_sources,
             active_sessions: Arc::new(AtomicUsize::new(0)),
+            #[cfg(feature = "metrics")]
+            activity: crate::metrics::udp_activity_gauge(&route.name),
             source_sessions: Arc::new(Mutex::new(HashMap::new())),
             response_rate_windows: Arc::new(Mutex::new(UdpResponseRateState::default())),
             datagrams_total: AtomicU64::new(0),
@@ -140,18 +144,15 @@ impl UdpProxyApp {
     }
 
     fn acquire_session_slot(&self, source: IpAddr) -> Result<UdpSessionSlot, UdpAcquireError> {
-        let route_counter = if self.max_sessions == 0 {
-            None
-        } else {
-            match self
-                .active_sessions
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    (current < self.max_sessions).then_some(current + 1)
-                }) {
-                Ok(_) => Some(self.active_sessions.clone()),
-                Err(_) => return Err(UdpAcquireError::RouteLimit),
-            }
-        };
+        self.active_sessions
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                if self.max_sessions != 0 && current >= self.max_sessions {
+                    None
+                } else {
+                    current.checked_add(1)
+                }
+            })
+            .map_err(|_| UdpAcquireError::RouteLimit)?;
 
         let source_counter = if self.max_sessions_per_source == 0 {
             None
@@ -159,18 +160,23 @@ impl UdpProxyApp {
             let mut sessions = self.lock_source_sessions();
             let current = sessions.get(&source).copied().unwrap_or(0);
             if current >= self.max_sessions_per_source {
-                if let Some(counter) = &route_counter {
-                    counter.fetch_sub(1, Ordering::AcqRel);
-                }
+                self.active_sessions.fetch_sub(1, Ordering::AcqRel);
                 return Err(UdpAcquireError::SourceLimit);
             }
             sessions.insert(source, current + 1);
             Some((self.source_sessions.clone(), source))
         };
 
-        self.set_active_session_metric();
+        // Publish paired deltas only after both checks. Publishing separately
+        // sampled totals can overwrite a newer count when tasks finish together.
+        #[cfg(feature = "metrics")]
+        if let Some(gauge) = &self.activity {
+            gauge.inc();
+        }
         Ok(UdpSessionSlot {
-            route_counter,
+            route_counter: self.active_sessions.clone(),
+            #[cfg(feature = "metrics")]
+            activity: self.activity.clone(),
             source_counter,
             route_name: self.name.clone(),
         })
@@ -368,14 +374,6 @@ impl UdpProxyApp {
         crate::metrics::record_udp_drop(&self.name, reason);
         #[cfg(not(feature = "metrics"))]
         let _ = reason;
-    }
-
-    fn set_active_session_metric(&self) {
-        #[cfg(feature = "metrics")]
-        crate::metrics::set_udp_active_sessions(
-            &self.name,
-            self.active_sessions.load(Ordering::Acquire),
-        );
     }
 
     fn log_dropped_datagram(

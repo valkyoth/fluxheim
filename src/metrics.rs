@@ -303,12 +303,19 @@ pub fn record_udp_drop(route: &str, reason: &str) {
     }
 }
 
-pub fn set_udp_active_sessions(route: &str, active_sessions: usize) {
+pub(crate) fn udp_activity_gauge(route: &str) -> Option<IntGauge> {
     match udp_active_sessions() {
-        Ok(gauge) => gauge
-            .with_label_values(&[route])
-            .set(usize_to_i64_saturating(active_sessions)),
-        Err(error) => log::debug!("metrics UDP active session gauge unavailable: {error}"),
+        Ok(gauge) => Some(gauge.with_label_values(&[route])),
+        Err(error) => {
+            log::debug!("metrics UDP active session gauge unavailable: {error}");
+            None
+        }
+    }
+}
+
+pub fn set_udp_active_sessions(route: &str, active_sessions: usize) {
+    if let Some(gauge) = udp_activity_gauge(route) {
+        gauge.set(usize_to_i64_saturating(active_sessions));
     }
 }
 

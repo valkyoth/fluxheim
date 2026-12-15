@@ -428,8 +428,8 @@ passive_health_ejection_secs = 10
   requests and replies are discarded in full, including on IPv6.
 - `max_sessions` defaults to `4096`. `max_sessions = 0` means unlimited for
   that UDP route. Non-zero values are capped at 1000000.
-  Unlimited also currently stops active counting, making the active-session
-  metric incorrectly report zero.
+  The active-session gauge still counts admitted datagrams with either or
+  both limits disabled; rejected datagrams do not count as active.
 - `max_sessions_per_source` defaults to `64`. It limits concurrent in-flight
   datagram sessions per source IP and is released when the datagram finishes.
   `0` disables the per-source cap. Non-zero values are capped at 1000000.

@@ -155,12 +155,13 @@ def forwarding(source):
             assert replies == [b"a:opaque", b"a:opaque", b"b:opaque"] * 2, replies
     with datagram() as backend, datagram() as client:
         one_way = syslog_recipe()
-        with gateway(one_way, backend.getsockname()[1]) as (address, _):
+        with gateway(one_way, backend.getsockname()[1]) as (address, port):
             client.sendto(b"<13>test message", address)
             payload, peer = backend.recvfrom(65535)
             assert payload == b"<13>test message"
             backend.sendto(b"not forwarded", peer)
             silent(client)
+            wait_for_active(port, 0, "local-syslog")
     print("UDP: per-datagram weights, opaque request/response and one-way syslog: ok")
 
 
@@ -228,7 +229,7 @@ def limits(source):
                 silent(backend)
                 assert f'reason="{reason}"' in metrics(port)
                 # No response: timeout must release both budgets.
-                time.sleep(1.1)
+                wait_for_active(port, 0)
                 second.sendto(b"recovered", address)
                 payload, peer = backend.recvfrom(65535)
                 assert payload == b"recovered"
@@ -257,19 +258,35 @@ def health(source):
     print("UDP: passive ejection applies to subsequent packets, not failed-packet replay: ok")
 
 
-def gauge_gap(source):
-    for cap in (32, 0):
+def wait_for_active(port, expected, route="local-datagrams"):
+    line = f'fluxheim_udp_active_sessions{{route="{route}"}} {expected}\n'
+    deadline = time.monotonic() + 2
+    while line not in metrics(port):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"UDP activity did not converge to {expected}")
+        time.sleep(0.02)
+
+
+def activity(source):
+    for cap, per_source in ((32, 8), (32, 0), (0, 8), (0, 0)):
         configured = replace_once(source, "max_sessions = 32", f"max_sessions = {cap}")
+        configured = replace_once(configured, "max_sessions_per_source = 8",
+                                  f"max_sessions_per_source = {per_source}")
+        configured = replace_once(configured, "response_timeout_secs = 1", "response_timeout_secs = 10")
         with datagram() as backend, datagram() as client:
             with gateway(configured, backend.getsockname()[1]) as (address, port):
-                client.sendto(b"pending", address)
-                payload, peer = backend.recvfrom(65535)
-                assert payload == b"pending"
-                expected = 1 if cap else 0
-                assert f'fluxheim_udp_active_sessions{{route="local-datagrams"}} {expected}\n' in metrics(port)
-                backend.sendto(b"ok", peer)
-                assert client.recvfrom(65535)[0] == b"ok"
-    print("UDP: documented contract unlimited route reports zero while an exchange is active: reproduced")
+                peers = []
+                for index in range(3):
+                    client.sendto(bytes([index]), address)
+                    payload, peer = backend.recvfrom(65535)
+                    assert payload == bytes([index])
+                    peers.append(peer)
+                    wait_for_active(port, len(peers))
+                while peers:
+                    backend.sendto(b"ok", peers.pop())
+                    assert client.recvfrom(65535)[0] == b"ok"
+                    wait_for_active(port, len(peers))
+    print("UDP: finite/unlimited route and source gauges count held work and return to zero: ok")
 
 
 def response_rate(source):
@@ -294,6 +311,7 @@ def response_rate(source):
             assert client.recvfrom(65535)[0] == b"reply"
             silent(client)
             assert 'reason="response_rate_limited"' in metrics(port)
+            wait_for_active(port, 0)
             time.sleep(1.05)
             client.sendto(b"again", address)
             _, peer = backend.recvfrom(65535)
@@ -324,6 +342,7 @@ def size_boundaries(source, maximum):
                             assert backend.sendto(b"z" * length, peer) == length
                             silent(client)
                             assert 'reason="oversized_upstream"' in metrics(port)
+                            wait_for_active(port, 0)
                     for length in (cap - 1, cap, 1, 0):
                         assert client.sendto(b"q" * length, address) == length
                         payload, peer = backend.recvfrom(65535)
@@ -346,8 +365,8 @@ def main():
     health(source)
     response_rate(source)
     size_boundaries(source, False)
+    activity(source)
     if not args.exchanges_only:
-        gauge_gap(source)
         size_boundaries(source, True)
 
 

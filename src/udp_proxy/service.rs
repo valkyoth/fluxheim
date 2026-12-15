@@ -81,14 +81,21 @@ impl UdpProxyTask {
             }
         };
         let mut buffer = app.receive_buffer();
+        let mut exchanges = tokio::task::JoinSet::new();
         loop {
             if shutdown.is_shutdown() {
                 break;
             }
             tokio::select! {
+                biased;
                 requested = shutdown.wait_for_shutdown() => {
                     if requested {
                         break;
+                    }
+                }
+                Some(result) = exchanges.join_next(), if !exchanges.is_empty() => {
+                    if result.is_err() {
+                        log::warn!(target: "fluxheim::udp", "UDP exchange task stopped unexpectedly");
                     }
                 }
                 received = socket.recv_from(&mut buffer) => {
@@ -132,7 +139,7 @@ impl UdpProxyTask {
                             let payload = buffer[..len].to_vec();
                             let app = app.clone();
                             let socket = socket.clone();
-                            tokio::spawn(async move {
+                            exchanges.spawn(async move {
                                 let _slot = slot;
                                 app.process_datagram(socket, listener_local, source, payload, received_at).await;
                             });
@@ -151,6 +158,7 @@ impl UdpProxyTask {
                 }
             }
         }
+        exchanges.shutdown().await;
         log::info!(target: "fluxheim::udp", "UDP listener {listen} stopped");
     }
 }
@@ -190,8 +198,8 @@ impl FluxBackgroundTask for UdpProxyTask {
         }
         let mut shutdown = shutdown;
         let _ = shutdown.wait_for_shutdown().await;
+        // Each listener observes the same shutdown and drains its slot guards.
         for task in tasks {
-            task.abort();
             let _ = task.await;
         }
     }
@@ -200,3 +208,7 @@ impl FluxBackgroundTask for UdpProxyTask {
 #[cfg(test)]
 #[path = "size_tests.rs"]
 mod size_tests;
+
+#[cfg(test)]
+#[path = "activity_tests.rs"]
+mod activity_tests;

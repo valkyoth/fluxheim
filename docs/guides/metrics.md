@@ -230,7 +230,7 @@ the event meanings and supported runtime; do not invent zeros for missing series
 | [ACME](acme.md) | Bounded lifecycle event counter; not certificate-expiry inventory. A separate one-shot companion process does not share the server's registry. |
 | [Wasm](wasm-extensibility.md) | Execution count, duration and admission rejection by bounded plugin/phase/outcome identities; not application-internal spans. |
 | [TCP streams](tcp-streams.md) | Connection outcomes and directional copied bytes; separate from logical HTTP traffic. |
-| [UDP](udp.md) | Datagram/drop/active-session families; active gauge incorrectly stays zero with an unlimited cap. |
+| [UDP](udp.md) | Datagram events, drops and in-flight exchanges; activity is counted even when route and source caps are unlimited. |
 
 Inspect a real scrape for the selected build/workload. The registry and label
 allowlists live in `src/metrics_registry*.rs` and
