@@ -214,7 +214,8 @@ Notes:
   `graceful_shutdown_timeout_seconds` bounds that drain; omitting it uses an
   effective 30-second timeout. This is not a whole-process exit deadline; allow
   teardown headroom beyond grace plus drain in the supervisor stop timeout.
-  The shipped systemd budget currently needs an override.
+  The packaged systemd limit is 45 seconds. See [shutdown budgets](../guides/systemd.md#reload-and-restart)
+  before increasing either setting.
 - Set `write_pid_file = true` for [PID publication](../guides/service-lifecycle.md#track-a-process)
   or `handoff_slot = "a"` / `"b"` for [worker replacement](../guides/zero-downtime-upgrades.md#native-worker-handoff).
   Both are off by default. A path alone does not opt in. Active controls use a

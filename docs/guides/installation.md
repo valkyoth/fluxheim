@@ -143,18 +143,22 @@ podman run --rm --ulimit core=0:0 \
   -v "$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z" \
   "$IMAGE" --config /fh-config.toml --validate-config
 
-podman run -d --name fluxheim-install-example \
+podman run -d --name fluxheim-install-example --stop-timeout 15 \
   --ulimit core=0:0 --security-opt no-new-privileges \
   -p 127.0.0.1:8080:8080 \
   -v "$PWD/examples/installation/container.toml:/fh-config.toml:ro,Z" \
   "$IMAGE" --config /fh-config.toml
 curl --fail http://127.0.0.1:8080/
 podman logs --tail 30 fluxheim-install-example
-podman stop --time 15 fluxheim-install-example
+podman stop fluxheim-install-example
 podman rm fluxheim-install-example
 ```
 
-The example uses a five-second drain with no grace delay. It keeps all mutable
+The example uses a five-second drain with no grace delay. The 15-second engine
+limit leaves ten seconds for teardown. For a configuration with no explicit
+drain, use at least 45 seconds; increase it for longer grace or teardown.
+See [shutdown budgets](service-lifecycle.md#stop-without-dropping-all-work-immediately).
+This example keeps all mutable
 state disposable, disables caching, and does not issue certificates, expose
 admin/metrics or configure persistent file logging. Do not use it unchanged for
 production state. Images run as `65532:65532` by default; an engine running as

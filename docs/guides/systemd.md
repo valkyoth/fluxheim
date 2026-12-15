@@ -153,20 +153,27 @@ sudo -u fluxheim /usr/bin/fluxheim --config /etc/fluxheim/fluxheim.toml --valida
 sudo systemctl restart fluxheim.service
 ```
 
-Fluxheim handles `SIGTERM`. The shipped `TimeoutStopSec=30s` equals its default
-30-second async drain, leaving no room for a grace delay or remaining teardown
-. Until packaging is corrected,
-use `sudo systemctl edit fluxheim.service` to add, for example:
+Fluxheim handles `SIGTERM`. The packaged unit uses `TimeoutStopSec=45s`.
+The RPM's starter TOML explicitly selects a two-second grace period and a
+five-second drain. If both keys are omitted, Fluxheim instead starts draining
+immediately and allows 30 seconds for tracked tasks. The unit then has 15
+seconds left for exit and teardown.
+
+Size the supervisor deadline for **grace + drain + teardown**. For example,
+with a 10-second grace period and 45-second drain, allow another 20 seconds
+for teardown by running `sudo systemctl edit fluxheim.service` and adding:
 
 ```ini
 [Service]
-TimeoutStopSec=45s
+TimeoutStopSec=75s
 ```
 
-Then run `sudo systemctl daemon-reload`. Choose a larger value if your configured
-grace period plus drain plus teardown needs it; 45 seconds is an example, not a
-universal bound. Verify with `systemctl show fluxheim.service -p TimeoutStopUSec`.
-The service manager can forcibly kill the process when its limit expires.
+Then run `sudo systemctl daemon-reload`. Verify with
+`systemctl show fluxheim.service -p TimeoutStopUSec`; local overrides can
+outlive an RPM upgrade. Blocking work and exporter shutdown can continue after
+the async drain has expired. Measure those under realistic load, allow extra
+time for any worker supervision, and retain a finite limit. systemd can
+forcibly kill the service if that limit expires.
 
 Native listeners stop accepting after the configured
 grace interval and wait for established connection tasks within the configured

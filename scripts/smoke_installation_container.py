@@ -37,6 +37,7 @@ def main():
                "-v", mount, digest, "--config", "/fh-config.toml", "--validate-config")
         try:
             engine("run", "-d", "--name", name, "--pull=never", "--ulimit", "core=0:0",
+                   "--stop-timeout", "15",
                    "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8080",
                    "-v", mount, digest, "--config", "/fh-config.toml")
             binding = engine("port", name, "8080/tcp")
@@ -59,7 +60,7 @@ def main():
                     time.sleep(0.1)
                 finally:
                     connection.close()
-            engine("stop", "--time", "15", name)
+            engine("stop", name)
             state = json.loads(engine("inspect", name))[0]["State"]
             assert not state["Running"] and state["ExitCode"] == 0, "unclean container stop"
             engine("rm", name)

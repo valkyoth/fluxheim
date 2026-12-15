@@ -17,7 +17,8 @@ ExecStart=/usr/bin/fluxheim --config ${FLUXHEIM_CONFIG}
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
-TimeoutStopSec=30s
+# Default drain (30s) plus teardown margin. Revisit for custom grace and drain.
+TimeoutStopSec=45s
 RuntimeDirectory=fluxheim
 RuntimeDirectoryMode=0750
 StateDirectory=fluxheim

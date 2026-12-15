@@ -149,9 +149,11 @@ headroom. For default 30-second draining, use at least a 45-second budget and
 increase it when adding a grace period or slower teardown. These are deployment
 examples, not hard upper bounds for arbitrary workloads.
 
-**Current limitation:** the shipped systemd service currently uses
-`TimeoutStopSec=30s`, equal to the default drain with no teardown margin. Apply
-the [systemd override](systemd.md#reload-and-restart) until packaging is corrected.
+The shipped unit uses `TimeoutStopSec=45s`. Check for older drop-ins and
+apply a [systemd override](systemd.md#reload-and-restart) if your settings
+need more time. For containers, set `--stop-timeout` (seconds) or
+`stop_grace_period` (for example `45s`) on the actual service. Supplying
+`--time` to one stop command does not change future stops.
 
 ## Readiness And Replacement
 
@@ -192,6 +194,8 @@ cargo build --locked --no-default-features --features profile-development --bin 
 python3 scripts/smoke_native_handoff.py
 sh scripts/smoke_systemd_socket_activation.sh
 sh scripts/smoke_zero_downtime_upgrade.sh
+# Linux with a running user systemd instance, as an ordinary user:
+python3 scripts/smoke_systemd_shutdown.py
 ```
 
 Add `--tester` when `target/debug/fluxheim-config-tester` is available. The
@@ -202,3 +206,9 @@ and stopping notifications. The native handoff smoke uses a real supervisor,
 two worker binaries, HTTP and HTTPS. The shell smokes emulate a separate
 supervisor, not an installed unit. The [native Windows smoke](../../scripts/smoke_windows_native.ps1)
 uses a dedicated console for CTRL_BREAK.
+
+The shutdown smoke creates temporary user services with the packaged stop
+policy, tests clean and timed-out drains with an established client, and
+checks that a deliberately short one-second limit really cuts off the
+fixture. It tests timing, not the installed system unit's identity or sandbox.
+It never starts or stops `fluxheim.service`.

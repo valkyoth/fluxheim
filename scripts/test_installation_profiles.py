@@ -72,11 +72,13 @@ class InstallationProfileTests(unittest.TestCase):
         process = recipe["server"]["process"]
         for document in self.deployment_documents():
             budget = int(document["services"]["fluxheim"]["stop_grace_period"].removesuffix("s"))
-            self.assertGreater(budget, default)
+            self.assertGreaterEqual(budget, default + 15)
             self.assertGreater(budget, process["grace_period_seconds"] +
                                process["graceful_shutdown_timeout_seconds"])
         guide = (ROOT / "docs/guides/build-and-podman.md").read_text()
         self.assertIn(f"--stop-timeout {budget}", guide)
+        runbook = (ROOT / "docs/guides/release-runbook.md").read_text()
+        self.assertIn(f"--stop-timeout {budget} --name fluxheim-release-smoke", runbook)
         self.assertIn("not a total process-exit deadline", guide)
 
     def test_documented_state_paths_match_writable_mounts(self):
@@ -181,6 +183,10 @@ class InstallationProfileTests(unittest.TestCase):
         recipe = tomllib.loads((ROOT / "examples/installation/container.toml").read_text())
         self.assertEqual(recipe["server"]["listen"], ["0.0.0.0:8080"])
         self.assertEqual(recipe["server"]["process"]["graceful_shutdown_timeout_seconds"], 5)
+        self.assertNotIn("grace_period_seconds", recipe["server"]["process"])
+        guide = (ROOT / "docs/guides/installation.md").read_text()
+        self.assertIn("--name fluxheim-install-example --stop-timeout 15", guide)
+        self.assertIn("podman stop fluxheim-install-example", guide)
         self.assertFalse(recipe["cache"]["enabled"])
         self.assertEqual(recipe["vhosts"][0]["web"]["root"], "/srv/fluxheim")
         for service in ("tls", "metrics", "tracing", "admin", "wasm"):

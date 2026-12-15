@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Allow 45 seconds before systemd forces shutdown. This leaves 15 seconds
+  beyond the default 30-second async drain. Size the supervisor or container
+  limit for configured grace, drain and teardown; check existing unit overrides.
+
 - Add opt-in PID publication (`write_pid_file`) and readiness-gated HTTP/HTTPS
   worker replacement (`handoff_slot`, `fluxheim upgrade`) on Linux, macOS and
   Windows. Existing PID and socket paths alone remain inactive. Remove

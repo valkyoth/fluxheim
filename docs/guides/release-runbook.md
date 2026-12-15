@@ -184,6 +184,19 @@ SBOM and reproducibility checks, not merely an overall green development run.
 The automatic full run on the signed tag must also pass before publication.
 Native ARM64 Linux and other release-specific gates remain required separately.
 
+When changing Linux service packaging or shutdown behavior, run the real
+stop-budget checks on a builder with a running user systemd instance:
+
+```bash
+cargo build --locked --bin fluxheim
+python3 scripts/test_service_lifecycle.py
+python3 scripts/smoke_systemd_shutdown.py
+```
+
+Record the observed timing and result of all four transient units. The short
+negative control must time out, and neither of the configured drain timeouts
+may cause an external kill. Do not exercise this on the installed service.
+
 ## 3. Create And Push The Signed Tag
 
 Create a signed tag:
@@ -607,7 +620,7 @@ The release notes should end with concrete evidence, not placeholders:
 Pull one published image and confirm the packaged default site starts:
 
 ```bash
-podman run --rm -d --ulimit core=0:0 --name fluxheim-release-smoke -p 127.0.0.1:18080:8080 "ghcr.io/valkyoth/fluxheim:${TAG}-wolfi"
+podman run --rm -d --ulimit core=0:0 --stop-timeout 45 --name fluxheim-release-smoke -p 127.0.0.1:18080:8080 "ghcr.io/valkyoth/fluxheim:${TAG}-wolfi"
 curl -I http://127.0.0.1:18080/
 podman logs fluxheim-release-smoke
 podman stop fluxheim-release-smoke

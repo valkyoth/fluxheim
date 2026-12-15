@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Keep process recipes and current packaging limitations explicit."""
+"""Keep process recipes and packaged shutdown budgets consistent."""
 
+import configparser
 from pathlib import Path
 import re
 import tomllib
@@ -54,14 +55,35 @@ class ServiceLifecycleTests(unittest.TestCase):
                             "CTRL_BREAK", "SIGHUP", "exit status zero"):
             self.assertIn(requirement, guide)
 
-    def test_current_unit_budget_has_no_default_drain_margin(self):
-        # Characterize the packaged service budget without claiming a drain margin.
-        unit = (ROOT / "packaging/systemd/fluxheim.service").read_text()
+    def test_unit_leaves_headroom_for_defaults_and_packaged_examples(self):
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(ROOT / "packaging/systemd/fluxheim.service")
+        service = unit["Service"]
+        self.assertEqual(service["KillSignal"], "SIGTERM")
+        self.assertEqual(service["Type"], "notify")
+        self.assertTrue(service.getboolean("SendSIGKILL", fallback=True))
+        self.assertRegex(service["TimeoutStopSec"], r"^[1-9][0-9]*s$")
+        stop = int(service["TimeoutStopSec"].removesuffix("s"))
         runtime = (ROOT / "src/runtime_shutdown.rs").read_text()
-        stop = int(re.search(r"^TimeoutStopSec=(\d+)s$", unit, re.MULTILINE)[1])
         drain = int(re.search(r"DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS: u64 = (\d+)", runtime)[1])
-        self.assertEqual(stop, drain)
-        self.assertIn("TimeoutStopSec=45s", (ROOT / "docs/guides/systemd.md").read_text())
+        self.assertGreaterEqual(stop, drain + 15)
+        self.assertLessEqual(stop, 120)
+        for recipe in [ROOT / "packaging/default/fluxheim.toml",
+                       *(ROOT / "packaging/container").glob("*.toml")]:
+            with self.subTest(recipe=recipe):
+                settings = tomllib.loads(recipe.read_text())["server"].get("process", {})
+                configured = settings.get("grace_period_seconds", 0) + settings.get(
+                    "graceful_shutdown_timeout_seconds", drain)
+                self.assertGreaterEqual(stop, configured + 15)
+        self.assertIn(f"TimeoutStopSec={stop}s", (ROOT / "docs/guides/systemd.md").read_text())
+
+    def test_rpm_and_installers_reuse_the_packaged_unit(self):
+        source = (ROOT / "packaging/rpm/fluxheim.spec").read_text()
+        self.assertRegex(source, r"(?m)^Source3:\s+fluxheim\.service$")
+        self.assertIn("%{SOURCE3} %{buildroot}%{_unitdir}/fluxheim.service", source)
+        builder = (ROOT / "scripts/build_fluxheim_rpm.py").read_text()
+        self.assertIn("install -Dm0644 packaging/systemd/fluxheim.service", builder)
+        self.assertNotIn("TimeoutStopSec=", builder + source)
 
 
 if __name__ == "__main__":
