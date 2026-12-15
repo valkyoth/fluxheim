@@ -1516,7 +1516,7 @@ integrity metadata, not authentication or authorization.
 ### CORS
 
 See the [operator guide](../guides/cors.md) for every option, list-replacement
-semantics, a runnable recipe and current wildcard limitations.
+semantics, a runnable recipe and wildcard migration.
 
 CORS is disabled by default and must use the dedicated request-aware policy.
 Static `Access-Control-Allow-*` response strings cannot safely implement origin
@@ -1545,8 +1545,9 @@ without Origin) and all three
 tokens for successful preflights. Purge older downstream cache entries when
 changing CORS policy.
 A child opt-out never receives the parent's local grant. Include OPTIONS on
-that route to delegate preflights to its application. Use explicit method/header names rather than accepted-but-nonfunctional `*`
-entries. Early errors can bypass response policy. Response compression separately manages
+that route to delegate preflights to its application. List methods and request
+headers explicitly: `*` is rejected in both allowlists. Response exposure can
+use `expose_headers = ["*"]` only without credentials. Early errors can bypass response policy. Response compression separately manages
 `Vary: Accept-Encoding`. Actual responses receive CORS authorization headers
 only when both the request origin and request method are allowed. CORS controls
 whether browser JavaScript may read a response; it is not CSRF protection and

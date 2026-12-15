@@ -298,6 +298,16 @@ impl Display for ConfigError {
                 formatter,
                 "{field} must be a non-empty HTTP response header value without control characters"
             ),
+            Self::InvalidCorsWildcard {
+                field,
+                list: "expose_headers",
+            } => write!(
+                formatter,
+                "{field}.expose_headers: use explicit names or '*' alone with allow_credentials = false"
+            ),
+            Self::InvalidCorsWildcard { field, list } => {
+                write!(formatter, "{field}.{list}: replace '*' with explicit names")
+            }
             Self::EmptyTlsCertificatePath { .. }
             | Self::EmptyTlsKeyPath { .. }
             | Self::TlsEnabledWithoutCertificateSource { .. }

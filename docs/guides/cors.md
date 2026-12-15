@@ -9,8 +9,7 @@ when the browser cannot read its reply. Some browser requests first send an
 OPTIONS preflight. See the [Fetch CORS protocol](https://fetch.spec.whatwg.org/#http-cors-protocol).
 
 Fluxheim has a dedicated request-aware CORS policy. Prefer it to manually adding
-`Access-Control-*` strings. Explicit origin, method and header lists work;
-the wildcard limitations are listed below.
+`Access-Control-*` strings. Use explicit request method and header names.
 This guide covers the native routed HTTP implementation, not WebSocket Origin
 validation or an HTTP/3 implementation. CORS has no separate Cargo feature;
 the selected action still needs its normal proxy, web or PHP build support.
@@ -64,9 +63,9 @@ and `[vhosts.routes.headers.cors]`. Unknown fields fail validation.
 | --- | --- | --- |
 | `enabled` | `false` | Enable Fluxheim's local preflight handling and ownership of CORS response fields. Disabled means leave origin CORS fields alone, not forcibly remove them. |
 | `allow_origins` | `[]` | Up to 64 distinct HTTP/HTTPS origins, each at most 2048 bytes. Required when enabled. No path, trailing slash, query, fragment, credentials, opaque `null`, regex or subdomain pattern. `"*"` must be the only entry and cannot be combined with credentials. |
-| `allow_methods` | `["GET", "HEAD", "POST"]` | Up to 32 unique uppercase HTTP tokens; nonempty when enabled. Lists actual request methods, not a requirement to add OPTIONS for preflight. Use explicit names, not `"*"`. This is not a route-method or application-method restriction. |
-| `allow_headers` | `[]` | Up to 64 distinct valid header names, compared case-insensitively to names requested in preflight. Enumerate every required name. Empty permits a preflight with no requested headers. Do not use `"*"`. |
-| `expose_headers` | `[]` | Up to 64 distinct valid response-header names, serialized into Access-Control-Expose-Headers. Use explicit names. It neither generates the fields nor exposes cookie values to JavaScript. |
+| `allow_methods` | `["GET", "HEAD", "POST"]` | Up to 32 unique uppercase HTTP tokens; nonempty when enabled. Lists actual request methods, not a requirement to add OPTIONS for preflight. `"*"` is rejected. This is not a route-method or application-method restriction. |
+| `allow_headers` | `[]` | Up to 64 distinct valid header names, compared case-insensitively to names requested in preflight. Enumerate every required name. Empty permits a preflight with no requested headers. `"*"` is rejected. |
+| `expose_headers` | `[]` | Up to 64 distinct valid response-header names, serialized into Access-Control-Expose-Headers. Use explicit names or a single `"*"` without credentials. It neither generates the fields nor exposes cookie values to JavaScript. |
 | `allow_credentials` | `false` | Emit Access-Control-Allow-Credentials: true for an allowed origin/method. Requires specific origins, never wildcard origin. Does not set cookies or change their attributes. |
 | `max_age_secs` | omitted | Optional integer 0 through 86400 sent on handled preflights. Omission emits no Max-Age; zero requests no preflight caching. Browsers can impose their own limits. This is not an HTTP response-cache TTL. |
 
@@ -77,6 +76,29 @@ Origin matching compares the configured serialized string case-insensitively;
 it does not resolve DNS or normalize optional default ports. Copy the origin
 actually sent by the browser. Never derive an allowlist by blindly reflecting
 an arbitrary inbound Origin value.
+
+### Migrating Wildcard Lists
+
+An older configuration with `allow_methods = ["*"]` or `allow_headers = ["*"]`
+passed validation but compared the asterisk literally. Fluxheim now rejects
+these entries even mixed with other values or in a disabled policy. Replace
+them with the methods and request headers your application actually uses.
+For example, to permit a WebDAV client to send an Authorization header:
+
+```toml
+[headers.cors]
+enabled = true
+allow_origins = ["https://files.example.test"]
+allow_methods = ["GET", "PROPFIND"]
+allow_headers = ["authorization", "depth"]
+expose_headers = ["etag"]
+```
+
+This does not add WebDAV support to the backend or authenticate the client.
+List `authorization` explicitly when needed. The response setting
+`expose_headers` never authorizes incoming headers. A single `"*"` in
+`expose_headers` is allowed only with effective `allow_credentials = false`;
+use explicit response names when enabling credentials on a child.
 
 The Fetch specification gives `*` in exposed headers wildcard meaning only for
 non-credentialed requests. Explicit names avoid that credential-dependent
@@ -271,14 +293,6 @@ python3 scripts/smoke_cors_examples.py
 # With php-fpm and cache features add --php --cache to the preceding command.
 python3 scripts/smoke_cors_browser.py  # Linux with /usr/bin/google-chrome
 ```
-
-## Open Corrections
-
-These are recorded behavior gaps, not fixes delivered by this guide:
-
-| Finding | Current behavior | Planned correction |
-| --- | --- | --- |
-| the documented limitation | `allow_headers = ["*"]` and `allow_methods = ["*"]` pass validation but are compared literally; ordinary non-credentialed preflights are rejected. | the local follow-up: explicit validation or correctly scoped wildcard semantics; do not silently expand credentialed access. |
 
 The [Fetch cache discussion](https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches)
 explains why conditional CORS headers need matching cache variation.

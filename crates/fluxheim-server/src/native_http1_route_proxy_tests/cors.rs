@@ -180,3 +180,51 @@ async fn wildcard_cors_varies_on_origin_without_granting_invalid_or_duplicate_re
         );
     }
 }
+
+#[tokio::test]
+async fn cors_exposed_wildcard_does_not_authorize_request_headers() {
+    let mut config = fluxheim_config::Config::default();
+    let policy = &mut config.headers.cors;
+    policy.enabled = true;
+    policy.allow_origins = vec![APP.into()];
+    policy.allow_methods = vec!["PROPFIND".into()];
+    policy.expose_headers = vec!["*".into()];
+    let mut vhost = native_route_proxy_test_vhost();
+    vhost.routes.push(native_route_proxy_test_route());
+    config.vhosts.push(vhost);
+
+    for explicit in [false, true] {
+        if explicit {
+            config
+                .headers
+                .cors
+                .allow_headers
+                .push("Authorization".into());
+        }
+        config.headers.validate().unwrap();
+        let router = Arc::new(
+            NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
+                .unwrap(),
+        );
+        for h2 in [false, true] {
+            let (status, _, _) = exchange(
+                router.clone(),
+                "/route",
+                h2,
+                "OPTIONS",
+                &[
+                    ("origin", APP),
+                    (METHOD, "PROPFIND"),
+                    ("access-control-request-headers", "authorization"),
+                ],
+            )
+            .await;
+            assert_eq!(status, if explicit { 204 } else { 403 });
+            let (_, fields, _) =
+                exchange(router.clone(), "/route", h2, "PROPFIND", &[("origin", APP)]).await;
+            assert_eq!(fields[ALLOW], APP);
+            assert_eq!(fields["access-control-expose-headers"], "*");
+            assert!(!fields.contains_key("access-control-allow-headers"));
+        }
+    }
+}

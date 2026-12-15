@@ -209,6 +209,10 @@ pub enum ConfigError {
     InvalidResponseHeaderValue {
         field: &'static str,
     },
+    InvalidCorsWildcard {
+        field: &'static str,
+        list: &'static str,
+    },
     EmptyTlsCertificatePath {
         scope: &'static str,
     },

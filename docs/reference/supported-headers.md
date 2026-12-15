@@ -121,7 +121,7 @@ an automatic fallback. Configuration and examples: [CORS](../guides/cors.md).
 | `Access-Control-Allow-Credentials` | Permit credentialed browser access | Write `true` only with configured credentialed policy |
 | `Access-Control-Allow-Methods` | Methods admitted by preflight | Write configured method list on handled preflights |
 | `Access-Control-Allow-Headers` | Header names admitted by preflight | Write configured allowed names on handled preflights |
-| `Access-Control-Expose-Headers` | Response names readable by browser JavaScript | Write configured names; does not create those headers |
+| `Access-Control-Expose-Headers` | Response names readable by browser JavaScript | Write configured names or a solitary `*` without credentials; does not authorize request fields |
 | `Access-Control-Max-Age` | Browser preflight caching lifetime | Optional configured seconds; not the HTTP object cache TTL |
 | `Access-Control-Allow-Private-Network` | Private-network access permission | Removed by active CORS ownership; no generation option |
 | `Access-Control-Request-Private-Network` | Private-network preflight request | No dedicated permission policy; do not infer private-network access support |

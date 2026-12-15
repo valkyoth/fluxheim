@@ -59,7 +59,7 @@ corrections and qualification; a table entry is not release approval.
 | gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
 | Request header forwarding and mutation | Limited | [Request headers and identity limitations](docs/guides/request-headers.md) |
 | Response headers, browser policy and redirect/cookie rewriting | Limited | [Response headers and current limits](docs/guides/response-headers.md) |
-| CORS origin allowlists and local preflights | Limited | [CORS and current wildcard limits](docs/guides/cors.md) |
+| CORS origin allowlists and local preflights | ✅ | [CORS policy and examples](docs/guides/cors.md) |
 | External authorization subrequests | Limited | [Authorization and current security limits](docs/guides/external-authorization.md) |
 | Opt-in traffic mirroring | Limited | [Bodyless requests, header forwarding and sampling](docs/guides/traffic-mirroring.md) |
 | PROXY protocol v1/v2 receive and HTTP/1 origin send | ✅ | [HTTP and HTTPS setup](docs/guides/proxy-protocol.md) |

@@ -58,12 +58,78 @@ fn cors_documented_limits_and_invalid_values_are_rejected() {
 }
 
 #[test]
-fn cors_wildcard_tokens_currently_pass_config_validation() {
+fn cors_requires_explicit_methods_and_request_headers_at_every_scope() {
+    for credentials in [false, true] {
+        for field in ["allow_methods", "allow_headers"] {
+            for scope in ["global", "vhost", "route"] {
+                for mixed in [false, true] {
+                    let mut config = recipe();
+                    let _root = crate::config::tests::prepare_guide_process_paths(&mut config);
+                    config.headers.cors.allow_credentials = credentials;
+                    let mut values = vec!["*".to_owned()];
+                    if mixed {
+                        values.push(
+                            if field == "allow_methods" {
+                                "POST"
+                            } else {
+                                "authorization"
+                            }
+                            .into(),
+                        );
+                    }
+                    if scope == "global" {
+                        if field == "allow_methods" {
+                            config.headers.cors.allow_methods = values;
+                        } else {
+                            config.headers.cors.allow_headers = values;
+                        }
+                    } else {
+                        let vhost = &mut config.vhosts[0];
+                        let cors = if scope == "vhost" {
+                            &mut vhost.headers.cors
+                        } else {
+                            &mut vhost.routes[0].headers.cors
+                        };
+                        if field == "allow_methods" {
+                            cors.allow_methods = Some(values);
+                        } else {
+                            cors.allow_headers = Some(values);
+                        }
+                    }
+                    let message = config.validate().unwrap_err().to_string();
+                    assert!(
+                        message.contains(field) && message.contains("explicit"),
+                        "{message}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cors_exposure_is_separate_from_request_admission_and_checks_inheritance() {
     let mut config = recipe();
-    let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
+    let _root = crate::config::tests::prepare_guide_process_paths(&mut config);
     config.headers.cors.allow_credentials = false;
-    config.headers.cors.allow_methods = vec!["*".into()];
-    config.headers.cors.allow_headers = vec!["*".into()];
+    config.headers.cors.allow_methods.push("MY-VERB".into());
     config.headers.cors.expose_headers = vec!["*".into()];
     config.validate().unwrap();
+
+    config.vhosts[0].headers.cors.allow_credentials = Some(true);
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("expose_headers")
+    );
+    config.vhosts[0].headers.cors.expose_headers = Some(vec!["x-result".into()]);
+    config.validate().unwrap();
+    config.vhosts[0].routes[0].headers.cors.expose_headers = Some(vec!["*".into()]);
+    assert!(config.validate().is_err());
+    config.vhosts[0].routes[0].headers.cors.allow_credentials = Some(false);
+    config.validate().unwrap();
+    config.vhosts[0].routes[0].headers.cors.expose_headers = Some(vec!["*".into(), "x-id".into()]);
+    assert!(config.validate().is_err());
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded loopback proof of the CORS recipe, ownership and open contract gaps."""
+"""Bounded loopback proof of the CORS recipe, ownership and cache variation."""
 
 from contextlib import contextmanager
 import argparse
@@ -63,6 +63,7 @@ def origin():
         do_OPTIONS = do_GET
         do_HEAD = do_GET
         do_DELETE = do_GET
+        do_PROPFIND = do_GET
 
         def log_message(self, *_args):
             pass
@@ -276,6 +277,17 @@ max_size_bytes = "8MiB"
             assert len(hits) == before + 1
 
 
+def rejected_policy(source, field):
+    with private_fixture(fixture_parent(False)) as directory:
+        config = directory / "fluxheim.toml"
+        config.write_text(source)
+        result = subprocess.run(
+            [str(ROOT / "target/debug/fluxheim"), "--config", str(config), "--validate-config"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=20, text=True,
+        )
+        assert result.returncode != 0 and field in result.stderr and "explicit" in result.stderr, result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", action="store_true", help="also check cache hits")
@@ -324,11 +336,20 @@ def main():
         for field, original in (("allow_headers", '["authorization", "content-type", "x-request-id"]'),
                                  ("allow_methods", '["GET", "HEAD", "POST"]')):
             stars = replace_once(source, f"{field} = {original}", f'{field} = ["*"]')
-            stars = replace_once(stars, "allow_credentials = true", "allow_credentials = false")
-            with gateway(stars, upstream) as port:
-                # documented contract: accepted wildcard is compared as a literal token.
-                assert preflight(port)[0] == 403
-        print("CORS: wildcard-token limitations reproduced: ok")
+            rejected_policy(stars, field)
+            rejected_policy(replace_once(stars, "allow_credentials = true",
+                                         "allow_credentials = false"), field)
+        expose = replace_once(source, 'expose_headers = ["x-request-id"]', 'expose_headers = ["*"]')
+        rejected_policy(expose, "expose_headers")
+        expose = replace_once(expose, "allow_credentials = true", "allow_credentials = false")
+        expose = replace_once(expose, '["GET", "HEAD", "POST"]', '["GET", "HEAD", "POST", "PROPFIND"]')
+        with gateway(expose, upstream) as port:
+            assert preflight(port, method="PROPFIND", headers="Authorization")[0] == 204
+            assert preflight(port, method="PROPFIND", headers="X-Unknown")[0] == 403
+            status, fields, _ = request(port, "PROPFIND")
+            assert status == 200 and fields["access-control-expose-headers"] == "*"
+            assert fields["access-control-allow-origin"] == APP
+        print("CORS: explicit request allowlists, custom verb and response exposure: ok")
 
 
 if __name__ == "__main__":

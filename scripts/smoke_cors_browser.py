@@ -78,6 +78,7 @@ def preflight():
 def public_cache():
     config = replace_once(EXAMPLE.read_text(), APP, "*")
     config = replace_once(config, "allow_credentials = true", "allow_credentials = false")
+    config = replace_once(config, 'expose_headers = ["x-request-id"]', 'expose_headers = ["*"]')
     with page() as (_, run), origin() as (upstream, hits), gateway(config, upstream) as port:
         run("""
             (async () => {
@@ -87,6 +88,8 @@ def public_cache():
                 const body = await response.text();
                 if (mode === 'cors' && (response.status !== 200 || body.trim() !== 'cors fixture'))
                   throw Error('missing CORS response');
+                if (mode === 'cors' && response.headers.get('x-request-id') !== 'fixture')
+                  throw Error('missing exposed response field');
                 if (mode === 'no-cors' && response.type !== 'opaque') throw Error('expected opaque');
               };
               for (const [path, first, second] of [['/plain-first', 'no-cors', 'cors'],

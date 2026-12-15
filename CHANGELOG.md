@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Reject `*` in CORS `allow_methods` and `allow_headers`; list names explicitly.
+  `expose_headers` permits a lone `*` only without credentials. See the
+  [migration examples](docs/guides/cors.md#migrating-wildcard-lists).
+
 - Vary wildcard CORS replies on Origin even when no permission is emitted.
   Invalidate old downstream cache entries to pick up the corrected metadata.
 

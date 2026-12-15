@@ -57,6 +57,13 @@ impl CorsPolicyConfig {
         if self.enabled && (self.allow_origins.is_empty() || self.allow_methods.is_empty()) {
             return Err(ConfigError::InvalidResponseHeaderValue { field });
         }
+        validate_list_wildcards(
+            field,
+            &self.allow_methods,
+            &self.allow_headers,
+            &self.expose_headers,
+            self.allow_credentials,
+        )?;
         let wildcard = self.allow_origins.iter().any(|origin| origin == "*");
         if (wildcard && self.allow_origins.len() != 1)
             || (wildcard && self.allow_credentials)
@@ -150,6 +157,13 @@ impl CorsPolicyOverlayConfig {
         {
             return Err(ConfigError::InvalidResponseHeaderValue { field });
         }
+        validate_list_wildcards(
+            field,
+            self.allow_methods.as_deref().unwrap_or_default(),
+            self.allow_headers.as_deref().unwrap_or_default(),
+            self.expose_headers.as_deref().unwrap_or_default(),
+            self.allow_credentials == Some(true),
+        )?;
         if let Some(origins) = &self.allow_origins {
             let wildcard = origins.iter().any(|origin| origin == "*");
             if (wildcard && origins.len() != 1)
@@ -181,6 +195,28 @@ impl CorsPolicyOverlayConfig {
         }
         Ok(())
     }
+}
+
+fn validate_list_wildcards(
+    field: &'static str,
+    methods: &[String],
+    headers: &[String],
+    exposed: &[String],
+    credentials: bool,
+) -> Result<(), ConfigError> {
+    for (list, values) in [("allow_methods", methods), ("allow_headers", headers)] {
+        if values.iter().any(|value| value == "*") {
+            return Err(ConfigError::InvalidCorsWildcard { field, list });
+        }
+    }
+    // Exposure is serialized for the browser, never used to admit a request.
+    if (credentials || exposed.len() != 1) && exposed.iter().any(|name| name == "*") {
+        return Err(ConfigError::InvalidCorsWildcard {
+            field,
+            list: "expose_headers",
+        });
+    }
+    Ok(())
 }
 
 pub fn valid_cors_origin(origin: &str) -> bool {
