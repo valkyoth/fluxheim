@@ -83,10 +83,14 @@ impl UdpProxyApp {
             return Ok(());
         }
 
-        let mut response = vec![0u8; self.max_datagram_bytes.saturating_add(1)];
-        let len = budget
-            .run(Phase::Receive, socket.recv(&mut response))
-            .await?;
+        let mut response = self.receive_buffer();
+        let size = budget.run(Phase::Receive, socket.recv(&mut response)).await;
+        #[cfg(windows)]
+        let size = match size {
+            Err(error) if super::oversized_receive(&error) => Ok(response.len()),
+            other => other,
+        };
+        let len = size?;
         if len > self.max_datagram_bytes {
             self.record_drop("oversized_upstream");
             return Err(io::Error::new(

@@ -27,6 +27,12 @@ use state::{
     udp_error_counts_for_passive_health, udp_log_millis, upstream_bind_addr,
 };
 
+#[cfg(windows)]
+fn oversized_receive(error: &std::io::Error) -> bool {
+    const WSAEMSGSIZE: i32 = 10040;
+    error.raw_os_error() == Some(WSAEMSGSIZE)
+}
+
 struct UdpProxyApp {
     name: Arc<str>,
     mode: UdpRouteMode,
@@ -125,6 +131,12 @@ impl UdpProxyApp {
             last_ejection_log_millis: AtomicU64::new(0),
             suppressed_ejection_logs: AtomicUsize::new(0),
         })
+    }
+
+    // The configuration caps payloads at 65,507. On platforms that truncate
+    // receives, the sentinel byte distinguishes an exact fit from a prefix.
+    fn receive_buffer(&self) -> Vec<u8> {
+        vec![0; self.max_datagram_bytes.saturating_add(1)]
     }
 
     fn acquire_session_slot(&self, source: IpAddr) -> Result<UdpSessionSlot, UdpAcquireError> {

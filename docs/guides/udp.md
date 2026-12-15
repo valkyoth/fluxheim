@@ -167,18 +167,18 @@ Choose a total budget at least as large as the phase timeout. There is no
 persistent UDP session to expire. TCP stream and PHP idle settings are unchanged.
 
 `max_datagram_bytes` caps each inbound packet and each reply, not the sum of
-bytes across an exchange or route. Oversized input is normally dropped before
+bytes across an exchange or route. Oversized input is dropped before
 upstream contact; oversized replies are dropped without notifying the client.
 The default is 4096. Smaller application-appropriate limits reduce exposure;
 the request/response recipe chooses 1232, not a guarantee against fragmentation.
 
-**Current limitation:** at the maximum configured cap of 65507, Linux IPv6
-can deliver a larger packet into the fixed 65507-byte receive buffer. The runtime
-sees the truncated length equal to the cap and forwards it. The live test sends
-65508 bytes and the origin receives 65507. This violates whole-datagram/drop
-semantics. Until fixed, keep the cap **below 65507**, preferably far below it;
-do not treat truncated packets as validated application messages. Upstream
-reply buffering separately reserves cap-plus-one to detect over-limit replies.
+The limit is inclusive: at `max_datagram_bytes = 1232`, a 1232-byte
+packet passes the size check and a 1233-byte packet is discarded, never
+shortened. This applies in both directions, including at the maximum cap of
+65507. An empty datagram is valid. Fluxheim reserves one additional byte
+when receiving, or treats a socket's message-too-large error as a drop.
+This does not raise OS send limits or guarantee that the network can carry
+a packet without loss.
 
 ## Response Rate And Exposure
 
@@ -226,7 +226,7 @@ Timeout values are integer seconds. Options with defaults may be omitted.
 | `upstream_aliases` | Empty | Plural only; one per upstream, unique ignoring ASCII case; 1..64 ASCII letters/digits/dot/underscore/dash |
 | `datagram_timeout_secs` | `30` | 1..86400; total lifetime per datagram |
 | `response_timeout_secs` | `3` | 1..86400 and at most the datagram timeout; separate setup/receive budgets |
-| `max_datagram_bytes` | `4096` | 1..65507 per packet; avoid maximum until the documented limitation is fixed |
+| `max_datagram_bytes` | `4096` | 1..65507 inclusive per request or reply; larger packets are dropped |
 | `max_sessions` | `4096` | 0..1000000 in-flight datagrams per route; zero unlimited |
 | `max_sessions_per_source` | `64` | 0..1000000 per source IP; zero unlimited |
 | `max_responses_per_source_per_second` | `256` | 0..1000000 replies/source/epoch second; zero unlimited |
@@ -293,13 +293,14 @@ sh scripts/smoke_udp_proxy.sh
 ```
 
 The guide smoke uses only loopback sockets and the trusted local binary. It
-requires working IPv6 for the maximum-size characterization and fails rather
+requires working Linux IPv6 loopback for the maximum-size test and fails rather
 than silently skipping that proof. It verifies raw request/response, one-way
 delivery, zero-length packets, migration errors, late replies, selection, caps,
 passive ejection, rate-window recovery and metrics. Use `--exchanges-only` for
-the portable forwarding and timeout checks without the maximum-size fixture.
+the portable forwarding, timeout and small-cap checks on Linux, macOS or
+Windows without requiring the OS to send maximum-size packets.
 It does not run a real DNS resolver or qualify QUIC, production load, public
-reflection resistance, Windows/macOS or container networking.
+reflection resistance or deployment network policy.
 
 Known-defect assertions describe today's behavior, not a successful fix. Follow
 the [coverage ledger](../reference/documentation-coverage.md) and

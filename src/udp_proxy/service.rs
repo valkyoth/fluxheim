@@ -10,8 +10,6 @@ use fluxheim_common::FluxError;
 
 use super::{UdpAcquireError, UdpProxyApp};
 
-const UDP_RECEIVE_BUFFER_BYTES: usize = 65_507;
-
 pub(crate) fn udp_background_services_from_config(
     config: &Config,
 ) -> io::Result<Vec<crate::background::FluxBackgroundService<UdpProxyTask>>> {
@@ -82,7 +80,7 @@ impl UdpProxyTask {
                 return;
             }
         };
-        let mut buffer = vec![0u8; UDP_RECEIVE_BUFFER_BYTES];
+        let mut buffer = app.receive_buffer();
         loop {
             if shutdown.is_shutdown() {
                 break;
@@ -102,7 +100,7 @@ impl UdpProxyTask {
                                 app.log_dropped_datagram(
                                     source,
                                     "oversized downstream datagram",
-                                    format_args!("{} bytes > {}", len, app.max_datagram_bytes),
+                                    format_args!("more than {} bytes", app.max_datagram_bytes),
                                 );
                                 continue;
                             }
@@ -138,6 +136,10 @@ impl UdpProxyTask {
                                 let _slot = slot;
                                 app.process_datagram(socket, listener_local, source, payload, received_at).await;
                             });
+                        }
+                        #[cfg(windows)]
+                        Err(error) if super::oversized_receive(&error) => {
+                            app.record_drop("oversized_downstream");
                         }
                         Err(error) => {
                             log::warn!(
@@ -194,3 +196,7 @@ impl FluxBackgroundTask for UdpProxyTask {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "size_tests.rs"]
+mod size_tests;

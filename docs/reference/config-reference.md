@@ -424,9 +424,8 @@ passive_health_ejection_secs = 10
 - `max_datagram_bytes` must be between 1 and 65507. Route examples should use
   smaller protocol-aware values where possible, such as 1232 bytes for DNS over
   UDP deployments that want conservative fragmentation behavior.
-  Until the documented limitation / the local follow-up is fixed, keep the cap below 65507: a larger
-  Linux IPv6 datagram can be truncated to that buffer size and forwarded at
-  the maximum cap instead of dropped.
+  A packet exactly at the limit is accepted by the size check; larger
+  requests and replies are discarded in full, including on IPv6.
 - `max_sessions` defaults to `4096`. `max_sessions = 0` means unlimited for
   that UDP route. Non-zero values are capped at 1000000.
   Unlimited also currently stops active counting, making the active-session

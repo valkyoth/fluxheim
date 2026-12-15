@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Enforce `max_datagram_bytes` on complete UDP requests and replies, including
+  IPv6 packets larger than the maximum route cap. Never forward a truncated prefix.
+
 - Replace the unused beta UDP `idle_timeout_secs` with `datagram_timeout_secs`
   (default 30 seconds). Remove or rename the old key in `[[udp.routes]]` before
   upgrading. The new deadline covers receipt through reply, including sends.

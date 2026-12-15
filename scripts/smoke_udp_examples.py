@@ -302,32 +302,36 @@ def response_rate(source):
     print("UDP: downstream response-rate cap and next-window recovery: ok")
 
 
-def ipv6_size_gap(source):
-    # This qualification requires real IPv6; do not silently pass without it.
-    configured = replace_once(source, "max_datagram_bytes = 1232", "max_datagram_bytes = 65507")
-    with datagram(True) as backend, datagram(True) as client:
-        with gateway(configured, backend.getsockname()[1], ipv6=True) as (address, _):
-            client.sendto(b"e" * 65507, address)
-            payload, peer = backend.recvfrom(65535)
-            assert payload == b"e" * 65507
-            backend.sendto(b"exact", peer)
-            assert client.recvfrom(65535)[0] == b"exact"
-            client.sendto(b"x" * 65508, address)
-            payload, peer = backend.recvfrom(65535)
-            assert payload == b"x" * 65507, len(payload)
-            backend.sendto(b"truncated", peer)
-            assert client.recvfrom(65535)[0] == b"truncated"
-        smaller = replace_once(configured, "max_datagram_bytes = 65507", "max_datagram_bytes = 65506")
-        with gateway(smaller, backend.getsockname()[1], ipv6=True) as (address, port):
-            client.sendto(b"x" * 65508, address)
-            silent(backend)
-            assert 'reason="oversized_downstream"' in metrics(port)
-            client.sendto(b"recovered", address)
-            payload, peer = backend.recvfrom(65535)
-            assert payload == b"recovered"
-            backend.sendto(b"ok", peer)
-            assert client.recvfrom(65535)[0] == b"ok"
-    print("UDP: documented contract oversized IPv6 packet forwarded as a truncated datagram: reproduced")
+def size_boundaries(source, maximum):
+    # IPv4 cannot send more than 65507. Linux IPv6 loopback is the required
+    # max+1 proof. Portable runs still exercise OS truncation at smaller caps.
+    cap = 65507 if maximum else 31
+    for ipv6 in (False, True):
+        oversized = ([65508, 65520] if ipv6 else []) if maximum else [32, 4096]
+        for recipe, original, reply in ((source, 1232, True), (syslog_recipe(), 8192, False)):
+            configured = replace_once(recipe, f"max_datagram_bytes = {original}",
+                                      f"max_datagram_bytes = {cap}")
+            with datagram(ipv6) as backend, datagram(ipv6) as client:
+                with gateway(configured, backend.getsockname()[1], ipv6) as (address, port):
+                    for length in oversized:
+                        assert client.sendto(b"x" * length, address) == length
+                        silent(backend)
+                        assert 'reason="oversized_downstream"' in metrics(port)
+                        if reply:
+                            client.sendto(b"response", address)
+                            payload, peer = backend.recvfrom(65535)
+                            assert payload == b"response"
+                            assert backend.sendto(b"z" * length, peer) == length
+                            silent(client)
+                            assert 'reason="oversized_upstream"' in metrics(port)
+                    for length in (cap - 1, cap, 1, 0):
+                        assert client.sendto(b"q" * length, address) == length
+                        payload, peer = backend.recvfrom(65535)
+                        assert payload == b"q" * length, len(payload)
+                        if reply:
+                            backend.sendto(b"a" * length, peer)
+                            assert client.recvfrom(65535)[0] == b"a" * length
+    print(f"UDP: IPv4/IPv6 whole datagrams at cap {cap}, both modes and recovery: ok")
 
 
 def main():
@@ -341,9 +345,10 @@ def main():
     limits(source)
     health(source)
     response_rate(source)
+    size_boundaries(source, False)
     if not args.exchanges_only:
         gauge_gap(source)
-        ipv6_size_gap(source)
+        size_boundaries(source, True)
 
 
 if __name__ == "__main__":
