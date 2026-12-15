@@ -9,7 +9,7 @@ There are two independent settings:
 
 | Direction | Setting | Current HTTP implementation |
 | --- | --- | --- |
-| Load balancer to Fluxheim | `server.proxy_protocol = "v1"` or `"v2"` | Required preamble on plaintext HTTP listeners, direct peer must be trusted |
+| Load balancer to Fluxheim | `server.proxy_protocol = "v1"` or `"v2"` | Required before plaintext HTTP or TLS; direct peer must be trusted |
 | Fluxheim to origin | `proxy.upstream_proxy_protocol = "v1"` or `"v2"` | Native HTTP/1 origin only; emitted before HTTP or outbound TLS |
 
 Both default to `off`. Enabling one does not automatically enable the other.
@@ -18,21 +18,29 @@ route-local `trusted_proxies` and `upstream_proxy_protocol` policies; see the
 [TCP stream guide](tcp-streams.md). Do not infer their
 TLS combinations from HTTP proxy support.
 
-## Important HTTPS Limitation
+## HTTPS Behind A Load Balancer
 
-**Current limitation:** Server-level
-PROXY configuration is carried into the HTTPS listener plan but not consumed
-by the native TLS dispatch. A real rustls listener accepts direct TLS from a
-peer outside the configured PROXY trust list without a preamble. Conversely, a
-load balancer sending a PROXY preamble before TLS is not handled by that path.
+For TLS passthrough, add these settings to the existing `[server]` section
+of your [HTTPS configuration](tls.md). Replace the example address with the
+load balancer's backend address and configure it to send PROXY v2.
 
-Do not rely on `server.proxy_protocol` or its trusted-peer check to restrict an
-HTTPS listener today. Independently firewall backend access. Until corrected,
-use an already-qualified edge arrangement, such as trusted TLS termination
-followed by private HTTP with PROXY enabled. This limitation is not permission
-to expose a backend directly or to trust arbitrary forwarded headers. OpenSSL
-has the same dispatch omission by source inspection; its dedicated live
-qualification remains required.
+```toml
+[server]
+proxy_protocol = "v2"
+trusted_proxies = ["192.0.2.10"]
+```
+
+The order on the wire is TCP, PROXY, TLS, then HTTP/1.1 or HTTP/2. Rustls
+and OpenSSL read the preamble once per connection, before the TLS handshake.
+All streams on that connection share the asserted client address. Do not
+multiplex different clients over one such connection. The preamble is outside
+TLS; restrict network access to the load balancer. The usual certificate
+and client-authentication settings still apply.
+
+**Upgrading:** older HTTPS listeners ignored this setting. Check every
+listener and health probe before enabling it. Direct TLS without a preamble
+now fails, even from a trusted address. Leave the setting `off` if clients
+connect directly or the load balancer cannot supply the preamble.
 
 ## Local End-To-End Recipe
 
@@ -99,7 +107,7 @@ input TLVs are forwarded.
 Origin HTTP/1 idle pooling is disabled when PROXY is enabled: one connection's
 client identity must not leak into another client's request. For HTTP-origin
 TLS, the preamble is written on TCP before the TLS handshake, with normal
-verification afterward. That support does not imply inbound HTTPS PROXY support.
+verification afterward. The inbound and outbound versions need not match.
 
 ## Troubleshooting
 

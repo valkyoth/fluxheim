@@ -32,7 +32,7 @@ def generate(root, name, names, client=False):
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / f"{name}.pem").read_text())).digest()
 
 
-def exchange(root, port, host, version, protocols, client=None, send_http=True):
+def exchange(root, port, host, version, protocols, client=None, send_http=True, *, prefix=b""):
     context = ssl.create_default_context(cafile=str(root / "server-trust.pem"))
     context.minimum_version = version
     context.maximum_version = version
@@ -40,6 +40,8 @@ def exchange(root, port, host, version, protocols, client=None, send_http=True):
     if client:
         context.load_cert_chain(root / f"{client}.pem", root / f"{client}-key.pem")
     with socket.create_connection(("127.0.0.1", port), timeout=3) as tcp:
+        if prefix:
+            tcp.sendall(prefix)
         with context.wrap_socket(tcp, server_hostname=host) as stream:
             selected = stream.selected_alpn_protocol()
             fingerprint = hashlib.sha256(stream.getpeercert(binary_form=True)).digest()

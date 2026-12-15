@@ -16,10 +16,6 @@ use crate::DownstreamHttp2Policy;
 use crate::native_http1::{NativeTlsHttp2Dispatch, serve_native_http1_and_http2_openssl_listener};
 #[cfg(feature = "tls-rustls-backend")]
 use crate::native_http1::{NativeTlsHttp2Dispatch, serve_native_http1_and_http2_rustls_listener};
-#[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
-use crate::serve_native_http1_openssl_listener;
-#[cfg(feature = "tls-rustls-backend")]
-use crate::serve_native_http1_rustls_listener;
 use crate::{
     ListenerProtocol, NativeHttp1Error, NativeHttp1HostRouter, NativeHttp1HostRouterConfigError,
     NativeHttp1ReloadableRouter, NativeHttp1RouterReloadHandle, NativeRequestBodyBudget,
@@ -384,31 +380,21 @@ impl NativeHttp1ProxyRuntime {
                         };
                         let (http1_allowed, http2_allowed) =
                             native_tls_alpn_protocols(tls_alpn_policy);
-                        if http2_allowed {
-                            let h2_dispatch = NativeTlsHttp2Dispatch {
-                                policy: http2_policy,
-                                http1_allowed,
-                                http2_allowed,
-                            };
-                            serve_native_http1_and_http2_rustls_listener(
-                                listener.listener,
-                                policy,
-                                rustls_config,
-                                h2_dispatch,
-                                router,
-                                shutdown_wait(shutdown),
-                            )
-                            .await
-                        } else {
-                            serve_native_http1_rustls_listener(
-                                listener.listener,
-                                policy,
-                                rustls_config,
-                                router,
-                                shutdown_wait(shutdown),
-                            )
-                            .await
-                        }
+                        let h2_dispatch = NativeTlsHttp2Dispatch {
+                            policy: http2_policy,
+                            http1_allowed,
+                            http2_allowed,
+                        };
+                        serve_native_http1_and_http2_rustls_listener(
+                            listener.listener,
+                            policy,
+                            rustls_config,
+                            h2_dispatch,
+                            proxy_protocol,
+                            router,
+                            shutdown_wait(shutdown),
+                        )
+                        .await
                     }
                     #[cfg(all(
                         not(feature = "tls-rustls-backend"),
@@ -422,31 +408,21 @@ impl NativeHttp1ProxyRuntime {
                         };
                         let (http1_allowed, http2_allowed) =
                             native_tls_alpn_protocols(tls_alpn_policy);
-                        if http2_allowed {
-                            let h2_dispatch = NativeTlsHttp2Dispatch {
-                                policy: http2_policy,
-                                http1_allowed,
-                                http2_allowed,
-                            };
-                            serve_native_http1_and_http2_openssl_listener(
-                                listener.listener,
-                                policy,
-                                openssl_acceptor,
-                                h2_dispatch,
-                                router,
-                                shutdown_wait(shutdown),
-                            )
-                            .await
-                        } else {
-                            serve_native_http1_openssl_listener(
-                                listener.listener,
-                                policy,
-                                openssl_acceptor,
-                                router,
-                                shutdown_wait(shutdown),
-                            )
-                            .await
-                        }
+                        let h2_dispatch = NativeTlsHttp2Dispatch {
+                            policy: http2_policy,
+                            http1_allowed,
+                            http2_allowed,
+                        };
+                        serve_native_http1_and_http2_openssl_listener(
+                            listener.listener,
+                            policy,
+                            openssl_acceptor,
+                            h2_dispatch,
+                            proxy_protocol,
+                            router,
+                            shutdown_wait(shutdown),
+                        )
+                        .await
                     }
                     #[cfg(all(
                         not(feature = "tls-rustls-backend"),

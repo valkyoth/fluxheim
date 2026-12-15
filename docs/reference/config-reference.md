@@ -192,11 +192,10 @@ Notes:
   prefixes broader than `/29`, and unspecified addresses are rejected.
 - `proxy_protocol` defaults to `off`. Set it to `v1` or `v2` only on listeners reached
   exclusively through trusted load balancers or edge proxies that send HAProxy
-  PROXY protocol before HTTP bytes. Fluxheim requires `server.trusted_proxies`
-  and the native plaintext HTTP listener rejects direct peers outside that
-  list before reading the preamble. **Native HTTPS currently bypasses this
-  configured preamble/trust path**; do not depend on it to
-  restrict HTTPS access. See the [PROXY guide](../guides/proxy-protocol.md).
+  PROXY protocol before HTTP bytes or the TLS handshake. Fluxheim requires
+  `server.trusted_proxies` and rejects direct peers outside that list before
+  reading the preamble. This includes HTTPS health checks. See the
+  [PROXY guide](../guides/proxy-protocol.md).
   Stream listeners have separate route-local policies. The v2 parser supports TCP4/TCP6 and
   LOCAL/UNSPEC frames, skips bounded TLV payloads, and rejects unsupported
   address families, oversized v1/v2 input, or a v2 payload whose byte length

@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- [PROXY protocol](docs/guides/proxy-protocol.md) now applies before TLS
+  on HTTPS listeners as well as before plaintext HTTP. When enabled, all
+  load balancers and health checks must send the configured preamble from
+  a trusted address. Direct TLS deployments should keep the default `off`.
+
 - [WebSocket proxying](docs/guides/websocket.md) now returns bounded origin
   rejections instead of closing without a reply. Handshakes require a valid
   key, matching accept and an offered subprotocol if selected. Extension

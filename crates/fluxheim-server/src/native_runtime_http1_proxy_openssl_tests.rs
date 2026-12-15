@@ -5,6 +5,9 @@ use tokio::net::TcpStream;
 use crate::native_runtime_http1_proxy_tests::upstream_response;
 use crate::{NativeHttp1ProxyRuntime, ServerPlan};
 
+#[path = "native_tls_proxy_protocol_contract_tests.rs"]
+mod proxy_protocol_contract_tests;
+
 struct TemporaryCertificate {
     _temp: tempfile::TempDir,
     _cert_file: tempfile::NamedTempFile,
@@ -52,6 +55,14 @@ fn temporary_localhost_certificate() -> TemporaryCertificate {
 }
 
 async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String) -> String {
+    downstream_tls_get_with_preamble(proxy, certificate_pem, &[]).await
+}
+
+async fn downstream_tls_get_with_preamble(
+    proxy: std::net::SocketAddr,
+    certificate_pem: String,
+    prefix: &[u8],
+) -> String {
     use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
     use openssl::x509::{X509, store::X509StoreBuilder};
     use tokio_openssl::SslStream;
@@ -64,7 +75,8 @@ async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String
     connector.set_verify(SslVerifyMode::PEER);
     let connector = connector.build();
 
-    let tcp = TcpStream::connect(proxy).await.unwrap();
+    let mut tcp = TcpStream::connect(proxy).await.unwrap();
+    tcp.write_all(prefix).await.unwrap();
     let ssl = connector
         .configure()
         .unwrap()
@@ -80,6 +92,14 @@ async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String
 }
 
 async fn downstream_tls_h2_get(proxy: std::net::SocketAddr, certificate_pem: String) -> String {
+    downstream_tls_h2_get_with_preamble(proxy, certificate_pem, &[]).await
+}
+
+async fn downstream_tls_h2_get_with_preamble(
+    proxy: std::net::SocketAddr,
+    certificate_pem: String,
+    prefix: &[u8],
+) -> String {
     use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
     use openssl::x509::{X509, store::X509StoreBuilder};
     use tokio_openssl::SslStream;
@@ -93,7 +113,8 @@ async fn downstream_tls_h2_get(proxy: std::net::SocketAddr, certificate_pem: Str
     connector.set_alpn_protos(b"\x02h2").unwrap();
     let connector = connector.build();
 
-    let tcp = TcpStream::connect(proxy).await.unwrap();
+    let mut tcp = TcpStream::connect(proxy).await.unwrap();
+    tcp.write_all(prefix).await.unwrap();
     let ssl = connector
         .configure()
         .unwrap()

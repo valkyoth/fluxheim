@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded local protocol recipes and explicit current-behavior characterizations."""
 
+import argparse
 from contextlib import contextmanager
 import http.client
 from pathlib import Path
@@ -15,7 +16,7 @@ import threading
 import time
 
 from smoke_geoip_examples import replace_once
-from smoke_tls_examples import generate, exchange, run_case
+from smoke_tls_examples import generate, exchange, rejected, run_case
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/proxy"
@@ -142,6 +143,9 @@ def websocket_request(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("rustls", "openssl"), default="rustls")
+    args = parser.parse_args()
     parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")], text=True, timeout=10).strip()
     with tempfile.TemporaryDirectory(prefix="protocol-guides-", dir=parent) as directory:
         root = Path(directory)
@@ -181,12 +185,27 @@ def main():
         (root / "site/index.html").write_bytes(b"tls-guide-ok\n")
         generate(root, "server", ["site.example.test"])
         (root / "server-trust.pem").write_bytes((root / "server.pem").read_bytes())
-        source = (ROOT / "examples/tls/static.toml").read_text()
-        source = replace_once(source, '[server]', '[server]\ntrusted_proxies = ["192.0.2.10"]\nproxy_protocol = "v1"')
-        # documented contract: TLS directly accepts an untrusted peer without a preamble.
-        run_case(root, "rustls", "PROXY-on HTTPS currently accepts direct TLS", source,
-                 lambda port: exchange(root, port, "site.example.test", ssl.TLSVersion.TLSv1_3, ["http/1.1"]))
-    print("protocol guides: WebSocket echo/rejection, PROXY v1/v2 trust/forwarding, HTTPS mismatch: ok")
+        static = (ROOT / "examples/tls/static.toml").read_text()
+        for version in ("v1", "v2"):
+            source = replace_once(static, '[server]', f'[server]\ntrusted_proxies = ["127.0.0.1"]\nproxy_protocol = "{version}"')
+
+            def checks(port, *, mode=version, trusted=True):
+                def connect(prefix):
+                    return exchange(root, port, "site.example.test", ssl.TLSVersion.TLSv1_3,
+                                    ["http/1.1"], prefix=prefix)
+
+                rejected(lambda: connect(b""))
+                if trusted:
+                    rejected(lambda: connect(preamble("v2" if mode == "v1" else "v1", port)))
+                    assert connect(preamble(mode, port))[0] == "http/1.1"
+                else:
+                    rejected(lambda: connect(preamble(mode, port)))
+
+            run_case(root, args.backend, f"trusted PROXY {version} before TLS", source, checks)
+            untrusted = replace_once(source, 'trusted_proxies = ["127.0.0.1"]', 'trusted_proxies = ["192.0.2.10"]')
+            run_case(root, args.backend, f"untrusted PROXY {version} before TLS", untrusted,
+                     lambda port: checks(port, trusted=False))
+    print("protocol guides: WebSocket echo/rejection, PROXY v1/v2 trust/forwarding and HTTPS: ok")
 
 
 if __name__ == "__main__":

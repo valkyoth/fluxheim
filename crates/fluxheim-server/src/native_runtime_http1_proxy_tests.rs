@@ -36,7 +36,9 @@ pub(crate) async fn upstream_response(body: &'static str) -> std::net::SocketAdd
     addr
 }
 
-async fn upstream_assert_client_identity(expected: &'static str) -> std::net::SocketAddr {
+pub(crate) async fn upstream_assert_client_identity(
+    expected: &'static str,
+) -> std::net::SocketAddr {
     #[cfg(feature = "privacy-mode")]
     let _ = expected;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

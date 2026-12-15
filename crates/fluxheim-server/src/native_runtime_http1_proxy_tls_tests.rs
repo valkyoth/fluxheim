@@ -61,6 +61,14 @@ fn temporary_localhost_certificate() -> TemporaryCertificate {
 
 #[cfg(feature = "tls-rustls-backend")]
 async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String) -> String {
+    downstream_tls_get_with_preamble(proxy, certificate_pem, &[]).await
+}
+
+async fn downstream_tls_get_with_preamble(
+    proxy: std::net::SocketAddr,
+    certificate_pem: String,
+    prefix: &[u8],
+) -> String {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
     use rustls::{ClientConfig, RootCertStore};
     use tokio_rustls::TlsConnector;
@@ -75,7 +83,8 @@ async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String
         .with_no_client_auth();
     let connector = TlsConnector::from(std::sync::Arc::new(client_config));
 
-    let tcp = TcpStream::connect(proxy).await.unwrap();
+    let mut tcp = TcpStream::connect(proxy).await.unwrap();
+    tcp.write_all(prefix).await.unwrap();
     let server_name = ServerName::try_from("localhost".to_owned()).unwrap();
     let mut stream = connector.connect(server_name, tcp).await.unwrap();
     stream
@@ -87,6 +96,14 @@ async fn downstream_tls_get(proxy: std::net::SocketAddr, certificate_pem: String
 
 #[cfg(feature = "tls-rustls-backend")]
 async fn downstream_tls_h2_get(proxy: std::net::SocketAddr, certificate_pem: String) -> String {
+    downstream_tls_h2_get_with_preamble(proxy, certificate_pem, &[]).await
+}
+
+async fn downstream_tls_h2_get_with_preamble(
+    proxy: std::net::SocketAddr,
+    certificate_pem: String,
+    prefix: &[u8],
+) -> String {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
     use rustls::{ClientConfig, RootCertStore};
     use tokio_rustls::TlsConnector;
@@ -102,7 +119,8 @@ async fn downstream_tls_h2_get(proxy: std::net::SocketAddr, certificate_pem: Str
     client_config.alpn_protocols = vec![b"h2".to_vec()];
     let connector = TlsConnector::from(std::sync::Arc::new(client_config));
 
-    let tcp = TcpStream::connect(proxy).await.unwrap();
+    let mut tcp = TcpStream::connect(proxy).await.unwrap();
+    tcp.write_all(prefix).await.unwrap();
     let server_name = ServerName::try_from("localhost".to_owned()).unwrap();
     let stream = connector.connect(server_name, tcp).await.unwrap();
     assert_eq!(stream.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));

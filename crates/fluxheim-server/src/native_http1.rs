@@ -353,6 +353,25 @@ where
     }
 }
 
+pub(super) async fn proxy_source_with_timeout<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    proxy_protocol: &ProxyProtocolPolicy,
+    peer_addr: SocketAddr,
+    policy: DownstreamHttp1Policy,
+) -> Result<Option<SocketAddr>, NativeHttp1Error> {
+    timeout(
+        policy.request_head_timeout(),
+        read_proxy_protocol_source(stream, proxy_protocol, peer_addr),
+    )
+    .await
+    .map_err(|_| {
+        NativeHttp1Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "PROXY protocol header timeout",
+        ))
+    })?
+}
+
 pub(super) async fn serve_native_http1_proxy_protocol_connection<S, H>(
     mut stream: S,
     peer_addr: SocketAddr,
@@ -365,17 +384,7 @@ where
     S: NativeHttp1ConnectionIo + 'static,
     H: NativeHttp1Handler,
 {
-    let source = timeout(
-        policy.request_head_timeout(),
-        read_proxy_protocol_source(&mut stream, &proxy_protocol, peer_addr),
-    )
-    .await
-    .map_err(|_| {
-        NativeHttp1Error::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "PROXY protocol header timeout",
-        ))
-    })??;
+    let source = proxy_source_with_timeout(&mut stream, &proxy_protocol, peer_addr, policy).await?;
     let request_context = NativeHttp1RequestContext {
         local_addr,
         effective_client_addr: source,

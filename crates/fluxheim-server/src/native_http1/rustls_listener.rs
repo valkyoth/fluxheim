@@ -25,64 +25,20 @@ where
     H: NativeHttp1Handler,
     F: Future<Output = ()> + Send,
 {
-    let acceptor = TlsAcceptor::from(tls_config);
-    let semaphore = connection_semaphore(policy)?;
-    let mut connections = NativeConnectionTasks::new();
-    let local_addr = listener.local_addr().ok();
-    tokio::pin!(shutdown);
-    loop {
-        tokio::select! {
-            biased;
-            () = &mut shutdown => break,
-            () = connections.join_next(), if !connections.is_empty() => {}
-            accepted = listener.accept() => {
-                let (stream, peer_addr) = accepted?;
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
-                    record(Measurement::ConnectionRejected);
-                    log::warn!(
-                        target: "fluxheim::native_http1",
-                        "HTTPS HTTP/1 connection rejected: listener at capacity; peer={peer_addr}; limit={}",
-                        policy.max_connections());
-                    continue;
-                };
-                let acceptor = acceptor.clone();
-                let handler = handler.clone();
-                connections.spawn(async move {
-                    let handshake = timeout(policy.tls_handshake_timeout(), acceptor.accept(stream)).await;
-                    match handshake {
-                        Ok(Ok(stream)) => {
-                            record(Measurement::TlsHandshake(HandshakeOutcome::Succeeded));
-                            if stream.get_ref().1.alpn_protocol() == Some(b"acme-tls/1") {
-                                return;
-                            }
-                            let mut request_context = native_rustls_request_context(&stream);
-                            request_context.local_addr = local_addr;
-                            let _ = serve_native_http1_connection_with_context(stream, Some(peer_addr), request_context, policy, handler).await;
-                        }
-                        Ok(Err(error)) => {
-                            record(Measurement::TlsHandshake(HandshakeOutcome::Failed));
-                            log::debug!(
-                                target: "fluxheim::native_http1",
-                                "HTTPS HTTP/1 TLS handshake failed; peer={peer_addr}; error={error}"
-                            );
-                        }
-                        Err(_) => {
-                            record(Measurement::TlsHandshake(HandshakeOutcome::Timeout));
-                            log::debug!(
-                                target: "fluxheim::native_http1",
-                                "HTTPS HTTP/1 TLS handshake timed out; peer={peer_addr}; timeout_secs={}",
-                                policy.tls_handshake_timeout().as_secs()
-                            );
-                        }
-                    }
-                    drop(permit);
-                });
-            }
-        }
-    }
-    drop(listener);
-    connections.drain().await;
-    Ok(())
+    serve_native_http1_and_http2_rustls_listener(
+        listener,
+        policy,
+        tls_config,
+        NativeTlsHttp2Dispatch {
+            policy: Default::default(),
+            http1_allowed: true,
+            http2_allowed: false,
+        },
+        crate::ProxyProtocolPolicy::Off,
+        handler,
+        shutdown,
+    )
+    .await
 }
 
 pub async fn serve_native_http1_and_http2_rustls_listener<H, F>(
@@ -90,6 +46,7 @@ pub async fn serve_native_http1_and_http2_rustls_listener<H, F>(
     http1_policy: DownstreamHttp1Policy,
     tls_config: Arc<rustls::ServerConfig>,
     h2_dispatch: NativeTlsHttp2Dispatch,
+    proxy_protocol: crate::ProxyProtocolPolicy,
     handler: Arc<H>,
     shutdown: F,
 ) -> Result<(), NativeHttp1Error>
@@ -108,7 +65,7 @@ where
             () = &mut shutdown => break,
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
-                let (stream, peer_addr) = accepted?;
+                let (mut stream, peer_addr) = accepted?;
                 let Ok(permit) = semaphore.clone().try_acquire_owned() else {
                     record(Measurement::ConnectionRejected);
                     log::warn!(
@@ -119,13 +76,21 @@ where
                 };
                 let acceptor = acceptor.clone();
                 let handler = handler.clone();
+                let proxy_protocol = proxy_protocol.clone();
                 connections.spawn(async move {
+                    let Ok(source) = super::proxy_source_with_timeout(
+                        &mut stream, &proxy_protocol, peer_addr, http1_policy
+                    ).await else {
+                        record(Measurement::ConnectionRejected);
+                        return;
+                    };
                     let handshake = timeout(http1_policy.tls_handshake_timeout(), acceptor.accept(stream)).await;
                     match handshake {
                         Ok(Ok(stream)) => {
                             record(Measurement::TlsHandshake(HandshakeOutcome::Succeeded));
                             let mut request_context = native_rustls_request_context(&stream);
                             request_context.local_addr = local_addr;
+                            request_context.effective_client_addr = source;
                             match stream.get_ref().1.alpn_protocol() {
                                 Some(b"acme-tls/1") => (),
                                 Some(b"h2") if h2_dispatch.http2_allowed => {

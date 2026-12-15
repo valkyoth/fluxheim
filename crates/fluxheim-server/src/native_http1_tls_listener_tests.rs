@@ -88,6 +88,7 @@ async fn challenge_handshake_ends_without_an_application_request() {
                         http1_allowed: true,
                         http2_allowed: true,
                     },
+                    crate::ProxyProtocolPolicy::Off,
                     handler,
                     stop,
                 )
