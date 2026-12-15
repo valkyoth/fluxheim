@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Enforce rate-limit identity budgets across all shards of each policy.
+  Small tables no longer round up. Pressure cleanup waits for idle buckets
+  to refill so it cannot reset a burst or discard reserved capacity.
+
 - Apply IPv4 access and proxy trust rules to equivalent mapped addresses
   on HTTP and TCP streams. Review allowlists before upgrading. Use network
   addresses without padding or host bits. Stream proxy trust lists now allow

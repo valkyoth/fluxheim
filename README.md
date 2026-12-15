@@ -72,7 +72,7 @@ corrections and qualification; a table entry is not release approval.
 | --- | --- | --- |
 | Trusted-proxy-aware IP allow/deny rules | ✅ | [Access policy and dual-stack CIDRs](docs/guides/access-control.md) |
 | GeoIP country and ASN allow/deny rules | ✅ | [GeoIP](docs/guides/geoip.md) |
-| Rate limits, delay mode and concurrency limits | Limited | [Admission, queues and current lifetime/table limits](docs/guides/rate-and-concurrency-limits.md) |
+| Rate limits, delay mode and concurrency limits | Limited | [Identity budgets, queues and handler lifetime](docs/guides/rate-and-concurrency-limits.md) |
 | rustls or OpenSSL TLS backends | ✅ | [HTTPS and TLS](docs/guides/tls.md) |
 | Client certificates, fingerprint rules and upstream mTLS | ✅ | [Fingerprint authorization](docs/guides/access-control.md#require-and-pin-a-client-certificate), [client authentication](docs/guides/tls.md#require-client-certificates-mtls) and [proxy TLS](docs/guides/upstream-tls.md) |
 | FIPS-capable backend build paths | Conditional | [Required provider and deployment evidence](docs/guides/fips.md) |

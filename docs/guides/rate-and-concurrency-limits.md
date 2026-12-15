@@ -11,17 +11,12 @@ They are not distributed quotas, billing counters or application authentication.
 Use [access policy](access-control.md) and application authorization separately.
 TCP stream limits and PHP-pool capacity have separate controls.
 
-Two current limitations matter when sizing a deployment:
+**Current limitation:** HTTP takeover releases concurrency permits before the
+upstream WebSocket handshake/tunnel. Two active tunnels can pass limits of
+one. Ordinary handler permits also end before writing the response downstream;
+they are not a full connection/download-lifetime budget.
 
-- **Current limitation:** `table_max_entries` is rounded across 16 independent shards.
-  A value of 1 currently allows 16 identities, not one. A busy shard can also
-  reject new identities while other shards have spare capacity.
-- **Current limitation:** HTTP takeover releases concurrency permits before the
-  upstream WebSocket handshake/tunnel. Two active tunnels can pass limits of
-  one. Ordinary handler permits also end before writing the response downstream;
-  they are not a full connection/download-lifetime budget.
-
-Commits 70 and 71 track these corrections. Do not treat these settings as a
+Do not treat these settings as a
 complete connection or memory ceiling. Keep independently qualified listener,
 upstream and deployment-level resource controls in place.
 
@@ -68,7 +63,7 @@ The fields are identical under `[vhosts.rate_limit]` and
 | `requests_per_second` | `0` | Refill rate; must be an integer from 1 to 1,000,000 when enabled. |
 | `burst` | `0` | Bucket capacity, not extra requests added to the rate. Zero uses requests_per_second; otherwise 1 to 1,000,000. New buckets start full. |
 | `status` | `429` | HTTP rejection code; any integer 400 through 599 is accepted. |
-| `table_max_entries` | `65536` | Intended identity-table budget; 1 to 1,000,000. Current sharded rounding is described below. |
+| `table_max_entries` | `65536` | Strict total number of client identities for this policy; 1 to 1,000,000. |
 | `entry_ttl_secs` | `300` | Inactive-entry cleanup threshold; 1 to 86,400 seconds. Not a periodic reset of every bucket. |
 | `mode` | `nodelay` | `nodelay` spends available tokens or rejects; `delay` reserves future capacity and waits within limits. |
 | `max_delay_ms` | `1000` | Maximum individual rate-delay decision. At most 60,000; must be positive in delay mode. Zero is accepted in nodelay mode. |
@@ -123,19 +118,35 @@ max_delay_ms is not a single end-to-end request deadline.
 
 ### Table Size and Cleanup
 
-The native implementation splits identities among 16 shards. Each gets
-`ceil(table_max_entries / 16)` slots, at least one. Thus the current total can
-exceed the configured number by up to 15; a value of 1 allows 16. Choosing a
-multiple of 16 avoids rounding but does not avoid uneven-shard exhaustion.
-This behavior is tracked by the documented limitation, not advertised as an exact total cap.
+Count the distinct clients likely to be active within the idle period, not
+just requests per second. For example, to track at most 10,000 clients on
+one route, with an idle threshold of two minutes:
 
-When a shard is full and a new identity arrives, cleanup examines at most 128
-queued entries and no more often than once per second per shard. Entries whose
-last-seen age is strictly greater than the TTL can be removed. If the shard
-remains full, the new identity receives the configured rejection status. Existing
-identities are not evicted merely to admit a new one. Rejected checks of existing
-buckets still refresh their last-seen time. Expired entries may remain until
-capacity pressure triggers scanning; TTL does not mean immediate deletion.
+```toml
+[vhosts.routes.rate_limit]
+enabled = true
+requests_per_second = 5
+burst = 10
+table_max_entries = 10000
+entry_ttl_secs = 120
+```
+
+The 16 internal shards share one budget. A single busy shard may use all
+10,000 slots. A limit of 1 really admits only one identity, including the
+shared anonymous identity if used. Existing clients continue using their
+own buckets. A new identity gets the configured rejection status if no space
+is available or storage cannot be reserved. There is no waiting list or
+guaranteed admission order. Each policy has its own budget per process;
+the setting bounds identities, not bytes or allocator capacity.
+
+At capacity, a new identity triggers one bounded cleanup attempt. Fluxheim
+rotates across shards, skipping busy ones. It checks up to 128 entries in
+one shard, at most once per second per shard. Cleanup removes a bucket only
+when its idle time exceeds `entry_ttl_secs` **and** its tokens have completely
+refilled. This prevents a short TTL from resetting a large burst or cancelling
+delay debt. Rejected checks of a known identity refresh its last-seen time.
+Idle entries may remain until later scans, so retries can still be rejected
+after the TTL.
 
 ## Every Concurrency Option
 
@@ -241,15 +252,15 @@ python3 scripts/smoke_admission_examples.py
 ```
 
 The smoke starts actual loopback server/origin processes, holds a request with
-explicit synchronization, observes rejection and recovery, and reproduces both
-open findings. Native unit tests separately cover cancellation, queue fullness,
+explicit synchronization, checks exact table sizes and observes rejection and
+recovery. Native unit tests separately cover cancellation, queue fullness,
 missing identity and frozen token accounting. A local functional smoke is not a
 load benchmark, native-platform qualification or denial-of-service guarantee.
 
 | Symptom | Check |
 | --- | --- |
 | Many users share 429s | NAT/proxy peer identity, trusted-proxy configuration, privacy behavior and vhost-wide bucket. |
-| A new client is rejected despite low rate | Its table shard may be full; TTL cleanup is pressure-driven. |
+| A new client is rejected despite low rate | Check distinct identities across the scope. Cleanup requires both idle time and a refilled bucket. |
 | max_queue = 0 still waits | Zero derives queue capacity; set queue_timeout_ms to zero to disable waiting. |
 | 503 while another route is busy | Shared vhost concurrency, including its delayed or route-waiting requests. |
 | Delayed client retries too soon | Retry-After is fixed, scopes are independent, and consumed tokens are not refunded. |

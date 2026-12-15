@@ -84,15 +84,27 @@ def rates(source):
             started = time.monotonic()
             assert get(port, "/limited")[0] == 200
             assert time.monotonic() - started >= 0.5
-        # documented contract: the configured one-entry total is rounded across shards.
-        tiny = replace_once(global_rate, "table_max_entries = 65536", "table_max_entries = 1")
-        tiny = replace_once(tiny, "trusted_proxies = []", 'trusted_proxies = ["127.0.0.1"]')
-        with gateway(tiny, upstream) as port:
-            statuses = [get(port, headers={"X-Forwarded-For": f"192.0.2.{last}"})[0]
-                        for last in range(1, 33)]
-            assert statuses.count(200) == 16, statuses
-            assert statuses.count(429) == 16, statuses
-    print("admission: rate rejection/refill, scopes, delay, spoof resistance and rounded table cap: ok")
+        trusted = replace_once(global_rate, "trusted_proxies = []", 'trusted_proxies = ["127.0.0.1"]')
+        for limit in (1, 15, 16, 17):
+            small = replace_once(trusted, "table_max_entries = 65536", f"table_max_entries = {limit}")
+            with gateway(small, upstream) as port:
+                before = len(hits)
+                statuses = [get(port, headers={"X-Forwarded-For": f"192.0.2.{last}"})[0]
+                            for last in range(1, 33)]
+                assert statuses == [200] * limit + [429] * (32 - limit), statuses
+                assert len(hits) == before + limit
+        expiring = replace_once(trusted, "table_max_entries = 65536", "table_max_entries = 1")
+        expiring = replace_once(expiring, "entry_ttl_secs = 300", "entry_ttl_secs = 1")
+        with gateway(expiring, upstream) as port:
+            before = len(hits)
+            a, b = ({"X-Forwarded-For": f"198.51.100.{last}"} for last in (1, 2))
+            assert get(port, headers=a)[0] == 200
+            assert get(port, headers=b)[0] == 429
+            time.sleep(1.1)
+            assert get(port, headers=b)[0] == 200
+            assert get(port, headers=a)[0] == 429
+            assert len(hits) == before + 2
+    print("admission: rate rejection/refill, scopes, delay, spoof resistance, exact table cap and expiry: ok")
 
 
 def concurrency(source):

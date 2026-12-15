@@ -1,9 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use fluxheim_config::RateLimitMode;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const NATIVE_RATE_LIMIT_MIN_PRUNE_INTERVAL: Duration = Duration::from_secs(1);
 const NATIVE_RATE_LIMIT_PRUNE_SCAN_LIMIT: usize = 128;
@@ -24,12 +26,15 @@ enum NativeRateLimitKey {
 
 impl From<Option<IpAddr>> for NativeRateLimitKey {
     fn from(value: Option<IpAddr>) -> Self {
-        value.map(Self::Ip).unwrap_or(Self::Indeterminate)
+        value
+            .map(|ip| Self::Ip(ip.to_canonical()))
+            .unwrap_or(Self::Indeterminate)
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct NativeRateLimitBucket {
+    _slot: OwnedSemaphorePermit,
     tokens: f64,
     updated_at: Instant,
     last_seen: Instant,
@@ -37,7 +42,34 @@ struct NativeRateLimitBucket {
 
 #[derive(Debug)]
 struct NativeRateLimitState {
+    slots: Arc<Semaphore>,
+    next_prune: AtomicUsize,
     shards: Box<[Mutex<NativeRateLimitBuckets>]>,
+}
+
+impl NativeRateLimitState {
+    fn new(max: usize) -> Self {
+        let capacity = if max <= fluxheim_config::config_access::MAX_RATE_LIMIT_TABLE_ENTRIES {
+            max
+        } else {
+            0
+        };
+        Self {
+            slots: Arc::new(Semaphore::new(capacity)),
+            next_prune: AtomicUsize::new(0),
+            shards: native_rate_limit_shards(),
+        }
+    }
+
+    fn lock(&self, shard: usize) -> MutexGuard<'_, NativeRateLimitBuckets> {
+        self.shards[shard].lock().unwrap_or_else(|_| {
+            log::error!(
+                target: "fluxheim::security",
+                "native rate-limit bucket lock poisoned; aborting to avoid inconsistent edge limits"
+            );
+            fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::RateLimitPoisoned);
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -96,9 +128,7 @@ impl Default for NativeRateLimit {
             mode: RateLimitMode::Nodelay,
             max_delay: Duration::from_millis(1000),
             reject_indeterminate: false,
-            state: Arc::new(NativeRateLimitState {
-                shards: native_rate_limit_shards(),
-            }),
+            state: Arc::new(NativeRateLimitState::new(0)),
         }
     }
 }
@@ -143,61 +173,46 @@ impl NativeRateLimit {
             mode: config.mode,
             max_delay: Duration::from_millis(config.max_delay_ms),
             reject_indeterminate: config.reject_indeterminate,
-            state: Arc::new(NativeRateLimitState {
-                shards: native_rate_limit_shards(),
-            }),
+            state: Arc::new(NativeRateLimitState::new(config.table_max_entries)),
         }
     }
 
     pub(crate) fn check(&self, client_ip: Option<IpAddr>) -> NativeRateLimitDecision {
+        self.check_at(client_ip, Instant::now())
+    }
+
+    fn check_at(&self, client_ip: Option<IpAddr>, now: Instant) -> NativeRateLimitDecision {
         if !self.enabled {
             return NativeRateLimitDecision::Allow;
         }
 
-        let now = Instant::now();
         let key = NativeRateLimitKey::from(client_ip);
         if matches!(key, NativeRateLimitKey::Indeterminate) && self.reject_indeterminate {
             return NativeRateLimitDecision::Reject(self.status);
         }
         let shard = native_rate_limit_shard(key);
-        let max_entries = self
-            .table_max_entries
-            .div_ceil(NATIVE_RATE_LIMIT_SHARDS)
-            .max(1);
-        let mut buckets = match self.state.shards[shard].lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                log::error!(
-                    target: "fluxheim::security",
-                    "native rate-limit bucket lock poisoned; aborting to avoid inconsistent edge limits"
-                );
-                fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::RateLimitPoisoned);
-            }
-        };
-        if !buckets.entries.contains_key(&key) && buckets.entries.len() >= max_entries {
-            let should_prune = buckets.last_pruned_at.is_none_or(|last_pruned_at| {
-                now.saturating_duration_since(last_pruned_at)
-                    >= NATIVE_RATE_LIMIT_MIN_PRUNE_INTERVAL
-            });
-            if should_prune {
-                prune_native_rate_limit_entries(
-                    &mut buckets,
-                    now,
-                    self.entry_ttl,
-                    NATIVE_RATE_LIMIT_PRUNE_SCAN_LIMIT,
-                );
-                buckets.last_pruned_at = Some(now);
-            }
-            if buckets.entries.len() >= max_entries {
+        let mut buckets = self.state.lock(shard);
+        if !buckets.entries.contains_key(&key) && self.state.slots.available_permits() == 0 {
+            // Do not nest shard locks. Another request may install this key
+            // while we look for expired entries, so recheck it under the lock.
+            drop(buckets);
+            self.prune_under_pressure(now);
+            buckets = self.state.lock(shard);
+        }
+        if !buckets.entries.contains_key(&key) {
+            let Ok(slot) = self.state.slots.clone().try_acquire_owned() else {
+                return NativeRateLimitDecision::Reject(self.status);
+            };
+            if buckets.entries.try_reserve(1).is_err()
+                || buckets.prune_queue.try_reserve(1).is_err()
+            {
                 return NativeRateLimitDecision::Reject(self.status);
             }
-        }
-
-        if !buckets.entries.contains_key(&key) {
             buckets.prune_queue.push_back(key);
             buckets.entries.insert(
                 key,
                 NativeRateLimitBucket {
+                    _slot: slot,
                     tokens: self.burst,
                     updated_at: now,
                     last_seen: now,
@@ -211,14 +226,9 @@ impl NativeRateLimit {
             );
             fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::RateLimitBucketMissing);
         });
-        let elapsed = now
-            .saturating_duration_since(bucket.updated_at)
-            .as_secs_f64();
-        bucket.tokens = self
-            .burst
-            .min(bucket.tokens + elapsed * self.requests_per_second);
-        bucket.updated_at = now;
-        bucket.last_seen = now;
+        bucket.tokens = self.balance(bucket, now);
+        bucket.updated_at = bucket.updated_at.max(now);
+        bucket.last_seen = bucket.last_seen.max(now);
 
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
@@ -240,6 +250,40 @@ impl NativeRateLimit {
         bucket.tokens -= 1.0;
         NativeRateLimitDecision::Delay(wait)
     }
+
+    fn balance(&self, bucket: &NativeRateLimitBucket, now: Instant) -> f64 {
+        let elapsed = now
+            .saturating_duration_since(bucket.updated_at)
+            .as_secs_f64();
+        self.burst
+            .min(bucket.tokens + elapsed * self.requests_per_second)
+    }
+
+    fn prune_under_pressure(&self, now: Instant) {
+        let start =
+            self.state.next_prune.fetch_add(1, Ordering::Relaxed) % NATIVE_RATE_LIMIT_SHARDS;
+        for offset in 0..NATIVE_RATE_LIMIT_SHARDS {
+            let index = (start + offset) % NATIVE_RATE_LIMIT_SHARDS;
+            let Ok(mut buckets) = self.state.shards[index].try_lock() else {
+                continue;
+            };
+            if buckets.entries.is_empty()
+                || buckets.last_pruned_at.is_some_and(|last| {
+                    now.saturating_duration_since(last) < NATIVE_RATE_LIMIT_MIN_PRUNE_INTERVAL
+                })
+            {
+                continue;
+            }
+            prune_native_rate_limit_entries(
+                &mut buckets,
+                now,
+                self,
+                NATIVE_RATE_LIMIT_PRUNE_SCAN_LIMIT,
+            );
+            buckets.last_pruned_at = Some(now);
+            break;
+        }
+    }
 }
 
 fn native_rate_limit_shards() -> Box<[Mutex<NativeRateLimitBuckets>]> {
@@ -258,7 +302,7 @@ fn native_rate_limit_shards() -> Box<[Mutex<NativeRateLimitBuckets>]> {
 fn prune_native_rate_limit_entries(
     buckets: &mut NativeRateLimitBuckets,
     now: Instant,
-    ttl: Duration,
+    limiter: &NativeRateLimit,
     scan_limit: usize,
 ) {
     let scans = scan_limit.min(buckets.prune_queue.len());
@@ -269,7 +313,10 @@ fn prune_native_rate_limit_entries(
         let Some(bucket) = buckets.entries.get(&key) else {
             continue;
         };
-        if now.saturating_duration_since(bucket.last_seen) > ttl {
+        // Expiry must not turn a depleted or delayed bucket into a new burst.
+        if now.saturating_duration_since(bucket.last_seen) > limiter.entry_ttl
+            && limiter.balance(bucket, now) >= limiter.burst
+        {
             buckets.entries.remove(&key);
         } else {
             buckets.prune_queue.push_back(key);
@@ -332,6 +379,7 @@ mod tests {
                 (
                     first,
                     NativeRateLimitBucket {
+                        _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
                         tokens: 1.0,
                         updated_at: expired_at,
                         last_seen: expired_at,
@@ -340,6 +388,7 @@ mod tests {
                 (
                     second,
                     NativeRateLimitBucket {
+                        _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
                         tokens: 1.0,
                         updated_at: expired_at,
                         last_seen: expired_at,
@@ -348,6 +397,7 @@ mod tests {
                 (
                     third,
                     NativeRateLimitBucket {
+                        _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
                         tokens: 1.0,
                         updated_at: fresh_at,
                         last_seen: fresh_at,
@@ -358,12 +408,28 @@ mod tests {
             last_pruned_at: None,
         };
 
-        prune_native_rate_limit_entries(&mut buckets, now, Duration::from_secs(5), 1);
+        prune_native_rate_limit_entries(
+            &mut buckets,
+            now,
+            &NativeRateLimit {
+                entry_ttl: Duration::from_secs(5),
+                ..Default::default()
+            },
+            1,
+        );
         assert!(!buckets.entries.contains_key(&first));
         assert!(buckets.entries.contains_key(&second));
         assert!(buckets.entries.contains_key(&third));
 
-        prune_native_rate_limit_entries(&mut buckets, now, Duration::from_secs(5), 2);
+        prune_native_rate_limit_entries(
+            &mut buckets,
+            now,
+            &NativeRateLimit {
+                entry_ttl: Duration::from_secs(5),
+                ..Default::default()
+            },
+            2,
+        );
         assert!(!buckets.entries.contains_key(&second));
         assert!(buckets.entries.contains_key(&third));
         assert_eq!(buckets.prune_queue, VecDeque::from([third]));
@@ -378,6 +444,7 @@ mod tests {
             entries: HashMap::from([(
                 key,
                 NativeRateLimitBucket {
+                    _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
                     tokens: 1.0,
                     updated_at: future,
                     last_seen: future,
@@ -387,7 +454,15 @@ mod tests {
             last_pruned_at: None,
         };
 
-        prune_native_rate_limit_entries(&mut buckets, now, Duration::from_secs(1), 1);
+        prune_native_rate_limit_entries(
+            &mut buckets,
+            now,
+            &NativeRateLimit {
+                entry_ttl: Duration::from_secs(1),
+                ..Default::default()
+            },
+            1,
+        );
 
         assert!(buckets.entries.contains_key(&key));
         assert_eq!(buckets.prune_queue, VecDeque::from([key]));
@@ -405,9 +480,7 @@ mod tests {
             mode: RateLimitMode::Nodelay,
             max_delay: Duration::from_millis(100),
             reject_indeterminate: false,
-            state: Arc::new(NativeRateLimitState {
-                shards: native_rate_limit_shards(),
-            }),
+            state: Arc::new(NativeRateLimitState::new(16)),
         };
         let key = NativeRateLimitKey::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11)));
         let shard = native_rate_limit_shard(key);
@@ -418,6 +491,7 @@ mod tests {
             buckets.entries.insert(
                 key,
                 NativeRateLimitBucket {
+                    _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
                     tokens: 0.0,
                     updated_at: future,
                     last_seen: future,

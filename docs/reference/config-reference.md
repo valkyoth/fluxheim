@@ -3914,15 +3914,11 @@ sets the bucket capacity, and `status` controls the rejection status. `mode =
 empty. `mode = "delay"` reserves future tokens and sleeps the request up to
 `max_delay_ms`; if the backlog would exceed that bounded delay budget, Fluxheim
 rejects instead of queueing indefinitely. If `burst` is omitted or zero,
-Fluxheim uses `requests_per_second` as the burst. **Current limitation:** the current
-table allocates `ceil(table_max_entries / 16)` entries per shard, so the total
-can exceed the configured value by up to 15; setting 1 allows 16 identities.
-One full shard can reject new clients despite spare space in other shards.
-Stale entries become eligible for cleanup after `entry_ttl_secs`, not
-automatically removed or reset at that instant. The
-native HTTP/1 runtime shards the local rate-limit table and uses bounded
-incremental prune scans when a shard is full, so cleanup work does not sweep an
-entire table in one request. Very large `table_max_entries` values can still
+Fluxheim uses `requests_per_second` as the burst. `table_max_entries` is a
+strict identity budget shared across the shards of each policy. At capacity,
+existing clients retain their buckets. New clients are rejected unless a slot
+becomes available. A bounded scan under pressure can remove entries idle for
+longer than `entry_ttl_secs` once they have fully refilled. Very large values can still
 increase retained memory and the number of expired entries that need later
 cleanup under many-identity floods. Vhost
 limits are checked before route limits. If Fluxheim cannot determine an
