@@ -82,6 +82,10 @@ impl NativeHttp1StaticWeb {
         if !request_cache_revalidation_requested(request, &cache.config)
             && let Some(hit) = cache.get(&key)
         {
+            if file.check_unchanged().is_err() {
+                return NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
+                    .close_connection();
+            }
             return with_native_cache_status(
                 hit.to_response(),
                 &cache.config,
@@ -147,7 +151,11 @@ impl NativeHttp1StaticWeb {
         if let Some(expires) = &self.expires {
             response = response.with_header("expires", expires.clone());
         }
-        if let Some(modified) = file.modified {
+        if let Some(modified) = file.modified
+            && modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|d| d.as_secs() <= 253_402_300_799)
+        {
             response = response.with_header("last-modified", httpdate::fmt_http_date(modified));
         }
         if let Some(content_range) = plan.content_range {
@@ -210,57 +218,42 @@ pub(super) fn request_header<'a>(request: &'a NativeHttp1Request, name: &str) ->
 }
 
 fn read_static_body(file: &NativeStaticFile, body: StaticResponseBody) -> io::Result<Vec<u8>> {
-    match body {
-        StaticResponseBody::None => Ok(Vec::new()),
-        StaticResponseBody::Full => {
-            let capacity = usize::try_from(file.len)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "static file too large"))?;
-            let mut reader = open_static_body_file(file)?;
-            let mut body = Vec::with_capacity(capacity);
-            let mut bounded_reader = reader.by_ref().take(file.len.saturating_add(1));
-            bounded_reader.read_to_end(&mut body)?;
-            if body.len() as u64 != file.len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "static file changed during body read",
-                ));
-            }
-            Ok(body)
-        }
-        StaticResponseBody::Range { start, len } => {
-            let len = usize::try_from(len).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "static range too large")
-            })?;
-            let mut reader = open_static_body_file(file)?;
-            reader.seek(io::SeekFrom::Start(start))?;
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body)?;
-            Ok(body)
-        }
-    }
+    file.check_unchanged()?;
+    let (offset, len) = match body {
+        StaticResponseBody::None => return Ok(Vec::new()),
+        StaticResponseBody::Full => (0, file.len),
+        StaticResponseBody::Range { start, len } => (start, len),
+    };
+    let len = usize::try_from(len).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut buffer = vec![0; len];
+    let mut reader = &file.handle;
+    reader.seek(io::SeekFrom::Start(offset))?;
+    reader.read_exact(&mut buffer)?;
+    file.check_unchanged()?;
+    Ok(buffer)
 }
 
-fn open_static_body_file(file: &NativeStaticFile) -> io::Result<File> {
-    let Some(relative) = SafeRelativePath::from_rooted(&file.root, &file.path) else {
+pub(super) fn open_static_body_file(root: &Path, path: &Path) -> io::Result<File> {
+    let Some(relative) = SafeRelativePath::from_rooted(root, path) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "static body path escaped web root",
         ));
     };
-    if file.path != file.root.join(relative.as_path()) {
+    if path != root.join(relative.as_path()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "static body path contains a symlink",
         ));
     }
-    let canonical = file.path.canonicalize()?;
-    if !canonical.starts_with(&file.root) {
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(root) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "static body path escaped web root",
         ));
     }
-    let opened = open_static_body_file_at_root(file, &relative.as_path())?;
+    let opened = open_static_body_file_at_root(root, &relative.as_path())?;
     let metadata = opened.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -272,23 +265,17 @@ fn open_static_body_file(file: &NativeStaticFile) -> io::Result<File> {
 }
 
 #[cfg(unix)]
-fn open_static_body_file_at_root(
-    file: &NativeStaticFile,
-    relative_path: &Path,
-) -> io::Result<File> {
-    let directory_flags =
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
-    let nofollow_directory_flags = directory_flags | rustix::fs::OFlags::NOFOLLOW;
-    let file_flags =
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
-
-    let mut directory = rustix::fs::open(
-        &file.root,
-        nofollow_directory_flags,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    let mut components = relative_path.components().peekable();
+fn open_static_body_file_at_root(root: &Path, relative_path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let nofollow_directory_flags = flags | OFlags::DIRECTORY;
+    let file_flags = flags | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut directory = rustix::fs::open("/", nofollow_directory_flags, Mode::empty())?;
+    let mut ancestors = root.components();
+    if ancestors.next() != Some(Component::RootDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut components = ancestors.chain(relative_path.components()).peekable();
     while let Some(component) = components.next() {
         let Component::Normal(name) = component else {
             return Err(io::Error::new(
@@ -319,11 +306,8 @@ fn open_static_body_file_at_root(
 }
 
 #[cfg(windows)]
-fn open_static_body_file_at_root(
-    file: &NativeStaticFile,
-    relative_path: &Path,
-) -> io::Result<File> {
-    fluxheim_windows_security::open_regular_file_beneath(&file.root, relative_path)
+fn open_static_body_file_at_root(root: &Path, relative_path: &Path) -> io::Result<File> {
+    fluxheim_windows_security::open_regular_file_beneath(root, relative_path)
 }
 
 pub(super) fn directory_listing_response(

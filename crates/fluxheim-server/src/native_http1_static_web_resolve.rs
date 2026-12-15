@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fluxheim_web::{DirectoryEntry, SafeRelativePath};
 use percent_encoding::percent_decode_str;
@@ -8,8 +8,28 @@ use super::{
     MAX_DIRECTORY_LISTING_ENTRIES, NativeHttp1StaticWeb, NativeStaticFile, NativeStaticResolve,
 };
 
+// PHP-FPM needs a checked script path, not read access to the script contents.
+pub(super) struct StaticPath {
+    pub(super) path: PathBuf,
+    directory_index: bool,
+}
+
 impl NativeHttp1StaticWeb {
     pub(super) fn resolve(&self, request_path: &str) -> io::Result<NativeStaticResolve> {
+        Ok(match self.resolve_path(request_path)? {
+            NativeStaticResolve::Found(file) => NativeStaticResolve::Found(self.open_static(file)?),
+            NativeStaticResolve::DirectoryListing(listing) => {
+                NativeStaticResolve::DirectoryListing(listing)
+            }
+            NativeStaticResolve::Forbidden => NativeStaticResolve::Forbidden,
+            NativeStaticResolve::NotFound => NativeStaticResolve::NotFound,
+        })
+    }
+
+    pub(super) fn resolve_path(
+        &self,
+        request_path: &str,
+    ) -> io::Result<NativeStaticResolve<StaticPath>> {
         let Some(relative_path) = self.relative_request_path(request_path)? else {
             return Ok(NativeStaticResolve::Forbidden);
         };
@@ -51,7 +71,7 @@ impl NativeHttp1StaticWeb {
     fn resolve_relative_candidate(
         &self,
         relative: &SafeRelativePath,
-    ) -> io::Result<NativeStaticResolve> {
+    ) -> io::Result<NativeStaticResolve<StaticPath>> {
         let candidate = self.root.join(relative.as_path());
         let canonical = match candidate.canonicalize() {
             Ok(path) => path,
@@ -92,7 +112,7 @@ impl NativeHttp1StaticWeb {
         })
     }
 
-    fn static_file(&self, candidate: &Path) -> io::Result<Option<NativeStaticFile>> {
+    fn static_file(&self, candidate: &Path) -> io::Result<Option<StaticPath>> {
         let Some(relative) = SafeRelativePath::from_rooted(&self.root, candidate) else {
             return Ok(None);
         };
@@ -110,27 +130,35 @@ impl NativeHttp1StaticWeb {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Ok(None);
         }
+        Ok(Some(StaticPath {
+            path: canonical,
+            directory_index: false,
+        }))
+    }
+
+    fn open_static(&self, file: StaticPath) -> io::Result<NativeStaticFile> {
+        let handle = super::response::open_static_body_file(&self.root, &file.path)?;
+        let metadata = handle.metadata()?;
+        #[cfg(windows)]
+        let identity = fluxheim_windows_security::file_identity(&handle)?;
         #[cfg(unix)]
-        let (device, inode) = {
+        let identity = {
             use std::os::unix::fs::MetadataExt;
             (metadata.dev(), metadata.ino())
         };
 
-        Ok(Some(NativeStaticFile {
-            directory_index: false,
-            root: self.root.clone(),
-            path: canonical.clone(),
-            mime: content_type_for_path(&canonical),
+        Ok(NativeStaticFile {
+            directory_index: file.directory_index,
+            handle,
+            mime: content_type_for_path(&file.path),
+            path: file.path,
             len: metadata.len(),
             modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            device,
-            #[cfg(unix)]
-            inode,
-        }))
+            identity,
+        })
     }
 
-    fn directory_listing(&self, directory: &Path) -> io::Result<NativeStaticResolve> {
+    fn directory_listing(&self, directory: &Path) -> io::Result<NativeStaticResolve<StaticPath>> {
         let Some(relative) = SafeRelativePath::from_rooted(&self.root, directory) else {
             return Ok(NativeStaticResolve::NotFound);
         };

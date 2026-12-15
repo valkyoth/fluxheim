@@ -46,6 +46,21 @@ pub fn is_local_socket(path: &Path) -> io::Result<bool> {
 }
 /// Checks link count on the retained handle, not on a separately reopened path.
 pub fn regular_file_has_single_link(file: &File) -> io::Result<bool> {
+    Ok(file.metadata()?.is_file() && handle_information(file)?.nNumberOfLinks == 1)
+}
+
+/// Volume and file index of the open file, independent of later path replacement.
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    let info = handle_information(file)?;
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+fn handle_information(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -55,7 +70,7 @@ pub fn regular_file_has_single_link(file: &File) -> io::Result<bool> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut information) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(file.metadata()?.is_file() && information.nNumberOfLinks == 1)
+    Ok(information)
 }
 pub use file_mutation::{
     create_hard_link_regular_file, create_private_directory, remove_open_regular_file,

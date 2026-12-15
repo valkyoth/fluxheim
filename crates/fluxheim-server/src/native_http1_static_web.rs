@@ -74,26 +74,23 @@ impl PartialEq for NativeStaticMemoryCache {
 
 type NativeStaticMemoryCacheState = NativeMemoryCacheState;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum NativeStaticResolve {
-    Found(NativeStaticFile),
+#[derive(Debug)]
+enum NativeStaticResolve<T = NativeStaticFile> {
+    Found(T),
     DirectoryListing(DirectoryListing),
     NotFound,
     Forbidden,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 struct NativeStaticFile {
     directory_index: bool,
-    root: PathBuf,
+    handle: std::fs::File,
     path: PathBuf,
     mime: &'static str,
     len: u64,
     modified: Option<SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
+    identity: (u64, u64),
 }
 
 impl NativeHttp1StaticWeb {
@@ -502,7 +499,7 @@ impl NativeHttp1StaticWeb {
         }
 
         if !parsed_script.explicit_php {
-            match self.resolve(request_path)? {
+            match self.resolve_path(request_path)? {
                 NativeStaticResolve::Found(file) => {
                     if let Some(script_name) = fluxheim_php_fpm::php_static_file_script_name(
                         &self.root,
@@ -540,7 +537,7 @@ impl NativeHttp1StaticWeb {
             }
         }
 
-        match self.resolve(&parsed_script.script_name)? {
+        match self.resolve_path(&parsed_script.script_name)? {
             NativeStaticResolve::Found(file) => {
                 let Some(script_name) = fluxheim_php_fpm::php_static_file_script_name(
                     &self.root,
@@ -671,15 +668,22 @@ impl NativeStaticMemoryCache {
 }
 
 impl NativeStaticFile {
+    fn check_unchanged(&self) -> io::Result<()> {
+        let now = self.handle.metadata()?;
+        if !now.is_file() || now.len() != self.len || now.modified().ok() != self.modified {
+            return Err(io::Error::other(
+                "static file changed during response preparation",
+            ));
+        }
+        Ok(())
+    }
+
     fn cache_identity(&self) -> String {
         static_cache_identity(StaticCacheIdentity {
             path: &self.path,
             len: self.len,
             modified: self.modified,
-            #[cfg(unix)]
-            device_inode: Some((self.device, self.inode)),
-            #[cfg(not(unix))]
-            device_inode: None,
+            device_inode: Some(self.identity),
         })
     }
 }

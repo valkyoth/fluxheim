@@ -1,6 +1,6 @@
 # Windows Filesystem Security Audit
 
-Audit date: 2026-11-24
+Audit date: 2026-12-15
 
 This record covers the Windows filesystem security boundary used by Fluxheim
 1.9.0 development. The original dependency review was recorded on 2026-09-12.
@@ -52,7 +52,7 @@ account. Any change to that value requires a fresh ACL-policy review.
 `crates/fluxheim-windows-security` is the only first-party crate permitted to
 use unsafe Rust for handle-relative Windows path traversal and mutation. The
 reviewed source digest is
-`14cfeb08825c773e5a5a137e2b13242a46a596ccdf7f2068a35988a6962fffcc`.
+`8c79684b74e086eeb0533c9fd2cebac33fdca2f0e20d304c4dc2caa41416b5bc`.
 It covers, in this order, each UTF-8 path, a NUL delimiter, the complete file,
 and another NUL delimiter for:
 
@@ -86,8 +86,8 @@ First-party unsafe operations and their reviewed invariants are:
   access and an exact `FILE_DISPOSITION_INFO` value;
 - `GetFileInformationByHandle` receives a borrowed live `File` handle and a
   correctly aligned, initialized `BY_HANDLE_FILE_INFORMATION` output. Failure
-  returns the OS error before inspecting output; success requires a regular
-  file and exactly one link. The helper does not close or transfer ownership of
+  returns the OS error before inspecting output. The single-link caller requires
+  a regular file and exactly one link. The helper does not close or transfer ownership of
   the borrowed handle, follow a new pathname, or allocate variable-size storage;
 - private-directory creation retains the inspected parent handle and uses
   `NtCreateFile` with `FILE_CREATE`, `FILE_DIRECTORY_FILE`,
@@ -112,7 +112,7 @@ handle-relative traversal, retained path inspection, exclusive confidential
 creation, directory ACL-update and synchronization opens, private-directory
 creation, regular-file rename/hard-link/removal, handle-based removal, and the
 `RetainedPathHandles` target/ancestor accessors and retained-handle single-link
-inspection. New ordinary-file creation
+and file identity inspection. New ordinary-file creation
 handles include delete access because callers may reject and remove a file
 after evaluating its retained parent ACLs.
 
@@ -131,3 +131,16 @@ handle. The check is an observation, not a claim to atomically exclude changes
 by the trusted filesystem owner. No dependency version or existing traversal,
 ACL, rename or deletion primitive changed. Commit 25 updates this record and
 the pinned validator after review; it does not alter that helper's runtime code.
+
+## December 15 File Identity Review
+
+Commit 55 shares the existing `GetFileInformationByHandle` call between the
+single-link check and `file_identity`. Neither caller reopens the path.
+The new caller widens the two unsigned 32-bit file index fields before
+shifting the high half by 32 and combining them, and keeps the volume serial
+number separately. This tuple distinguishes opened files for local static
+caching; it is not a content digest or an authorization decision. File IDs
+may be reused after deletion. The API does not change the FFI surface, access
+rights, or handle ownership. The native Windows tests cover replacement while
+the original handle remains open, cache misses for the new file and continued
+access to the original bytes. The single-link tests remain unchanged.

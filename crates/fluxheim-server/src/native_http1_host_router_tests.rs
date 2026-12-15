@@ -231,6 +231,7 @@ fn native_host_router_rejects_empty_config_without_root_proxy() {
 
 #[tokio::test]
 async fn native_host_router_serves_root_static_web_without_vhosts() {
+    let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     std::fs::write(root.path().join("asset.txt"), b"root static").unwrap();
     let config = fluxheim_config::Config {
@@ -255,6 +256,7 @@ async fn native_host_router_serves_root_static_web_without_vhosts() {
 
 #[tokio::test]
 async fn native_host_router_caches_root_static_web_without_vhosts() {
+    let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     std::fs::write(root.path().join("asset.png"), b"root cached").unwrap();
     let config = fluxheim_config::Config {
@@ -284,13 +286,13 @@ async fn native_host_router_caches_root_static_web_without_vhosts() {
     let first = downstream_get_path(proxy, Some("anything.test"), "/asset.png").await;
     let second = downstream_get_path(proxy, Some("anything.test"), "/asset.png").await;
 
-    assert!(first.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first:?}");
     assert_eq!(
         response_header(&first, "x-fluxheim-cache").as_deref(),
         Some("MISS")
     );
     assert!(first.ends_with("root cached"));
-    assert!(second.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(second.starts_with("HTTP/1.1 200 OK\r\n"), "{second:?}");
     assert_eq!(
         response_header(&second, "x-fluxheim-cache").as_deref(),
         Some("HIT")

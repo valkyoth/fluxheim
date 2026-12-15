@@ -12,10 +12,6 @@ use crate::native_http1_cache::{
     NativeMemoryCacheEntry, NativeMemoryCacheState, native_cache_entry_weight,
     prune_native_memory_cache,
 };
-#[cfg(unix)]
-use crate::native_http1_static_web::NativeStaticFile;
-
-#[cfg(unix)]
 #[path = "native_static_identity_contract_tests.rs"]
 mod identity_contract;
 
@@ -89,26 +85,15 @@ fn cache_entry(stored_at: Instant, expires_at: Instant, weight: u64) -> NativeMe
 #[cfg(unix)]
 #[test]
 fn open_static_body_file_rejects_symlink_swapped_after_resolution() {
-    use std::time::SystemTime;
-
     let root = TempDir::new().unwrap();
     let asset = root.path().join("asset.txt");
     let outside = root.path().join("outside.txt");
     std::fs::write(&asset, b"safe").unwrap();
     std::fs::write(&outside, b"outside").unwrap();
     let root_path = root.path().canonicalize().unwrap();
-    let file = NativeStaticFile {
-        directory_index: false,
-        root: root_path.clone(),
-        path: root_path.join("asset.txt"),
-        mime: "text/plain; charset=utf-8",
-        len: 4,
-        modified: Some(SystemTime::UNIX_EPOCH),
-        device: 0,
-        inode: 0,
-    };
+    let path = root_path.join("asset.txt");
     std::fs::remove_file(&asset).unwrap();
     std::os::unix::fs::symlink(&outside, &asset).unwrap();
-    assert!(open_static_body_file(&file).is_err());
+    assert!(open_static_body_file(&root_path, &path).is_err());
     root.close().unwrap();
 }

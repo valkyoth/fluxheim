@@ -5,8 +5,8 @@ import tomllib
 
 VERSION = "0.2.4"
 CHECKSUM = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
-REVIEW_DATE = "2026-11-24"
-SOURCE_DIGEST = "14cfeb08825c773e5a5a137e2b13242a46a596ccdf7f2068a35988a6962fffcc"
+REVIEW_DATE = "2026-12-15"
+SOURCE_DIGEST = "8c79684b74e086eeb0533c9fd2cebac33fdca2f0e20d304c4dc2caa41416b5bc"
 SOURCE_FILES = (
     Path("crates/fluxheim-windows-security/src/lib.rs"),
     Path("crates/fluxheim-windows-security/src/file_mutation.rs"),

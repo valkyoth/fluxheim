@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Static responses now plan and read from one opened file. Atomic publication
+  keeps in-flight reads on their original file, and detectable in-place changes
+  fail the response. Prefer immutable, versioned asset names.
+
 - Static GET and HEAD now evaluate client conditions independently of cache
   refresh directives. Only GET applies single byte ranges, and unknown units
   are ignored. Conditional and partial responses bypass the full-file cache.

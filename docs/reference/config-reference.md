@@ -2576,10 +2576,11 @@ not below a symlinked parent directory. Existing path prefixes are checked even
 when a later descendant is missing. Request paths are symlink-free, including
 intermediate directories. Static serving also rejects traversal, dotfiles by
 default (including non-UTF-8 OS filenames beginning with `.`), and unknown
-nested index file names. `index_files` is capped at 32 entries. Static body reads
-check that the opened handle is a regular file and full-body reads are
-length-exact. This does not detect all changes: same-size replacement can pair
-new bytes with old metadata/validators. The current static response path is
+nested index file names. `index_files` is capped at 32 entries. Static responses
+use a single opened regular file for metadata, local cache identity and exact
+body reads. Publish by atomic rename, not in-place edits: checks of length and
+modification time cannot detect every concurrent write. Use versioned URLs
+when the weak metadata-based validator may repeat. The static response path is
 buffered and refuses response bodies larger than 64 MiB; larger-file streaming
 is planned before this limit is relaxed. Static responses support MIME
 detection, `GET`/`HEAD`, `ETag`, `If-Match`, `If-Unmodified-Since`,

@@ -197,13 +197,20 @@ are rejected. Symlinked roots, intermediate directories and leaf files are not
 supported. Unix file opens traverse with no-follow directory handles; Windows
 uses its handle-relative security helper. Files must be regular files.
 
-However, size-exact reads alone do not detect all concurrent changes.
-the documented limitation reproduces a same-size atomic replacement after resolution:
-new bytes are served with the old metadata-derived ETag. The reader does not
-bind response planning to the subsequently opened file's identity. This is a
-publication-consistency gap, not evidence of a root escape. Prefer immutable,
-versioned asset names and avoid mutating files being served; even atomic rename
-does not currently guarantee coherent validators for an in-flight request.
+Publish a completed file by renaming it into place on the same filesystem.
+Fluxheim opens the file before planning the response. A request that already
+opened the old version can finish with its old bytes, range and headers; a
+later open sees the replacement. The local memory cache distinguishes the two
+file identities, even if they have the same size and timestamp.
+
+Do not edit a live file in place. Fluxheim checks length and modification time
+before serving a file (including HEAD, conditional responses and cache hits)
+and again after reading its bytes. Detected changes or short reads return 500
+instead of serving a partial file. This is not a snapshot: same-size writes
+within a timestamp tick or preserved timestamps may escape those checks.
+The weak ETag can also repeat across files with identical metadata. For assets
+cached by browsers or CDNs, use immutable versioned URLs such as
+`/assets/app.a392c1.js` and update the page that links to them.
 
 Client caching and Fluxheim's own cache are different. `cache_control` and
 `expires` govern response headers. Local static-memory caching is a separate

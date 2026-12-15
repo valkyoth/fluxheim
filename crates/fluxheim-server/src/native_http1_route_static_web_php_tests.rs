@@ -17,6 +17,16 @@ fn php_config() -> fluxheim_config::PhpConfig {
 fn native_static_web_resolves_explicit_php_script_for_native_adapter() {
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("index.php"), b"<?php echo 'ok';").unwrap();
+    // In a split-user deployment only PHP-FPM needs read access to code.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            root.path().join("index.php"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+    }
     let web = native_static_web(root.path());
 
     let resolution = web

@@ -11,6 +11,13 @@ use crate::{
     serve_native_http1_listener,
 };
 
+// Concurrent fixtures share eight production static-work permits. Keep capacity
+// tests independent of the Rust harness's machine-dependent thread count.
+pub(crate) async fn static_fixture_slot() -> tokio::sync::SemaphorePermit<'static> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    SLOTS.acquire().await.unwrap()
+}
+
 pub(crate) async fn route_proxy_listener(
     route_proxy: NativeHttp1RouteProxy,
 ) -> std::net::SocketAddr {
@@ -79,7 +86,7 @@ pub(crate) fn native_static_web(root: &std::path::Path) -> NativeHttp1StaticWeb 
     .unwrap()
 }
 
-fn native_static_web_with_cache(root: &std::path::Path) -> NativeHttp1StaticWeb {
+pub(crate) fn native_static_web_with_cache(root: &std::path::Path) -> NativeHttp1StaticWeb {
     NativeHttp1StaticWeb::from_config_with_cache(
         &fluxheim_config::WebConfig {
             root: Some(root.to_path_buf()),
@@ -104,6 +111,7 @@ fn native_static_web_with_cache(root: &std::path::Path) -> NativeHttp1StaticWeb 
 
 #[tokio::test]
 async fn native_route_proxy_serves_static_web_file() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.txt"), b"native-static\n").unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
@@ -133,6 +141,7 @@ async fn native_route_proxy_serves_static_web_file() {
 
 #[tokio::test]
 async fn static_web_conditions_and_ranges_cannot_consume_or_replace_full_cache_hits() {
+    let _fixture = static_fixture_slot().await;
     use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.png"), b"0123456789").unwrap();
@@ -261,6 +270,7 @@ async fn static_web_conditions_and_ranges_cannot_consume_or_replace_full_cache_h
 
 #[tokio::test]
 async fn static_directory_redirect_uses_the_public_target_on_both_protocols() {
+    let _fixture = static_fixture_slot().await;
     use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
     let root = TempDir::new().unwrap();
     fs::create_dir(root.path().join("docs")).unwrap();
@@ -308,6 +318,7 @@ async fn static_directory_redirect_uses_the_public_target_on_both_protocols() {
 
 #[tokio::test]
 async fn static_directory_rejects_ambiguous_network_paths_without_redirecting() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::create_dir(root.path().join("other.test")).unwrap();
     fs::write(root.path().join("other.test/index.html"), b"index").unwrap();
@@ -331,6 +342,7 @@ async fn static_directory_rejects_ambiguous_network_paths_without_redirecting() 
 
 #[tokio::test]
 async fn native_route_proxy_caches_static_web_file_in_memory() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.png"), b"native-static-png\n").unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
@@ -362,6 +374,7 @@ async fn native_route_proxy_caches_static_web_file_in_memory() {
 
 #[tokio::test]
 async fn native_route_proxy_caches_vhost_static_web_file_in_memory() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.png"), b"native-vhost-static-png\n").unwrap();
     let vhost = fluxheim_config::VhostConfig {
@@ -427,6 +440,7 @@ async fn native_route_proxy_caches_vhost_static_web_file_in_memory() {
 
 #[tokio::test]
 async fn native_route_proxy_fallback_static_web_rejects_double_encoded_traversal() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     let vhost = fluxheim_config::VhostConfig {
         name: "route.test".to_owned(),
@@ -469,6 +483,7 @@ async fn native_route_proxy_fallback_static_web_rejects_double_encoded_traversal
 
 #[tokio::test]
 async fn native_route_proxy_serves_static_web_range() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.txt"), b"abcdef").unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
@@ -497,6 +512,7 @@ async fn native_route_proxy_serves_static_web_range() {
 
 #[tokio::test]
 async fn native_route_proxy_static_web_rejects_non_get_head_method() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.txt"), b"native-static\n").unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
@@ -521,6 +537,7 @@ async fn native_route_proxy_static_web_rejects_non_get_head_method() {
 
 #[tokio::test]
 async fn native_route_proxy_static_web_rejects_traversal() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
         "/files/",
@@ -540,6 +557,7 @@ async fn native_route_proxy_static_web_rejects_traversal() {
 
 #[tokio::test]
 async fn native_route_proxy_static_web_rejects_double_encoded_traversal() {
+    let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();
     let route = NativeHttp1RouteProxyRoute::prefix_static_web(
         "/files/",
