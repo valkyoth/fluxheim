@@ -276,6 +276,40 @@ impl NativeRouteResponseHeaderPolicy {
         apply_native_status_metadata(&self.metadata, response);
     }
 
+    pub(crate) fn rejection(&self, mut response: NativeHttp1Response) -> NativeHttp1Response {
+        response.local_rejection = true;
+        if !self.enabled {
+            return response;
+        }
+        // Only fixed replacements from the final policy. Never run arbitrary
+        // appends, rewriting, reporting, CORS or representation work here.
+        const PROTECTION: &[&str] = &[
+            "x-content-type-options",
+            "x-frame-options",
+            "referrer-policy",
+            "strict-transport-security",
+            "content-security-policy",
+            "permissions-policy",
+            "cross-origin-opener-policy",
+            "cross-origin-embedder-policy",
+            "cross-origin-resource-policy",
+            "x-permitted-cross-domain-policies",
+        ];
+        let mut budget = 8192_usize;
+        for (name, value) in &self.set {
+            if !PROTECTION.iter().any(|key| name.eq_ignore_ascii_case(key)) {
+                continue;
+            }
+            let cost = name.len().saturating_add(value.len()).saturating_add(4);
+            if let Some(remaining) = budget.checked_sub(cost) {
+                response.remove_header(name);
+                response.push_header(name.clone(), value.clone());
+                budget = remaining;
+            }
+        }
+        response
+    }
+
     pub(crate) fn apply_for_request(
         &self,
         request: &NativeHttp1Request,
@@ -318,14 +352,11 @@ impl NativeRouteResponseHeaderPolicy {
     ) -> Option<NativeHttp1Response> {
         let mut response = self.cors.preflight_response(request)?;
         if response.status() != 204 {
-            return Some(response);
+            return Some(self.rejection(response));
         }
         self.apply(&mut response);
         if !self.cors.reapply_preflight_headers(request, &mut response) {
-            return Some(
-                NativeHttp1Response::new(403, "Forbidden", b"CORS request denied\n".to_vec())
-                    .close_connection(),
-            );
+            return Some(self.rejection(crate::native_http1_cors::cors_rejection()));
         }
         self.apply_digests_for_method(&request.method, &mut response);
         Some(response)

@@ -336,6 +336,9 @@ impl NativeHttp1RouteProxyRoute {
             .await;
         #[cfg(not(feature = "wasm"))]
         let mut response = self.action.handle(request, public_url).await;
+        if response.local_rejection {
+            return self.response_headers.rejection(response);
+        }
         self.response_headers
             .apply_with_cors_origin(cors_origin.as_deref(), &mut response);
         #[cfg(any(
@@ -362,7 +365,7 @@ impl NativeHttp1RouteProxyRoute {
         stream: NativeHttp1ConnectionStream,
     ) -> Result<(), NativeHttp1Error> {
         self.action
-            .handle_connection_takeover(request, prebuffered, stream)
+            .handle_connection_takeover(&self.response_headers, request, prebuffered, stream)
             .await
     }
 }

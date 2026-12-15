@@ -112,10 +112,15 @@ def checks(port):
     status, error, _ = request(port, "/error")
     assert status == 500 and "content-security-policy" in error
     assert "repr-digest" not in error
-    # documented contract: early local errors bypass the policy applied to origin errors.
     status, rejected, _ = request(port, "/child", "POST", b"12345")
-    assert status == 413 and "content-security-policy" not in rejected
-    assert "x-content-type-options" not in rejected and "strict-transport-security" not in rejected
+    assert status == 413
+    for name in ("content-security-policy", "x-content-type-options", "strict-transport-security",
+                 "permissions-policy", "cross-origin-embedder-policy"):
+        assert rejected[name] == fields[name] and len(rejected[name]) == 1
+    assert rejected["referrer-policy"] == ["same-origin"]
+    for name in ("x-edge", "link", "x-route", "set-cookie", "cache-status", "proxy-status",
+                 "content-digest", "repr-digest", "reporting-endpoints"):
+        assert name not in rejected
 
 
 def main():

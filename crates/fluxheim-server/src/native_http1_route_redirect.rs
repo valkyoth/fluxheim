@@ -39,8 +39,10 @@ pub(crate) fn https_redirect_response(
     }
     let Some(location) = https_redirect_location(request, config) else {
         return Some(
-            NativeHttp1Response::new(400, "Bad Request", b"missing or invalid host\n")
-                .close_connection(),
+            response_headers.rejection(
+                NativeHttp1Response::new(400, "Bad Request", b"missing or invalid host\n")
+                    .close_connection(),
+            ),
         );
     };
     let mut response =

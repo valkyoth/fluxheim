@@ -374,12 +374,39 @@ Inspect successful, application-error and locally rejected requests. Test real
 browser behavior separately: seeing a field in curl does not prove the browser
 accepts it or that all application flows still work.
 
-## Current Limits and Planned Corrections
+## Which Errors Get Headers?
 
-| Finding | Current behavior and workaround | Planned correction |
-| --- | --- | --- |
-| the documented limitation | Early local rejections can bypass response policy. A route body-limit 413 lacks configured CSP/HSTS/nosniff while an origin 500 receives them. No all-response hardening guarantee exists today. | the local follow-up: define and test safe policy coverage for local errors without weakening rejection or authentication. |
+A response from your application, including an HTTP 500, goes through the
+normal response policy. So does a configured proxy error page such as a custom
+502. A locally rejected request is different: Fluxheim has no application
+response to decorate, and it may be rejecting work because a limit was reached.
 
-These remain open in the [correction plan](../roadmap/observability-commit-plan.md).
-The guide does not close them by documenting them. The wire evidence is Linux
-HTTP/1.1, not a new browser, HTTP/2, container, Windows or macOS qualification.
+| Where processing stops | What the client receives |
+| --- | --- |
+| Before selecting a trusted scope, such as a malformed request, listener limit or strict unknown host | No site-specific header guarantee. Fluxheim does not guess a site's policy. |
+| After a virtual host or route is selected, such as an ACL or authorization denial, a rate or concurrency limit, a route body limit, a rejected CORS preflight or a gRPC method error | The original error status, body and protocol fields such as `Allow`, `Retry-After` or `grpc-status`, plus the protections below. The same limited policy applies to local WebSocket upgrade rejections. |
+| Normal route result, including application errors | Normal policy, including configured rewrites, additions and appends, subject to the feature-specific rules above. |
+
+For local rejections Fluxheim uses the effective response policy's final values
+for `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+`Strict-Transport-Security`, `Content-Security-Policy`, `Permissions-Policy`,
+`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`,
+`Cross-Origin-Resource-Policy` and `X-Permitted-Cross-Domain-Policies`.
+Disabling the response policy or removing an inherited field still works.
+The extra fields share an 8 KiB budget (name, value and four bytes per field).
+A field that does not fit is skipped, never truncated. Keep policies compact.
+
+This step does not run generic appends, cookie or redirect rewrites, report-only
+policies, CORS grants, status metadata, compression or digest calculation.
+A browser may therefore hide the rejection body from cross-origin JavaScript.
+HSTS only takes effect when the browser receives it over trusted HTTPS.
+
+In the [example](../../examples/headers/response.toml), `/child` accepts four
+bytes. Send five and inspect the 413:
+
+```bash
+curl -i http://127.0.0.1:8080/child -H 'Host: api.example.test' --data '12345'
+```
+
+Look for one CSP field, `X-Content-Type-Options: nosniff` and the route's
+`Referrer-Policy: same-origin`. The usual `X-Route` addition is absent.

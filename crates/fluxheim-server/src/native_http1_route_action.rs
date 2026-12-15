@@ -7,6 +7,7 @@ use crate::native_http1_route_acme::native_acme_http_01_response;
 #[cfg(feature = "php-fpm")]
 use crate::native_http1_route_php::NativePhpFpmRoute;
 use crate::native_http1_route_redirect::{NativeHttp1RouteRedirect, redirect_response};
+use crate::native_http1_route_response_headers::NativeRouteResponseHeaderPolicy;
 use crate::native_http1_route_rewrite::request_path_and_query;
 #[cfg(feature = "wasm")]
 use crate::native_http1_route_wasm::NativeWasmHooks;
@@ -124,6 +125,7 @@ impl NativeHttp1RouteAction {
 
     pub(crate) async fn handle_connection_takeover(
         &self,
+        headers: &NativeRouteResponseHeaderPolicy,
         request: NativeHttp1Request,
         prebuffered: Vec<u8>,
         stream: NativeHttp1ConnectionStream,
@@ -131,22 +133,26 @@ impl NativeHttp1RouteAction {
         match self {
             Self::Proxy(proxy) => {
                 proxy
-                    .handle_connection_takeover(request, prebuffered, stream)
+                    .handle_scoped_takeover(headers, request, prebuffered, stream)
                     .await
             }
             #[cfg(feature = "acme")]
-            Self::AcmeHttp01(_) => reject_connection_takeover(stream).await,
+            Self::AcmeHttp01(_) => reject_connection_takeover(headers, stream).await,
             #[cfg(feature = "php-fpm")]
-            Self::PhpFpm(_) => reject_connection_takeover(stream).await,
-            Self::Redirect(_) | Self::StaticWeb(_) => reject_connection_takeover(stream).await,
+            Self::PhpFpm(_) => reject_connection_takeover(headers, stream).await,
+            Self::Redirect(_) | Self::StaticWeb(_) => {
+                reject_connection_takeover(headers, stream).await
+            }
         }
     }
 }
 
 async fn reject_connection_takeover(
+    headers: &NativeRouteResponseHeaderPolicy,
     mut stream: NativeHttp1ConnectionStream,
 ) -> Result<(), NativeHttp1Error> {
     write_takeover_rejection(
+        headers,
         &mut stream,
         400,
         "Bad Request",
@@ -156,6 +162,7 @@ async fn reject_connection_takeover(
 }
 
 pub(crate) async fn write_takeover_rejection<S>(
+    headers: &NativeRouteResponseHeaderPolicy,
     stream: &mut S,
     status: u16,
     reason: &str,
@@ -166,12 +173,16 @@ where
 {
     write_takeover_response(
         stream,
-        NativeHttp1Response::new(status, reason, body).with_header("Content-Type", "text/plain"),
+        headers.rejection(
+            NativeHttp1Response::new(status, reason, body)
+                .with_header("Content-Type", "text/plain"),
+        ),
     )
     .await
 }
 
 pub(crate) async fn write_takeover_limit_rejection<S>(
+    headers: &NativeRouteResponseHeaderPolicy,
     stream: &mut S,
     status: u16,
     reason: &str,
@@ -182,9 +193,11 @@ where
 {
     write_takeover_response(
         stream,
-        NativeHttp1Response::new(status, reason, body)
-            .with_header("Content-Type", "text/plain")
-            .with_header("Retry-After", "1"),
+        headers.rejection(
+            NativeHttp1Response::new(status, reason, body)
+                .with_header("Content-Type", "text/plain")
+                .with_header("Retry-After", "1"),
+        ),
     )
     .await
 }

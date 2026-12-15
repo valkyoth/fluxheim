@@ -83,6 +83,7 @@ impl NativeHttp1Upstream {
         prebuffered: Vec<u8>,
         mut downstream: NativeHttp1ConnectionStream,
         policy: NativeHttp1ResponseWritePolicy,
+        headers: &crate::native_http1_route_response_headers::NativeRouteResponseHeaderPolicy,
     ) -> Result<u16, NativeHttp1Error> {
         let result = crate::native_request_telemetry::transport_attempt(
             self.websocket_handshake(request, offer),
@@ -112,7 +113,7 @@ impl NativeHttp1Upstream {
                     deadline,
                     crate::native_http1::write_response(
                         &mut downstream,
-                        response.with_write_policy(policy),
+                        headers.rejection(response.with_write_policy(policy)),
                         true,
                     ),
                 )
@@ -129,6 +130,7 @@ impl NativeHttp1Upstream {
                 timeout(
                     deadline,
                     crate::native_http1_route_action::write_takeover_rejection(
+                        headers,
                         &mut downstream,
                         status,
                         reason,

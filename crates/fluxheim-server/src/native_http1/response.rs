@@ -14,6 +14,8 @@ const WRITE_CHUNK_BYTES: usize = 8192;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp1Response {
     pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
+    // A nested proxy can reject before the route's ordinary response stage.
+    pub(crate) local_rejection: bool,
     pub(crate) completion: Option<crate::native_request_telemetry::Completion>,
     upstream_header_latency_nanos: Option<std::num::NonZeroU64>,
     status: u16,
@@ -60,6 +62,7 @@ impl NativeHttp1Response {
             headers: Vec::new(),
             trailers: None,
             grpc: None,
+            local_rejection: false,
             content_length: None,
             body: body.into(),
             body_sha256: None,

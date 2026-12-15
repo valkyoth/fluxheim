@@ -58,6 +58,8 @@ mod protocol_request;
 mod rate_concurrency_tests;
 #[path = "native_http1_route_proxy_tests/regex_contract.rs"]
 mod regex_contract;
+#[path = "native_http1_route_proxy_tests/rejection_headers.rs"]
+mod rejection_headers;
 #[path = "native_http1_route_proxy_tests/rewrite.rs"]
 mod rewrite_tests;
 #[path = "native_http1_route_proxy_tests/routing_policy.rs"]

@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Apply the selected site's bounded browser protection headers to local
+  request and upgrade rejections, preserving the original status and protocol
+  fields without adding cookies, CORS grants or representation metadata.
+
 - Treat response header values as literals during validation as well as
   delivery. JSON and braces require no template escaping; request template
   validation is unchanged.

@@ -58,7 +58,7 @@ corrections and qualification; a table entry is not release approval.
 | Unary and streaming gRPC over HTTP/2 | ✅ | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
 | gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
 | Request header forwarding and mutation | Limited | [Request headers and identity limitations](docs/guides/request-headers.md) |
-| Response headers, browser policy and redirect/cookie rewriting | Limited | [Response headers and current limits](docs/guides/response-headers.md) |
+| Response headers, browser policy and redirect/cookie rewriting | ✅ | [Response headers and error coverage](docs/guides/response-headers.md) |
 | CORS origin allowlists and local preflights | ✅ | [CORS policy and examples](docs/guides/cors.md) |
 | External authorization subrequests | Limited | [Authorization and current security limits](docs/guides/external-authorization.md) |
 | Opt-in traffic mirroring | Limited | [Bodyless requests, header forwarding and sampling](docs/guides/traffic-mirroring.md) |

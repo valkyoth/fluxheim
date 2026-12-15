@@ -22,6 +22,18 @@ pub(super) async fn exchange<H: crate::NativeHttp1Handler + 'static>(
     method: &str,
     headers: &[(&str, &str)],
 ) -> (u16, http::HeaderMap, String) {
+    exchange_with_body(router, path, h2, method, headers, "route.test", "").await
+}
+
+pub(super) async fn exchange_with_body<H: crate::NativeHttp1Handler + 'static>(
+    router: Arc<H>,
+    path: &str,
+    h2: bool,
+    method: &str,
+    headers: &[(&str, &str)],
+    host: &str,
+    body: &'static str,
+) -> (u16, http::HeaderMap, String) {
     tokio::time::timeout(Duration::from_secs(5), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -51,13 +63,17 @@ pub(super) async fn exchange<H: crate::NativeHttp1Handler + 'static>(
             let mut client = client.ready().await.unwrap();
             let mut request = http::Request::builder()
                 .method(method)
-                .uri(format!("http://route.test{path}"));
+                .uri(format!("http://{host}{path}"));
             for &(name, value) in headers {
                 request = request.header(name, value);
             }
-            let (response, _) = client
-                .send_request(request.body(()).unwrap(), true)
+            let (response, mut send) = client
+                .send_request(request.body(()).unwrap(), body.is_empty())
                 .unwrap();
+            if !body.is_empty() {
+                send.send_data(bytes::Bytes::from_static(body.as_bytes()), true)
+                    .unwrap();
+            }
             let response = response.await.unwrap();
             let status = response.status().as_u16();
             let (parts, mut body) = response.into_parts();
@@ -80,11 +96,15 @@ pub(super) async fn exchange<H: crate::NativeHttp1Handler + 'static>(
                 .await;
             });
             let mut request =
-                format!("{method} {path} HTTP/1.1\r\nHost: route.test\r\nConnection: close\r\n");
+                format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
             for (name, value) in headers {
                 request.push_str(&format!("{name}: {value}\r\n"));
             }
+            if !body.is_empty() {
+                request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+            }
             request.push_str("\r\n");
+            request.push_str(body);
             let response = downstream_request(address, &request).await;
             let (head, body) = response.split_once("\r\n\r\n").unwrap();
             let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();

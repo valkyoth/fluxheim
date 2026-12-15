@@ -38,8 +38,8 @@ review [scoped operations](../guides/response-headers.md#scoped-header-operation
 Default profile off does not disable the three default headers. Absent optional
 typed fields generally leave an origin field untouched unless a profile or
 explicit mutation owns it. Typed settings override profile values; generic
-mutations run later. This is not a guarantee that every early error passes through
-the policy; the documented limitation records the coverage gap.
+mutations run later. [Local rejections](../guides/response-headers.md#which-errors-get-headers)
+use only a bounded subset of the final replacements after scope selection.
 
 Static values must be nonempty after trimming and contain no ASCII controls,
 including tabs, CR, LF or DEL. Names must be HTTP tokens without surrounding

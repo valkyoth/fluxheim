@@ -3,10 +3,15 @@ use std::sync::atomic::Ordering;
 use crate::native_http1_proxy::NativeHttp1Proxy;
 use crate::native_http1_proxy_request::WebSocketOffer;
 
+use crate::native_http1_route_response_headers::NativeRouteResponseHeaderPolicy;
+use crate::{NativeHttp1ConnectionStream, NativeHttp1Request};
+
 async fn unavailable(
+    headers: &NativeRouteResponseHeaderPolicy,
     mut stream: NativeHttp1ConnectionStream,
 ) -> Result<(), crate::NativeHttp1Error> {
     crate::native_http1_route_action::write_takeover_rejection(
+        headers,
         &mut stream,
         503,
         "Service Unavailable",
@@ -14,11 +19,11 @@ async fn unavailable(
     )
     .await
 }
-use crate::{NativeHttp1ConnectionStream, NativeHttp1Request};
 
 impl NativeHttp1Proxy {
     pub(crate) async fn handle_static_connection_takeover(
         &self,
+        headers: &NativeRouteResponseHeaderPolicy,
         request: NativeHttp1Request,
         offer: &WebSocketOffer,
         prebuffered: Vec<u8>,
@@ -27,7 +32,7 @@ impl NativeHttp1Proxy {
         let start = self.next_upstream.fetch_add(1, Ordering::Relaxed);
         let total = self.upstream_slots.len();
         if total == 0 {
-            return unavailable(stream).await;
+            return unavailable(headers, stream).await;
         }
         let index = self.upstream_slots[start % total];
         self.upstreams[index]
@@ -37,6 +42,7 @@ impl NativeHttp1Proxy {
                 prebuffered,
                 stream,
                 self.response_write_policy,
+                headers,
             )
             .await
             .map(|_| ())
@@ -45,20 +51,21 @@ impl NativeHttp1Proxy {
     #[cfg(feature = "load-balancer")]
     pub(crate) async fn handle_load_balanced_connection_takeover(
         &self,
+        headers: &NativeRouteResponseHeaderPolicy,
         request: NativeHttp1Request,
         offer: &WebSocketOffer,
         prebuffered: Vec<u8>,
         stream: NativeHttp1ConnectionStream,
     ) -> Result<(), crate::NativeHttp1Error> {
         let Some(load_balancer) = &self.load_balancer else {
-            return unavailable(stream).await;
+            return unavailable(headers, stream).await;
         };
         let client_ip = request
             .effective_client_addr
             .or(request.peer_addr)
             .map(|address| address.ip());
         let Some(selected) = load_balancer.select_or_wait(&request, client_ip).await else {
-            return unavailable(stream).await;
+            return unavailable(headers, stream).await;
         };
         let authority = selected.authority();
         let dynamic_upstream = self
@@ -73,7 +80,7 @@ impl NativeHttp1Proxy {
             if let Some(reporter) = selected.reporter() {
                 reporter.record_failure();
             }
-            return unavailable(stream).await;
+            return unavailable(headers, stream).await;
         };
         let result = upstream
             .websocket_tunnel(
@@ -82,6 +89,7 @@ impl NativeHttp1Proxy {
                 prebuffered,
                 stream,
                 self.response_write_policy,
+                headers,
             )
             .await;
         if let Some(reporter) = selected.reporter() {

@@ -41,6 +41,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             let route_method = preflight_method.unwrap_or(&request.method);
             let selected_route = self.select_route(route_method, &path);
             let decoded_policy_route = self.select_decoded_policy_route(route_method, &path);
+            let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
+                &route.response_headers
+            });
             if selected_route.is_none()
                 && self.fallback_web.is_none()
                 && self.fallback.is_none()
@@ -55,16 +58,18 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     }
                 }
             {
-                return NativeHttp1Response::new(404, "Not Found", b"not found\n")
-                    .close_connection();
+                return headers.rejection(
+                    NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
+                );
             }
             let client_ip = self.access_client_ip(&request);
             if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
                 );
-                return NativeHttp1Response::new(403, "Forbidden", b"forbidden\n")
-                    .close_connection();
+                return headers.rejection(
+                    NativeHttp1Response::new(403, "Forbidden", b"forbidden\n").close_connection(),
+                );
             }
             // Delay-mode rate limiting sleeps are still live downstream work.
             // Count them against concurrency so an attacker cannot park
@@ -75,13 +80,15 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::AdmissionRejected,
                     );
-                    return NativeHttp1Response::new(
-                        status,
-                        "Too Many Requests",
-                        b"too many requests\n",
-                    )
-                    .with_retry_after_secs(1)
-                    .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(
+                            status,
+                            "Too Many Requests",
+                            b"too many requests\n",
+                        )
+                        .with_retry_after_secs(1)
+                        .close_connection(),
+                    );
                 }
             };
             match self.check_vhost_rate_limit(client_ip) {
@@ -93,13 +100,11 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::RateLimit,
                     );
-                    return NativeHttp1Response::new(
-                        status,
-                        "Too Many Requests",
-                        b"rate limited\n",
-                    )
-                    .with_retry_after_secs(1)
-                    .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(status, "Too Many Requests", b"rate limited\n")
+                            .with_retry_after_secs(1)
+                            .close_connection(),
+                    );
                 }
             }
             #[cfg(feature = "wasm")]
@@ -124,14 +129,22 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                             )
                         {
                             fluxheim_observability::operational::security(fluxheim_observability::event::SecurityReason::AuthorizationRejected);
-                            return NativeHttp1Response::new(403, "Forbidden", b"forbidden\n")
-                                .close_connection();
+                            return route.response_headers.rejection(
+                                NativeHttp1Response::new(403, "Forbidden", b"forbidden\n")
+                                    .close_connection(),
+                            );
                         }
                         Some(route)
                     }
-                    NativeWasmRouteResolution::Reject(response) => return *response,
+                    NativeWasmRouteResolution::Reject(response) => {
+                        return headers.rejection(*response);
+                    }
                 }
             };
+            #[cfg(feature = "wasm")]
+            let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
+                &route.response_headers
+            });
             let route_concurrency_permits = match self
                 .acquire_route_concurrency_permits(decoded_policy_route, selected_route)
                 .await
@@ -141,13 +154,15 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::AdmissionRejected,
                     );
-                    return NativeHttp1Response::new(
-                        status,
-                        "Too Many Requests",
-                        b"too many requests\n",
-                    )
-                    .with_retry_after_secs(1)
-                    .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(
+                            status,
+                            "Too Many Requests",
+                            b"too many requests\n",
+                        )
+                        .with_retry_after_secs(1)
+                        .close_connection(),
+                    );
                 }
             };
             match self.check_route_rate_limits(decoded_policy_route, selected_route, client_ip) {
@@ -159,13 +174,11 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::RateLimit,
                     );
-                    return NativeHttp1Response::new(
-                        status,
-                        "Too Many Requests",
-                        b"rate limited\n",
-                    )
-                    .with_retry_after_secs(1)
-                    .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(status, "Too Many Requests", b"rate limited\n")
+                            .with_retry_after_secs(1)
+                            .close_connection(),
+                    );
                 }
             }
             #[cfg(feature = "wasm")]
@@ -175,17 +188,18 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             )
             .await
             {
-                return response;
+                return headers.rejection(response);
             }
             // A routing hook must never move a live body onto a buffered action.
             if request.body.grpc.is_some()
                 && !selected_route.is_some_and(|r| r.grpc.enabled && r.grpc.streaming)
             {
-                return NativeHttp1Response::new(400, "Bad Request", b"streaming route changed\n");
+                return headers.rejection(NativeHttp1Response::new(
+                    400,
+                    "Bad Request",
+                    b"streaming route changed\n",
+                ));
             }
-            let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
-                &route.response_headers
-            });
             if !selected_route
                 .is_some_and(NativeHttp1RouteProxyRoute::https_redirect_exempt_or_redirect)
                 && let Some(response) =
@@ -199,27 +213,27 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             if preflight_method.is_some() {
                 // A method-specific opt-out must neither inherit an OPTIONS grant
                 // nor dispatch OPTIONS to an action selected for a different verb.
-                return crate::native_http1_cors::cors_rejection();
+                return headers.rejection(crate::native_http1_cors::cors_rejection());
             }
             if let Some(route) = selected_route {
                 if let Some(response) = native_grpc_rejection_response(&route.grpc, &request) {
-                    return response;
+                    return headers.rejection(response);
                 }
                 if route.grpc.streaming && request.body.grpc.is_none() {
-                    return NativeHttp1Response::new(
+                    return headers.rejection(NativeHttp1Response::new(
                         400,
                         "Bad Request",
                         b"streaming requires HTTP/2\n",
-                    );
+                    ));
                 }
                 if let Some(stream) = request.body.grpc.as_mut() {
                     let limit = route.max_request_body_bytes.or(self.max_request_body_bytes);
                     if !stream.restrict(limit, route.request_body_timeout()) {
-                        return NativeHttp1Response::new(
+                        return headers.rejection(NativeHttp1Response::new(
                             413,
                             "Payload Too Large",
                             b"payload too large\n",
-                        );
+                        ));
                     }
                 }
                 let captures = route.matcher.captures(&path);
@@ -233,8 +247,10 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     match rewrite_route_request(request, rewrite_policy, &path, query.as_deref()) {
                         Some(request) => request,
                         None => {
-                            return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
-                                .close_connection();
+                            return headers.rejection(
+                                NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                                    .close_connection(),
+                            );
                         }
                     };
                 if route
@@ -242,17 +258,17 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     .or(self.max_request_body_bytes)
                     .is_some_and(|limit| (request.body.len() as u64) > limit)
                 {
-                    return NativeHttp1Response::new(
-                        413,
-                        "Payload Too Large",
-                        b"payload too large\n",
-                    )
-                    .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(413, "Payload Too Large", b"payload too large\n")
+                            .close_connection(),
+                    );
                 }
                 self.apply_traceparent(&mut request);
                 if !route.request_headers.apply(&mut request, Some(&captures)) {
-                    return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
-                        .close_connection();
+                    return headers.rejection(
+                        NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                            .close_connection(),
+                    );
                 }
                 #[cfg(feature = "wasm")]
                 let wasm_response_context = NativeWasmHeaderContext::from_path(&path);
@@ -264,10 +280,13 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return response;
+                    return headers.rejection(response);
                 }
                 let response_metadata_method = request.method.clone();
                 let mut response = route.handle(request, (&path, query.as_deref())).await;
+                if response.local_rejection {
+                    return response;
+                }
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
                     &route.wasm_hooks,
@@ -276,7 +295,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return failure;
+                    return headers.rejection(failure);
                 }
                 if let Some(stream) = &response.grpc {
                     stream.hold((vhost_concurrency_permit, route_concurrency_permits));
@@ -314,7 +333,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return response;
+                    return headers.rejection(response);
                 }
                 let response_metadata_method = request.method.clone();
                 #[cfg(any(
@@ -350,7 +369,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return failure;
+                    return headers.rejection(failure);
                 }
                 self.fallback_response_headers
                     .apply_digests_for_method(&response_metadata_method, &mut response);
@@ -369,7 +388,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return response;
+                    return headers.rejection(response);
                 }
                 #[cfg(feature = "wasm")]
                 let response = proxy
@@ -378,6 +397,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 #[cfg(not(feature = "wasm"))]
                 let response = proxy.handle(request).await;
                 let mut response = response;
+                if response.local_rejection {
+                    return response;
+                }
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
                     &self.wasm_hooks,
@@ -386,13 +408,15 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 )
                 .await
                 {
-                    return failure;
+                    return headers.rejection(failure);
                 }
                 self.fallback_response_headers
                     .apply_digests_for_method(&response_metadata_method, &mut response);
                 return response;
             }
-            NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection()
+            headers.rejection(
+                NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
+            )
         })
     }
 
@@ -501,11 +525,20 @@ impl NativeHttp1RouteProxy {
         mut stream: NativeHttp1ConnectionStream,
     ) -> Result<(), NativeHttp1Error> {
         let Some((path, query)) = request_path_and_query(&request) else {
-            return write_takeover_rejection(&mut stream, 400, "Bad Request", b"bad request\n")
-                .await;
+            return write_takeover_rejection(
+                &Default::default(),
+                &mut stream,
+                400,
+                "Bad Request",
+                b"bad request\n",
+            )
+            .await;
         };
         let selected_route = self.select_route(&request.method, &path);
         let decoded_policy_route = self.select_decoded_policy_route(&request.method, &path);
+        let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
+            &route.response_headers
+        });
         if selected_route.is_none() && self.fallback.is_none() && {
             #[cfg(feature = "php-fpm")]
             {
@@ -516,15 +549,30 @@ impl NativeHttp1RouteProxy {
                 true
             }
         } {
-            return write_takeover_rejection(&mut stream, 404, "Not Found", b"not found\n").await;
+            return write_takeover_rejection(
+                headers,
+                &mut stream,
+                404,
+                "Not Found",
+                b"not found\n",
+            )
+            .await;
         }
         let client_ip = self.access_client_ip(&request);
         if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
-            return write_takeover_rejection(&mut stream, 403, "Forbidden", b"forbidden\n").await;
+            return write_takeover_rejection(
+                headers,
+                &mut stream,
+                403,
+                "Forbidden",
+                b"forbidden\n",
+            )
+            .await;
         }
         #[cfg(feature = "wasm")]
         if !wasm_upgrade_supported(self, &[selected_route, decoded_policy_route]) {
             return write_takeover_rejection(
+                headers,
                 &mut stream,
                 503,
                 "Service Unavailable",
@@ -537,6 +585,7 @@ impl NativeHttp1RouteProxy {
             wasm_access_rejection_status(self, &[selected_route, decoded_policy_route]).await
         {
             return write_takeover_rejection(
+                headers,
                 &mut stream,
                 status,
                 status_reason(status),
@@ -552,6 +601,7 @@ impl NativeHttp1RouteProxy {
                     fluxheim_observability::event::SecurityReason::AdmissionRejected,
                 );
                 return write_takeover_limit_rejection(
+                    headers,
                     &mut stream,
                     status,
                     "Too Many Requests",
@@ -568,6 +618,7 @@ impl NativeHttp1RouteProxy {
                     fluxheim_observability::event::SecurityReason::RateLimit,
                 );
                 return write_takeover_limit_rejection(
+                    headers,
                     &mut stream,
                     status,
                     "Too Many Requests",
@@ -590,6 +641,7 @@ impl NativeHttp1RouteProxy {
                     Some(request) => request,
                     None => {
                         return write_takeover_rejection(
+                            headers,
                             &mut stream,
                             400,
                             "Bad Request",
@@ -604,6 +656,7 @@ impl NativeHttp1RouteProxy {
                 .is_some_and(|limit| (request.body.len() as u64) > limit)
             {
                 return write_takeover_rejection(
+                    headers,
                     &mut stream,
                     413,
                     "Payload Too Large",
@@ -612,8 +665,14 @@ impl NativeHttp1RouteProxy {
                 .await;
             }
             if !route.request_headers.apply(&mut request, Some(&captures)) {
-                return write_takeover_rejection(&mut stream, 400, "Bad Request", b"bad request\n")
-                    .await;
+                return write_takeover_rejection(
+                    headers,
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    b"bad request\n",
+                )
+                .await;
             }
             return route
                 .handle_connection_takeover(request, prebuffered, stream)
@@ -627,6 +686,7 @@ impl NativeHttp1RouteProxy {
         #[cfg(feature = "php-fpm")]
         if self.fallback_php.is_some() {
             return write_takeover_rejection(
+                headers,
                 &mut stream,
                 400,
                 "Bad Request",
@@ -634,7 +694,7 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         }
-        write_takeover_rejection(&mut stream, 404, "Not Found", b"not found\n").await
+        write_takeover_rejection(headers, &mut stream, 404, "Not Found", b"not found\n").await
     }
 
     async fn fallback_web_response(
@@ -667,7 +727,7 @@ impl NativeHttp1RouteProxy {
         if let Some(failure) =
             wasm_response_header_failure(&self.wasm_hooks, context, &mut response).await
         {
-            return failure;
+            return self.fallback_response_headers.rejection(failure);
         }
         self.fallback_response_headers
             .apply_digests_for_method(&request.method, &mut response);

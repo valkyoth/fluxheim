@@ -13,6 +13,7 @@ use crate::native_http1_proxy_peer_fill::strip_native_peer_fill_header;
 use crate::native_http1_proxy_request::{
     native_request_is_websocket_upgrade, websocket_internal_header, websocket_offer,
 };
+use crate::native_http1_route_response_headers::NativeRouteResponseHeaderPolicy;
 #[cfg(feature = "wasm")]
 use crate::native_http1_route_wasm::NativeWasmHooks;
 use crate::{
@@ -44,6 +45,18 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
 
     fn handle_connection_takeover<'a>(
         &'a self,
+        request: NativeHttp1Request,
+        prebuffered: Vec<u8>,
+        stream: NativeHttp1ConnectionStream,
+    ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
+        self.handle_scoped_takeover(&self.response_headers, request, prebuffered, stream)
+    }
+}
+
+impl NativeHttp1Proxy {
+    pub(crate) fn handle_scoped_takeover<'a>(
+        &'a self,
+        headers: &'a NativeRouteResponseHeaderPolicy,
         mut request: NativeHttp1Request,
         prebuffered: Vec<u8>,
         mut stream: NativeHttp1ConnectionStream,
@@ -51,6 +64,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         Box::pin(async move {
             let Some(offer) = websocket_offer(&request) else {
                 return crate::native_http1_route_action::write_takeover_rejection(
+                    headers,
                     &mut stream,
                     400,
                     "Bad Request",
@@ -63,6 +77,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
                 );
                 return crate::native_http1_route_action::write_takeover_rejection(
+                    headers,
                     &mut stream,
                     403,
                     "Forbidden",
@@ -77,7 +92,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
             if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
                 return crate::native_http1_route_action::write_takeover_response(
                     &mut stream,
-                    rejection.with_write_policy(self.response_write_policy),
+                    headers.rejection(rejection.with_write_policy(self.response_write_policy)),
                 )
                 .await;
             }
@@ -85,6 +100,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
                 || websocket_offer(&request).as_ref() != Some(&offer)
             {
                 return crate::native_http1_route_action::write_takeover_rejection(
+                    headers,
                     &mut stream,
                     400,
                     "Bad Request",
@@ -95,16 +111,20 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
             #[cfg(feature = "load-balancer")]
             if self.load_balancer.is_some() {
                 return self
-                    .handle_load_balanced_connection_takeover(request, &offer, prebuffered, stream)
+                    .handle_load_balanced_connection_takeover(
+                        headers,
+                        request,
+                        &offer,
+                        prebuffered,
+                        stream,
+                    )
                     .await;
             }
-            self.handle_static_connection_takeover(request, &offer, prebuffered, stream)
+            self.handle_static_connection_takeover(headers, request, &offer, prebuffered, stream)
                 .await
         })
     }
-}
 
-impl NativeHttp1Proxy {
     fn apply_proxy_headers(&self, request: &mut NativeHttp1Request) -> bool {
         #[cfg(feature = "auth-request")]
         if let Some(auth) = &self.auth_request {
@@ -202,7 +222,7 @@ impl NativeHttp1Proxy {
     ) -> NativeHttp1Response {
         #[cfg(feature = "auth-request")]
         if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
-            return rejection;
+            return self.response_headers.rejection(rejection);
         }
         #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
         {
@@ -213,12 +233,14 @@ impl NativeHttp1Proxy {
             }
         }
         if self.rejects_invalid_authenticated_peer_fill(&request) {
-            return NativeHttp1Response::new(
-                403,
-                "Forbidden",
-                b"invalid peer-fill authentication\n".as_slice(),
-            )
-            .close_connection();
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(
+                    403,
+                    "Forbidden",
+                    b"invalid peer-fill authentication\n".as_slice(),
+                )
+                .close_connection(),
+            );
         }
         strip_native_peer_fill_header(&mut request);
         #[cfg(any(
@@ -231,8 +253,9 @@ impl NativeHttp1Proxy {
             .as_ref()
             .map(|_| request.metadata_snapshot());
         if !self.apply_proxy_headers(&mut request) {
-            return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
-                .close_connection();
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
+            );
         }
         #[cfg(feature = "load-balancer")]
         if self.load_balancer.is_some() {
