@@ -352,11 +352,11 @@ upstream_dns_allow_private_addresses = false
   `upstream_verify_hostname` default to `true`; disabling certificate
   verification also requires hostname verification to be disabled so the policy
   cannot imply a hostname check that is not happening.
-- `upstream_alternative_cn` replaces the SNI-derived verification hostname with
-  one explicit non-wildcard hostname in OpenSSL streams. Rustls streams accept
-  but ignore it; use the expected certificate name
-  as SNI rather than relying on this override. It is not an additional name
-  checked alongside SNI. `upstream_ca_path` loads a route-local PEM CA bundle.
+- `upstream_alternative_cn` replaces the verification hostname in Rustls and
+  OpenSSL without changing SNI. It requires TLS and both verification flags
+  enabled. Use a single DNS hostname without a port, wildcard or trailing dot
+  for either explicit name. See [TCP stream TLS](../guides/tcp-streams.md#different-routing-and-certificate-names).
+  `upstream_ca_path` loads a route-local PEM CA bundle.
   `upstream_client_cert_path` and `upstream_client_key_path` configure upstream
   mTLS client material and must be set together. Custom trust roots and
   upstream client certificates are supported for rustls and OpenSSL builds.

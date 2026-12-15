@@ -39,7 +39,15 @@ pub(super) fn build_rustls_connector(route: &StreamRouteConfig) -> FluxResult<Ru
     };
 
     let mode = rustls_verification_mode(route);
-    if mode != RustlsVerificationMode::Full {
+    let alternative_name = route
+        .upstream_alternative_cn
+        .as_deref()
+        .map(|name| {
+            ServerName::try_from(name.to_owned())
+                .map_err(|_| FluxError::InvalidInput("invalid stream TLS verification name"))
+        })
+        .transpose()?;
+    if mode != RustlsVerificationMode::Full || alternative_name.is_some() {
         let delegate = WebPkiServerVerifier::builder(roots)
             .build()
             .map_err(|error| {
@@ -49,7 +57,11 @@ pub(super) fn build_rustls_connector(route: &StreamRouteConfig) -> FluxResult<Ru
             })?;
         config
             .dangerous()
-            .set_certificate_verifier(Arc::new(StreamRustlsVerifier::new(delegate, mode)));
+            .set_certificate_verifier(Arc::new(StreamRustlsVerifier {
+                delegate,
+                mode,
+                alternative_name,
+            }));
     }
 
     Ok(RustlsTlsConnector::from(Arc::new(config)))
@@ -137,8 +149,6 @@ fn rustls_verification_mode(route: &StreamRouteConfig) -> RustlsVerificationMode
         RustlsVerificationMode::SkipAll
     } else if !route.upstream_verify_hostname {
         RustlsVerificationMode::SkipHostname
-    } else if route.upstream_sni.is_none() {
-        RustlsVerificationMode::FullOrSkipAllForIp
     } else {
         RustlsVerificationMode::Full
     }
@@ -147,7 +157,6 @@ fn rustls_verification_mode(route: &StreamRouteConfig) -> RustlsVerificationMode
 pub(super) fn stream_upstream_tls_server_name(
     configured: Option<&str>,
     upstream_authority: &str,
-    socket_addr: std::net::SocketAddr,
 ) -> FluxResult<ServerName<'static>> {
     if let Some(configured) = configured {
         return ServerName::try_from(configured.to_owned()).map_err(|error| {
@@ -159,13 +168,14 @@ pub(super) fn stream_upstream_tls_server_name(
             FluxError::invalid_input(format!("stream upstream TLS host is invalid: {error}"))
         });
     }
-    Ok(ServerName::IpAddress(socket_addr.ip().into()))
+    Err(FluxError::InvalidInput(
+        "invalid stream TLS upstream authority",
+    ))
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum RustlsVerificationMode {
     Full,
-    FullOrSkipAllForIp,
     SkipHostname,
     SkipAll,
 }
@@ -174,12 +184,7 @@ enum RustlsVerificationMode {
 struct StreamRustlsVerifier {
     delegate: Arc<WebPkiServerVerifier>,
     mode: RustlsVerificationMode,
-}
-
-impl StreamRustlsVerifier {
-    fn new(delegate: Arc<WebPkiServerVerifier>, mode: RustlsVerificationMode) -> Self {
-        Self { delegate, mode }
-    }
+    alternative_name: Option<ServerName<'static>>,
 }
 
 impl ServerCertVerifier for StreamRustlsVerifier {
@@ -195,19 +200,7 @@ impl ServerCertVerifier for StreamRustlsVerifier {
             RustlsVerificationMode::Full => self.delegate.verify_server_cert(
                 end_entity,
                 intermediates,
-                server_name,
-                ocsp_response,
-                now,
-            ),
-            RustlsVerificationMode::FullOrSkipAllForIp
-                if matches!(server_name, ServerName::IpAddress(_)) =>
-            {
-                Ok(ServerCertVerified::assertion())
-            }
-            RustlsVerificationMode::FullOrSkipAllForIp => self.delegate.verify_server_cert(
-                end_entity,
-                intermediates,
-                server_name,
+                self.alternative_name.as_ref().unwrap_or(server_name),
                 ocsp_response,
                 now,
             ),
@@ -270,11 +263,11 @@ mod tests {
     }
 
     #[test]
-    fn rustls_without_explicit_sni_decides_ip_skip_per_connection() {
+    fn rustls_never_infers_a_verification_opt_out_from_an_address() {
         let route = tls_ip_route();
         assert_eq!(
             rustls_verification_mode(&route),
-            RustlsVerificationMode::FullOrSkipAllForIp
+            RustlsVerificationMode::Full
         );
     }
 

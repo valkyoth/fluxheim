@@ -71,6 +71,58 @@ fn stream_operator_limits_have_documented_boundaries() {
 
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
 #[test]
+fn stream_alternative_identity_requires_a_single_dns_name_and_verified_tls() {
+    let base = StreamRouteConfig {
+        name: "tls".into(),
+        listen: vec!["127.0.0.1:18080".into()],
+        upstream: Some("127.0.0.1:19001".into()),
+        upstream_tls: true,
+        upstream_sni: Some("routing.example.test".into()),
+        upstream_alternative_cn: Some("identity.example.test".into()),
+        ..Default::default()
+    };
+    for bad in [
+        "",
+        " ",
+        "name ",
+        "a..b",
+        "host:443",
+        "*.example.test",
+        "127.0.0.1",
+        "::1",
+        "[::1]",
+        "name.",
+        "bad\0name",
+        "a,b",
+    ] {
+        let mut route = base.clone();
+        route.upstream_alternative_cn = Some(bad.into());
+        assert!(route.validate().is_err(), "identity: {bad:?}");
+        let mut route = base.clone();
+        route.upstream_sni = Some(bad.into());
+        assert!(route.validate().is_err(), "sni: {bad:?}");
+    }
+    for (tls, chain, name) in [
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+    ] {
+        let mut route = base.clone();
+        route.upstream_tls = tls;
+        route.upstream_verify_cert = chain;
+        route.upstream_verify_hostname = name;
+        assert!(matches!(
+            route.validate(),
+            Err(crate::config::ConfigError::InvalidStreamProxyPolicy {
+                field: "stream.routes.upstream_alternative_cn",
+                ..
+            })
+        ));
+    }
+}
+
+#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
+#[test]
 fn stream_alternative_identity_is_accepted_by_validation() {
     // documented contract: runtime backend parity is covered by the live smoke.
     StreamRouteConfig {

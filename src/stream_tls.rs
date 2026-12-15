@@ -1,6 +1,4 @@
 use std::fmt;
-#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::config::StreamRouteConfig;
@@ -10,8 +8,6 @@ use crate::stream_tls_openssl::{build_openssl_connector, stream_upstream_tls_sni
 #[cfg(feature = "tls-rustls-backend")]
 use crate::stream_tls_rustls::{build_rustls_connector, stream_upstream_tls_server_name};
 use fluxheim_common::{FluxError, FluxResult};
-#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-use fluxheim_config::config_net::upstream_host;
 
 #[cfg(feature = "tls-rustls-backend")]
 use tokio_rustls::TlsConnector as RustlsTlsConnector;
@@ -35,10 +31,12 @@ pub(crate) struct StreamUpstreamTlsConnector {
 
 impl StreamUpstreamTlsConnector {
     pub(crate) fn from_route(route: &StreamRouteConfig) -> FluxResult<Option<Self>> {
+        route
+            .validate_upstream_tls_policy()
+            .map_err(|error| FluxError::invalid_input(error.to_string()))?;
         if !route.upstream_tls {
             return Ok(None);
         }
-        warn_if_ip_upstream_tls_verification_skips_hostname(route);
 
         Ok(Some(Self {
             sni: route.upstream_sni.as_deref().map(Arc::from),
@@ -73,11 +71,12 @@ impl StreamUpstreamTlsConnector {
         upstream_authority: &str,
         stream: tokio::net::TcpStream,
     ) -> FluxResult<FluxStream> {
-        let socket_addr = stream
-            .peer_addr()
-            .map_err(|err| FluxError::io("stream TLS peer address", err))?;
-        let server_name =
-            stream_upstream_tls_server_name(self.sni.as_deref(), upstream_authority, socket_addr)?;
+        let server_name = stream_upstream_tls_server_name(self.sni.as_deref(), upstream_authority)?;
+        if self.verify_cert && !matches!(server_name, rustls::pki_types::ServerName::DnsName(_)) {
+            return Err(FluxError::InvalidInput(
+                "verified stream TLS requires a DNS name",
+            ));
+        }
         let stream = self
             .rustls
             .connect(server_name, stream)
@@ -100,9 +99,14 @@ impl StreamUpstreamTlsConnector {
         })?;
 
         if sni.is_empty() {
+            if self.verify_cert {
+                return Err(FluxError::InvalidInput(
+                    "verified stream TLS requires a DNS name",
+                ));
+            }
             config.set_use_server_name_indication(false);
-            config.set_verify(SslVerifyMode::NONE);
-        } else if self.verify_cert {
+        }
+        if self.verify_cert {
             if self.verify_hostname {
                 // OpenSSL's set_host() replaces the previous hostname list; an
                 // alternative CN is an explicit verification override, not an
@@ -136,31 +140,6 @@ impl StreamUpstreamTlsConnector {
     }
 }
 
-#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-fn warn_if_ip_upstream_tls_verification_skips_hostname(route: &StreamRouteConfig) {
-    if !stream_route_tls_cert_verification_skips_for_ip_upstreams(route) {
-        return;
-    }
-    log::warn!(
-        target: "fluxheim::security",
-        "stream route '{}' enables upstream TLS certificate verification for one or more IP upstreams without upstream_sni; hostname verification is skipped for those IP connections",
-        route.name
-    );
-}
-
-#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-fn stream_route_tls_cert_verification_skips_for_ip_upstreams(route: &StreamRouteConfig) -> bool {
-    if !route.upstream_tls || !route.upstream_verify_cert || route.upstream_sni.is_some() {
-        return false;
-    }
-
-    route.upstreams().any(|upstream| {
-        upstream_host(upstream)
-            .map(|host| host.parse::<IpAddr>().is_ok())
-            .unwrap_or(false)
-    })
-}
-
 impl fmt::Debug for StreamUpstreamTlsConnector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -174,50 +153,5 @@ impl fmt::Debug for StreamUpstreamTlsConnector {
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-    use super::stream_route_tls_cert_verification_skips_for_ip_upstreams;
-    #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-    use crate::config::StreamRouteConfig;
-
-    #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-    fn tls_ip_route() -> StreamRouteConfig {
-        StreamRouteConfig {
-            name: "stream".to_owned(),
-            listen: vec!["127.0.0.1:8443".to_owned()],
-            upstreams: vec!["127.0.0.1:9443".to_owned()],
-            upstream_tls: true,
-            ..StreamRouteConfig::default()
-        }
-    }
-
-    #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
-    #[test]
-    fn ip_only_verified_stream_tls_without_sni_is_warnable() {
-        let mut route = tls_ip_route();
-        assert!(stream_route_tls_cert_verification_skips_for_ip_upstreams(
-            &route
-        ));
-
-        route.upstream_sni = Some("backend.example.test".to_owned());
-        assert!(!stream_route_tls_cert_verification_skips_for_ip_upstreams(
-            &route
-        ));
-
-        route.upstream_sni = None;
-        route.upstream = Some("backend.example.test:9443".to_owned());
-        route.upstreams.clear();
-        assert!(!stream_route_tls_cert_verification_skips_for_ip_upstreams(
-            &route
-        ));
-
-        route.upstream = None;
-        route.upstreams = vec![
-            "192.168.1.100:9443".to_owned(),
-            "backend.example.test:9443".to_owned(),
-        ];
-        assert!(stream_route_tls_cert_verification_skips_for_ip_upstreams(
-            &route
-        ));
-    }
-}
+#[path = "stream_tls_contract.rs"]
+mod tests;

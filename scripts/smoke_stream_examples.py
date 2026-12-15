@@ -278,18 +278,28 @@ def tls_cases(root, source, backend):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(root / "backend.pem", root / "backend-key.pem")
+    names = []
+    context.set_servername_callback(lambda _sock, name, _ctx: names.append(name))
     secured = replace_once(source, "upstream_tls = false", "upstream_tls = true")
     secured += '\nupstream_sni = "backend.example.test"\nupstream_ca_path = "backend.pem"\n'
-    with origin(context=context) as (upstream, _):
-        with gateway(root, secured, upstream) as port:
-            exchange(port)
-        wrong = replace_once(secured, 'upstream_sni = "backend.example.test"', 'upstream_sni = "wrong.example.test"')
-        with gateway(root, wrong, upstream) as port:
-            exchange(port, expected=b"")
-        with gateway(root, secured + 'upstream_alternative_cn = "wrong.example.test"\n', upstream) as port:
-            exchange(port, expected=b"ping" if backend == "rustls" else b"")
-        with gateway(root, wrong + 'upstream_alternative_cn = "backend.example.test"\n', upstream) as port:
-            exchange(port, expected=b"" if backend == "rustls" else b"ping")
+    wrong = replace_once(secured, 'upstream_sni = "backend.example.test"', 'upstream_sni = "wrong.example.test"')
+    generate(root, "untrusted", ["unrelated.example.test"])
+    with origin(context=context) as (upstream, hits):
+        for config, name, expected in (
+            (secured, "backend.example.test", b"ping"),
+            (wrong, "wrong.example.test", b""),
+            (secured + 'upstream_alternative_cn = "wrong.example.test"\n', "backend.example.test", b""),
+            (wrong + 'upstream_alternative_cn = "backend.example.test"\n', "wrong.example.test", b"ping"),
+            (wrong + 'upstream_alternative_cn = "other.example.test"\n', "wrong.example.test", b""),
+            (replace_once(wrong, '"backend.pem"', '"untrusted.pem"') +
+             'upstream_alternative_cn = "backend.example.test"\n', "wrong.example.test", b""),
+        ):
+            with gateway(root, config, upstream) as port:
+                before = len(hits)
+                seen = len(names)
+                exchange(port, expected=expected)
+                assert names[seen:] and all(actual == name for actual in names[seen:])
+                assert b"".join(hits[before:]) == expected
     generate(root, "client", ["client.example.test"], client=True)
     context.load_verify_locations(cafile=str(root / "client.pem"))
     context.verify_mode = ssl.CERT_REQUIRED
@@ -299,6 +309,10 @@ def tls_cases(root, source, backend):
             exchange(port, expected=b"")
         with gateway(root, mutual, upstream) as port:
             exchange(port)
+        virtual = replace_once(mutual, '"backend.example.test"', '"virtual.example.test"')
+        with gateway(root, virtual + 'upstream_alternative_cn = "backend.example.test"\n', upstream) as port:
+            exchange(port)
+            assert names[-1] == "virtual.example.test"
     print(f"streams: verified TLS/mTLS, wrong identity rejection and {backend} alternative-name contract: ok")
 
 

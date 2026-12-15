@@ -6,14 +6,29 @@ use crate::config_path::{validate_non_world_writable_parent, validate_path};
 use crate::config_stream::StreamRouteConfig;
 
 impl StreamRouteConfig {
-    pub(crate) fn validate_upstream_tls_policy(&self) -> Result<(), ConfigError> {
+    /// Validate the same TLS contract for file loading and direct connector construction.
+    pub fn validate_upstream_tls_policy(&self) -> Result<(), ConfigError> {
         if let Some(sni) = &self.upstream_sni
-            && sni.trim().is_empty()
+            && !stream_tls_dns_name(sni)
         {
             return Err(ConfigError::InvalidStreamProxyPolicy {
                 field: "stream.routes.upstream_sni",
-                reason: "must not be empty",
+                reason: "must be a DNS hostname without a port, wildcard or trailing dot",
             });
+        }
+        if let Some(name) = &self.upstream_alternative_cn {
+            if !self.upstream_tls || !self.upstream_verify_cert || !self.upstream_verify_hostname {
+                return Err(ConfigError::InvalidStreamProxyPolicy {
+                    field: "stream.routes.upstream_alternative_cn",
+                    reason: "requires upstream TLS with certificate and hostname verification",
+                });
+            }
+            if !stream_tls_dns_name(name) {
+                return Err(ConfigError::InvalidStreamProxyPolicy {
+                    field: "stream.routes.upstream_alternative_cn",
+                    reason: "must be a DNS hostname without a port, wildcard or trailing dot",
+                });
+            }
         }
         if self.upstream_tls
             && self.upstream_verify_cert
@@ -82,20 +97,6 @@ impl StreamRouteConfig {
             validate_path(field, path)?;
             validate_non_world_writable_parent(field, path)?;
         }
-        if let Some(alternative_cn) = &self.upstream_alternative_cn {
-            if alternative_cn.contains('*') {
-                return Err(ConfigError::InvalidStreamProxyPolicy {
-                    field: "stream.routes.upstream_alternative_cn",
-                    reason: "must not contain wildcards",
-                });
-            }
-            if normalize_host(alternative_cn).is_none() {
-                return Err(ConfigError::InvalidStreamProxyPolicy {
-                    field: "stream.routes.upstream_alternative_cn",
-                    reason: "must be a valid hostname",
-                });
-            }
-        }
         #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl")))]
         if self.upstream_tls {
             return Err(ConfigError::InvalidStreamProxyPolicy {
@@ -105,6 +106,13 @@ impl StreamRouteConfig {
         }
         Ok(())
     }
+}
+
+fn stream_tls_dns_name(name: &str) -> bool {
+    // A verification name is one DNS identifier, not an HTTP authority.
+    name.len() <= 253
+        && name.parse::<IpAddr>().is_err()
+        && normalize_host(name).is_some_and(|host| host.eq_ignore_ascii_case(name))
 }
 
 fn stream_upstream_authority_host_is_ip(upstream: &str) -> bool {

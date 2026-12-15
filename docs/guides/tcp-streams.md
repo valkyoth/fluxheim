@@ -233,12 +233,33 @@ verification also requires `upstream_verify_hostname = false`; this is not a
 solution for a missing CA or wrong name. Rustls still needs a nonempty root
 store to construct its connector in that mode.
 
-**Current limitation:** `upstream_alternative_cn` is accepted but ignored
-by the rustls stream connector. OpenSSL uses it to replace the verification
-name while retaining SNI. Rustls instead still verifies SNI: a matching SNI with
-a deliberately wrong alternative succeeds, and wrong SNI with a correct
-alternative fails. Do not depend on this option for portable stream identity
-policy. Keep SNI equal to the certificate's expected name until parity is fixed.
+### Different Routing And Certificate Names
+
+Usually the SNI name also identifies the certificate. If an origin uses one
+name to select a service but presents a certificate issued for another name,
+set the verification name explicitly:
+
+```toml
+# Inside the existing [[stream.routes]] table
+upstream = "10.0.0.11:9443"
+upstream_tls = true
+upstream_sni = "routing.example.test"
+upstream_alternative_cn = "database.example.test"
+upstream_ca_path = "/etc/fluxheim/upstreams/backend-ca.pem"
+```
+
+Fluxheim sends `routing.example.test` in the TLS handshake. Both Rustls and
+OpenSSL verify the certificate against **only** `database.example.test`.
+The override does not change the destination, DNS lookup or SNI. A certificate
+valid only for the routing name is rejected. Despite the historical option
+name, use a certificate with a DNS subject alternative name for the expected
+service. Normal chain, validity and server-usage checks still apply.
+
+**Upgrading:** Older Rustls stream builds ignored this setting. Remove an
+unused override or correct the expected name before restarting. Supply a
+single DNS hostname for each explicit name, without a port, wildcard, IP
+address, surrounding whitespace or trailing dot. An override requires TLS
+and both verification flags enabled; otherwise configuration is rejected.
 
 ## Complete Option Checklist
 
@@ -273,7 +294,7 @@ numbers are unset; zero is not a substitute for unset unless specified.
 | `upstream_sni` | Absent | Derived from hostname; explicit name required for verified numeric origins |
 | `upstream_verify_cert` | `true` | Certificate trust verification |
 | `upstream_verify_hostname` | `true` | Expected-name verification; requires verify-cert |
-| `upstream_alternative_cn` | Absent | Non-wildcard verification override; OpenSSL only in current stream runtime |
+| `upstream_alternative_cn` | Absent | DNS verification name instead of SNI; requires verified TLS |
 | `upstream_ca_path` | Absent | PEM root bundle; requires TLS and verify-cert |
 | `upstream_client_cert_path` | Absent | PEM client chain; requires TLS and paired key |
 | `upstream_client_key_path` | Absent | PEM client key; requires TLS and paired chain |
@@ -293,7 +314,7 @@ are not a live active-session gauge, exhaustive traffic accounting or HTTP APM.
 | Internal DNS origin fails | DNS guard; explicit trusted-private-DNS opt-in rather than disabling TLS checks |
 | Backup never used | Primary TCP/TLS succeeds; application failure is not connect failover |
 | Data stops despite regular traffic | Check the absolute connection lifetime, including time spent connecting |
-| TLS fails despite a configured alternative name | Current rustls limitation; use matching SNI and trusted CA |
+| TLS fails with an alternative name | Confirm SNI selects the intended backend and its certificate covers the override and chains to the route CA |
 | Editing drain or CA file has no effect | Stream service/connector restart required |
 
 ## Evidence And Open Work
@@ -306,8 +327,8 @@ sh scripts/smoke_stream_proxy.sh
 
 To exercise the alternate TLS backend separately, rebuild with
 `--no-default-features --features stream-proxy,tls-openssl` and run
-`python3 scripts/smoke_stream_examples.py --backend openssl`. The switch selects
-the expected identity contract; it does not change the already-built binary.
+`python3 scripts/smoke_stream_examples.py --backend openssl`. The switch labels
+the result; both builds must pass the same checks.
 
 The first smoke executes the actual loopback TCP server and temporary TLS
 origin, including explicit characterizations of open findings. Those assertions

@@ -231,6 +231,10 @@ impl StreamProxyApp {
         let upstream_selector = StreamUpstreamSelector::from_route(route)?;
         let source_policy = StreamSourcePolicy::from_route(route)?;
 
+        #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl")))]
+        route
+            .validate_upstream_tls_policy()
+            .map_err(|error| FluxError::invalid_input(error.to_string()))?;
         #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
         let upstream_tls_connector = StreamUpstreamTlsConnector::from_route(route)?;
 

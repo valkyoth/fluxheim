@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Rustls and OpenSSL TCP streams now check `upstream_alternative_cn` instead of
+  the SNI name when configured. Review existing overrides. Explicit names must
+  be DNS hostnames and an override requires verified TLS.
+
 - TCP stream `max_connection_secs` starts at acceptance. Include time for PROXY
   framing, DNS, TCP/TLS setup and failover when sizing this limit.
 
