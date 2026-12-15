@@ -185,11 +185,10 @@ methods, allowed headers and optional Max-Age. There is no setting here to
 grant private-network access. General response-header changes run first; CORS
 then owns these fields even if `[headers.response].enabled = false`.
 
-Explicit-origin actual responses merge `Origin` into Vary even when no CORS
+Explicit-origin and wildcard actual responses merge `Origin` into Vary even when no CORS
 permission is emitted. Successful preflights merge `Origin`,
 `Access-Control-Request-Method` and `Access-Control-Request-Headers`. Existing
-Vary values are retained; Vary `*` remains `*`. Wildcard-origin actual responses
-currently have the gap below. Also, early access/rate/body-limit or protocol
+Vary values are retained; Vary `*` remains `*`. Early access/rate/body-limit or protocol
 rejections can return before the response-policy stage. Do not promise CORS
 fields on every error or use those headers as proof an operation succeeded.
 
@@ -212,11 +211,28 @@ expose_headers = []
 allow_credentials = false
 ```
 
-Currently this changes the allow-origin field based on whether a valid Origin
-was supplied, without adding Origin to Vary. Until the documented limitation is fixed, use
-explicit origins where practical or ensure an independently tested cache policy
-does not reuse the wrong variant. Do not use wildcard CORS for data protected
-only by host/LAN access or assume it makes credentialed browser requests work.
+For an allowed GET with a single valid Origin, Fluxheim returns
+`Access-Control-Allow-Origin: *`. Without Origin, or for an invalid or repeated
+Origin, it omits that grant. **Both responses vary on Origin.** This applies
+when the policy runs on HEAD, a 304, or a cache hit as well. If a response
+already varies on Accept-Encoding, the combined result looks like this:
+
+```http
+Vary: Accept-Encoding, Origin
+```
+
+Fluxheim can reuse one stored public body and apply these CORS headers on
+each request. That does not make different backend bodies interchangeable:
+if the origin itself selects content based on Origin, configure and verify
+its cache key separately or disable caching. Downstream caches need to
+honor Vary. When upgrading or changing the policy, purge old intermediary
+entries or wait for them to expire; a fresh cached response will not learn
+about the new header until it is replaced. Allow for more downstream cache
+variants if many origins access a URL.
+
+Never use wildcard CORS for content intended to be private just because it
+is on an internal network. For credentialed browser access use specific
+origins and `allow_credentials = true`.
 
 ## Test and Troubleshoot
 
@@ -252,7 +268,7 @@ Repository qualification with a locally built binary:
 cargo build --locked --bin fluxheim --no-default-features --features proxy,web,tls-rustls
 python3 scripts/test_cors_examples.py
 python3 scripts/smoke_cors_examples.py
-# Also exercise a PHP route with a php-fpm build: add --php above.
+# With php-fpm and cache features add --php --cache to the preceding command.
 python3 scripts/smoke_cors_browser.py  # Linux with /usr/bin/google-chrome
 ```
 
@@ -262,7 +278,6 @@ These are recorded behavior gaps, not fixes delivered by this guide:
 
 | Finding | Current behavior | Planned correction |
 | --- | --- | --- |
-| the documented limitation | A wildcard-origin policy sends no allow-origin on a request without Origin, but sends `*` for an allowed request at the same URL; neither adds Vary: Origin. | the local follow-up: consistent cache-safe wildcard response semantics and intermediary/browser proof. |
 | the documented limitation | `allow_headers = ["*"]` and `allow_methods = ["*"]` pass validation but are compared literally; ordinary non-credentialed preflights are rejected. | the local follow-up: explicit validation or correctly scoped wildcard semantics; do not silently expand credentialed access. |
 
 The [Fetch cache discussion](https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches)

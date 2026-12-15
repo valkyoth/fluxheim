@@ -75,5 +75,35 @@ def preflight():
     print("CORS browser: credentialed POST allowed, disabled route blocked before POST: ok")
 
 
+def public_cache():
+    config = replace_once(EXAMPLE.read_text(), APP, "*")
+    config = replace_once(config, "allow_credentials = true", "allow_credentials = false")
+    with page() as (_, run), origin() as (upstream, hits), gateway(config, upstream) as port:
+        run("""
+            (async () => {
+              const get = async (path, mode) => {
+                const response = await fetch('http://127.0.0.1:%d' + path,
+                                             {mode, credentials: 'omit'});
+                const body = await response.text();
+                if (mode === 'cors' && (response.status !== 200 || body.trim() !== 'cors fixture'))
+                  throw Error('missing CORS response');
+                if (mode === 'no-cors' && response.type !== 'opaque') throw Error('expected opaque');
+              };
+              for (const [path, first, second] of [['/plain-first', 'no-cors', 'cors'],
+                                                   ['/cors-first', 'cors', 'no-cors']]) {
+                await get(path, first);
+                await get(path, second);
+                // Only readable responses let us wait for the full body.
+                if (second === 'cors') await get(path, second);
+              }
+              document.body.textContent = 'accepted';
+            })().catch(() => {document.body.textContent = 'rejected';});
+        """ % port)
+        for path in ("/plain-first", "/cors-first"):
+            assert hits.count(("GET", path)) == 2, hits
+    print("CORS browser: both cache orders, separate variants, repeated fetch hit: ok")
+
+
 if __name__ == "__main__":
     preflight()
+    public_cache()

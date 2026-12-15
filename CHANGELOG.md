@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Vary wildcard CORS replies on Origin even when no permission is emitted.
+  Invalidate old downstream cache entries to pick up the corrected metadata.
+
 - Honor the target route's CORS preflight opt-out. To delegate CORS to
   an application, route OPTIONS there too. Invalid or denied local preflights
   return 403 without permission headers.

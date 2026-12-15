@@ -38,11 +38,16 @@ def origin():
         def do_GET(self):
             hits.append((self.command, self.path))
             body = b"cors fixture\n"
-            self.send_response(200)
+            status = {"/not-modified": 304, "/missing": 404}.get(self.path, 200)
+            if status == 304:
+                body = b""
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Content-Type", "text/plain")
             self.send_header("Cache-Control", "public, max-age=60")
-            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Vary", "*" if self.path == "/star" else "Accept-Encoding")
+            if self.path == "/repeated":
+                self.send_header("Vary", "ORIGIN, Origin, Accept-Encoding")
             self.send_header("X-Request-Id", "fixture")
             for name, value in (("Allow-Origin", "https://origin.example.test"),
                                 ("Allow-Credentials", "true"), ("Expose-Headers", "x-origin"),
@@ -247,8 +252,33 @@ allow_private_tcp_upstreams = true
         assert hits[before:] == [("POST", "/reports"), ("OPTIONS", "/reports")]
 
 
+def check_cache(wildcard, upstream, hits):
+    cached = replace_once(wildcard, "[vhosts.proxy]", """
+[vhosts.cache]
+enabled = true
+status_header = "x-cache-status"
+content_types = ["text/plain"]
+extensions = ["txt"]
+max_object_bytes = "256KiB"
+status_ttls = { "200" = 60 }
+[vhosts.cache.memory]
+enabled = true
+max_size_bytes = "8MiB"
+[vhosts.proxy]""")
+    with gateway(cached, upstream) as port:
+        for path, first, second in (("/first.txt", None, APP), ("/second.txt", APP, None)):
+            before = len(hits)
+            for value, expected in ((first, "MISS"), (second, "HIT"), (first, "HIT")):
+                status, fields, _ = request(port, path=path, origin_value=value)
+                assert status == 200 and fields.get("x-cache-status") == expected, fields
+                assert fields.get("access-control-allow-origin") == ("*" if value else None)
+                assert "origin" in fields["vary"].lower()
+            assert len(hits) == before + 1
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--cache", action="store_true", help="also check cache hits")
     parser.add_argument("--php", action="store_true", help="also check PHP-FPM route selection")
     args = parser.parse_args()
     source = EXAMPLE.read_text()
@@ -273,12 +303,24 @@ def main():
                                 'allow_origins = ["*"]')
         wildcard = replace_once(wildcard, "allow_credentials = true", "allow_credentials = false")
         with gateway(wildcard, upstream) as port:
-            # documented contract: varying ACAO with no Origin cache discriminator.
-            absent = request(port, origin_value=None)[1]
-            present = request(port)[1]
-            assert "access-control-allow-origin" not in absent
-            assert present["access-control-allow-origin"] == "*"
-            assert "origin" not in absent["vary"].lower() and "origin" not in present["vary"].lower()
+            for method, path, value, expected in (
+                ("GET", "/resource", None, 200), ("GET", "/resource", APP, 200),
+                ("GET", "/resource", "null", 200), ("GET", "/resource", APP + "/", 200),
+                ("GET", "/repeated", APP, 200), ("HEAD", "/resource", APP, 200),
+                ("GET", "/missing", APP, 404), ("GET", "/not-modified", APP, 304),
+                ("DELETE", "/resource", APP, 200),
+            ):
+                status, fields, _ = request(port, method, path, value)
+                assert status == expected, (method, path, status)
+                grant = "*" if value == APP and method != "DELETE" else None
+                assert fields.get("access-control-allow-origin") == grant
+                assert "access-control-allow-credentials" not in fields
+                assert sorted(v.strip().lower() for v in fields["vary"].split(",")) == [
+                    "accept-encoding", "origin"]
+            assert request(port, path="/star")[1]["vary"] == "*"
+        if args.cache:
+            check_cache(wildcard, upstream, hits)
+        print("CORS: wildcard varies with Origin on valid, absent and denied requests: ok")
         for field, original in (("allow_headers", '["authorization", "content-type", "x-request-id"]'),
                                  ("allow_methods", '["GET", "HEAD", "POST"]')):
             stars = replace_once(source, f"{field} = {original}", f'{field} = ["*"]')
@@ -286,7 +328,7 @@ def main():
             with gateway(stars, upstream) as port:
                 # documented contract: accepted wildcard is compared as a literal token.
                 assert preflight(port)[0] == 403
-        print("CORS: wildcard Vary and wildcard-token gaps reproduced: ok")
+        print("CORS: wildcard-token limitations reproduced: ok")
 
 
 if __name__ == "__main__":

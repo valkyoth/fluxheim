@@ -152,9 +152,8 @@ impl NativeCorsPolicy {
             return;
         }
         self.apply_owned_headers(response, origin);
-        if !self.allow_origins.iter().any(|origin| origin == "*") {
-            ensure_vary_tokens(response, &["Origin"]);
-        }
+        // Even a wildcard grant is conditional on a single valid Origin.
+        ensure_vary_tokens(response, &["Origin"]);
     }
 
     fn allowed_origin<'a>(&self, request: &'a NativeHttp1Request) -> Option<&'a str> {
@@ -250,23 +249,29 @@ fn single_request_header<'a>(request: &'a NativeHttp1Request, name: &str) -> Opt
 }
 
 fn ensure_vary_tokens(response: &mut NativeHttp1Response, required: &[&str]) {
+    if !response
+        .headers()
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("vary"))
+    {
+        response.push_header("vary", required.join(", "));
+        return;
+    }
+    let mut seen = std::collections::BTreeSet::new();
     let mut values = response
         .headers()
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
         .flat_map(|(_, value)| value.split(','))
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && seen.insert(value.to_ascii_lowercase()))
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if values.iter().any(|value| value == "*") {
         return;
     }
     for required in required {
-        if !values
-            .iter()
-            .any(|value| value.eq_ignore_ascii_case(required))
-        {
+        if seen.insert(required.to_ascii_lowercase()) {
             values.push((*required).to_owned());
         }
     }

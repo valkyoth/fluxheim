@@ -8,6 +8,10 @@ const METHOD: &str = "access-control-request-method";
 const ALLOW: &str = "access-control-allow-origin";
 
 fn router(enabled: bool, methods: &[&str]) -> Arc<NativeHttp1HostRouter> {
+    scoped_router(enabled, methods, APP)
+}
+
+fn scoped_router(enabled: bool, methods: &[&str], origin: &str) -> Arc<NativeHttp1HostRouter> {
     let mut config = fluxheim_config::Config::default();
     config.headers.cors.enabled = true;
     config.headers.cors.allow_origins = vec![APP.into()];
@@ -20,7 +24,7 @@ fn router(enabled: bool, methods: &[&str]) -> Arc<NativeHttp1HostRouter> {
     let mut route = native_route_proxy_test_route();
     route.methods = methods.iter().map(|value| value.to_string()).collect();
     route.headers.cors.enabled = Some(enabled);
-    route.headers.cors.allow_origins = Some(vec![APP.into()]);
+    route.headers.cors.allow_origins = Some(vec![origin.into()]);
     vhost.routes.push(route);
     config.vhosts.push(vhost);
     Arc::new(
@@ -138,5 +142,41 @@ async fn rejected_cors_preflights_do_not_grant_any_permission() {
             exchange(router.clone(), "/route", h2, "OPTIONS", &[("origin", APP)]).await;
         assert_eq!(status, 302);
         assert!(!headers.contains_key(ALLOW));
+    }
+}
+
+#[tokio::test]
+async fn wildcard_cors_varies_on_origin_without_granting_invalid_or_duplicate_requests() {
+    let router = scoped_router(true, &[], "*");
+    for h2 in [false, true] {
+        for (fields, grant) in [
+            (vec![], false),
+            (vec![("origin", APP)], true),
+            (vec![("origin", "null")], false),
+            (vec![("origin", REPORTS), ("origin", APP)], false),
+        ] {
+            let (status, headers, _) = exchange(router.clone(), "/route", h2, "GET", &fields).await;
+            assert_eq!(status, 302);
+            assert_eq!(
+                headers.get(ALLOW).map(|v| v.to_str().unwrap()),
+                grant.then_some("*")
+            );
+            assert!(!headers.contains_key("access-control-allow-credentials"));
+            assert_eq!(headers.get_all("vary").iter().count(), 1);
+            assert_eq!(headers["vary"], "Origin");
+        }
+        let (_, headers, _) = exchange(
+            router.clone(),
+            "/route",
+            h2,
+            "OPTIONS",
+            &[("origin", APP), (METHOD, "GET")],
+        )
+        .await;
+        assert_eq!(headers[ALLOW], "*");
+        assert_eq!(
+            headers["vary"],
+            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+        );
     }
 }

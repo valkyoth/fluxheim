@@ -117,7 +117,7 @@ an automatic fallback. Configuration and examples: [CORS](../guides/cors.md).
 | `Origin` | Browser requesting origin | Read against configured origins |
 | `Access-Control-Request-Method` | Method proposed by a preflight | Read for local OPTIONS preflight handling |
 | `Access-Control-Request-Headers` | Header names proposed by a preflight | Read against the configured explicit header allowlist |
-| `Access-Control-Allow-Origin` | Origin allowed to read the response | Write when policy allows; review wildcard/cache variation limits |
+| `Access-Control-Allow-Origin` | Origin allowed to read the response | Write when policy allows; wildcard and explicit policies both vary on Origin |
 | `Access-Control-Allow-Credentials` | Permit credentialed browser access | Write `true` only with configured credentialed policy |
 | `Access-Control-Allow-Methods` | Methods admitted by preflight | Write configured method list on handled preflights |
 | `Access-Control-Allow-Headers` | Header names admitted by preflight | Write configured allowed names on handled preflights |
@@ -134,7 +134,7 @@ an automatic fallback. Configuration and examples: [CORS](../guides/cors.md).
 | `Pragma` | Legacy cache directives | Request no-cache participates in configured refresh; [caching](../guides/cache.md) |
 | `Expires` | Response expiry date | Static handler can emit a configured literal; application response can pass through. Do not assume it supplies proxy-cache TTL; [static files](../guides/static-files.md) |
 | `Age` | Cached response age | Read origin age for freshness accounting; write on cached responses; [caching](../guides/cache.md) |
-| `Vary` | Request fields distinguishing representations | Read for cache variants; CORS can add Origin. Compression preserves existing values and varies eligible identity, encoded, HEAD and 304 responses on Accept-Encoding; [cache options](cache-options.md) |
+| `Vary` | Request fields distinguishing representations | Read for cache variants; CORS adds Origin unless `*` already covers it. Compression preserves existing values and varies eligible identity, encoded, HEAD and 304 responses on Accept-Encoding; [cache options](cache-options.md) |
 | `Accept`, `Accept-Language` | Representation and language preferences | Preserved for peer fills alongside `Accept-Encoding`; custom public selectors need explicit `vary_request_headers`; [peer variants](../guides/cache-peer-fill.md#variant-safety-and-upgrades) |
 | `X-Fluxheim-Peer-Fill`, `X-Fluxheim-Peer-Fill-Version`, `X-Fluxheim-Peer-Fill-Context` | Internal peer-only lookup and bounded request context | Version 2; not application controls. Incompatible peer responses are rejected; [peer protocol](../guides/cache-peer-fill.md) |
 | `X-Fluxheim-Peer-Fill-Nonce`, `X-Fluxheim-Peer-Fill-Request-Signature`, `X-Fluxheim-Peer-Fill-Response-Signature` | Optional shared-secret peer authentication | Bind method, target, Host, nonce, variant context and response content; not encryption or application authorization |

@@ -1539,10 +1539,11 @@ rejects duplicate origins/methods/headers, rejects non-origin URLs, and never
 allows wildcard origin `*` with credentials. Valid preflights are answered
 locally with `204`; denied preflights receive `403` and do not reach the origin.
 Fluxheim owns the resulting CORS headers, replaces unsafe upstream values, and
-merges `Vary: Origin` for explicit-origin actual responses and all three
+merges `Vary: Origin` for both wildcard and explicit-origin actual responses (even
+without Origin) and all three
 `Origin`, `Access-Control-Request-Method`, `Access-Control-Request-Headers`
-tokens for successful preflights. Wildcard-origin actual responses currently
-omit Origin variation despite conditional allow-origin emission.
+tokens for successful preflights. Purge older downstream cache entries when
+changing CORS policy.
 A child opt-out never receives the parent's local grant. Include OPTIONS on
 that route to delegate preflights to its application. Use explicit method/header names rather than accepted-but-nonfunctional `*`
 entries. Early errors can bypass response policy. Response compression separately manages
