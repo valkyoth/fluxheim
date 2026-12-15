@@ -258,6 +258,10 @@ impl Display for ConfigError {
                 formatter,
                 "privacy-mode builds do not allow logging.access.enabled = true"
             ),
+            Self::InvalidAccessContext { field, selector } => write!(
+                formatter,
+                "logging.access.{field} requires include_context = true and {selector} = true"
+            ),
             Self::PrivacyModeFileLogging => write!(
                 formatter,
                 "privacy-mode builds do not allow logging.file.enabled = true"

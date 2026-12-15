@@ -370,6 +370,8 @@ allow_private_tcp_upstreams = true
                 )
                 assert validation.returncode != 0, header
                 assert b"logging.access.request_id_header" in validation.stdout + validation.stderr, validation.stderr
+            with config.open("a", encoding="utf-8") as settings:
+                settings.write("\n[logging.access]\ninclude_context = true\n")
             with (root / "process.log").open("wb") as output:
                 process = subprocess.Popen(command(config), cwd=root,
                     env=dict(os.environ, RUST_LOG="info"), stdout=output, stderr=output)
@@ -414,12 +416,21 @@ allow_private_tcp_upstreams = true
                     assert any(event.get("correlation") == by_id["retry-h1"]["correlation"] for event in errors), errors
                     assert by_id["ws"]["data"]["outcome"] == "completed"
                     assert by_id["ws"]["data"]["attempts"] == 1
+                    assert not any("access_context" in event for event in errors)
+                    for key in ("ws", "retry-h1", "cancel-h2"):
+                        assert by_id[key]["access_context"] == {
+                            "vhost": "proxy", "path_pattern": "fallback", "client_ip_family": "ipv4"
+                        }, by_id[key]
                     assert by_id["keep-0"]["correlation"]["trace_id"] != by_id["keep-1"]["correlation"]["trace_id"]
                     for protocol in ("h1", "h2"):
                         for i in range(12):
                             event = by_id[f"{protocol}-{i}"]
                             assert event["data"]["outcome"] == "completed"
                             assert event["data"]["attempts"] == (0 if i % 3 == 0 else 1), event
+                            assert event["access_context"] == {
+                                "vhost": ("static", "proxy", "php")[i % 3],
+                                "path_pattern": "fallback", "client_ip_family": "ipv4",
+                            }, event
                             correlation = event["correlation"]
                             matched = [span for span in trace_spans if span["spanId"] == correlation["span_id"]]
                             assert len(matched) == 1

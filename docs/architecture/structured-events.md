@@ -18,8 +18,8 @@ The application and native server enable it. Operational callers use a narrower
 API accepting finite event data. Native request owners install validated local
 correlation context; automatic/background operations do not inherit it.
 
-There is deliberately no arbitrary field map, message string, URL, path, host,
-IP, HTTP header, query value, body, credential or `Display`/`Error` input. Owners
+There is deliberately no arbitrary field map, message string, URL, raw Host,
+HTTP header, query value, body, credential or `Display`/`Error` input. Owners
 must map errors to a finite reason code, not format error chains first. A nested
 error of arbitrary depth therefore cannot trigger traversal, allocation or
 secret disclosure through this API. A compile-fail test protects that boundary.
@@ -74,7 +74,8 @@ completion/cancellation accounting is implemented; see the
    off/filter rejection applies to every family; reserved capacity does not mean
    forced logging. The runtime uses env_logger's matcher against fixed metadata
    and message before admission. A rejected event never enters a queue, encodes,
-   calls the logger or flushes the sink. No optional strings are captured.
+   calls the logger or flushes the sink. No optional strings are allocated by
+   the dispatcher. Opted-in requests can already hold fixed-size selections.
 3. The access switch gates only access events. Turning it off cannot implicitly
    disable otherwise permitted error/security/audit events.
 4. Privacy mode suppresses access events and all optional resources/correlation
@@ -82,8 +83,15 @@ completion/cancellation accounting is implemented; see the
    to this crate; a caller cannot override it with `privacy_mode = false`.
 5. Correlation and resource capture default off in the library. Callers must
    deliberately map existing settings to policy without changing operator choices.
-   Path/host/client-IP options remain configuration-compatible but gain no new
-   output through the current operational producers.
+   The native producer adds no access detail without `include_context`.
+
+The optional top-level `access_context` is an additive schema-v1 extension,
+accepted only for access outcomes. It carries configuration-derived `vhost`,
+`route`, `path_pattern` and `upstream_alias`, a closed `cache_phase`, and
+`client_ip_family`. Identifying `client_ip` and query-free `request_path` each
+require an additional explicit choice. Absent fields and empty contexts are
+omitted. See [field bounds and selection](../guides/logging.md#choose-access-details).
+These values are not copied into request correlation or event metrics.
 
 Correlation candidates are borrowed and their Debug implementation redacts
 everything. Privacy-disabled capture still requires both the corresponding
@@ -107,11 +115,11 @@ why a field was rejected. Privacy suppression does not expose size categories.
 - Maximum encoded event: 8192 bytes including text framing and one newline.
   The writer checks every write BEFORE buffer growth. Failure returns a finite
   error with no partial event. JSON escape expansion counts against the limit.
-- The closed schema has fewer than 32 fields counting nested object members.
+- The closed schema has at most 32 fields counting nested object members.
   Tests cover every envelope at maximum numeric/optional values; adding fields
   requires retaining that bound. There is no extensible unbounded field bag.
 - Strings are at most 1024 encoded bytes (message ceiling 4096). Current messages
-  are fixed short literals; dynamic retained strings are only bounded ASCII IDs.
+  are fixed short literals; retained identifiers and access labels use bounded ASCII.
   No scan/copy is made of an arbitrarily long rejected ID: length is checked first.
 - Encoding allocates at most an 8 KiB working buffer; the returned boxed byte
   slice has exactly the encoded length, without retained capacity slack. During
@@ -124,7 +132,8 @@ why a field was rejected. Privacy suppression does not expose size categories.
 
 The envelope includes schema_version, service_version (compiled crate version),
 timestamp_unix_nanos, level, message,
-data (with kind), optional resource, correlation, redacted and truncated.
+data (with kind), optional resource, optional access_context, correlation,
+redacted and truncated.
 No Deserialize implementation is provided for captured events. Producers,
 not unauthenticated JSON clients, construct them. See the
 [audit fixture](../../tests/fixtures/observability/structured-audit.json), whose
@@ -139,8 +148,9 @@ quota, hold its admission lock or occupy its queue. Boundary-adjacent bursts
 can total 200 per lane. Contention/poisoning, rate exhaustion and full queues
 drop without waiting for capacity. Admission precedes capture/encoding and I/O.
 
-Finite `EventData`, a timestamp, policy and fixed-capacity validated correlation
-enter a channel, without heap-backed strings. Queue payload storage is
+Finite `EventData`, a timestamp, policy, fixed-capacity validated correlation
+and optional fixed-capacity access context enter a channel, without heap-backed
+strings. A pending record is tested to fit in 1024 bytes. Queue payload storage is
 `128 * size_of::<Pending>()` per lane plus
 fixed channel bookkeeping. Each worker retains at most one in-flight event and
 encodes only the configured format, with the existing 8 KiB limit. Exactly three

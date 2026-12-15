@@ -51,6 +51,10 @@ fn logging_guide_defaults_and_level_values_match() {
     ] {
         assert_eq!(access[field].as_bool(), Some(true), "{field}");
     }
+    for field in ["include_context", "log_client_ip", "log_request_path"] {
+        // Default-off additions must not change serialized legacy snapshots.
+        assert!(access.get(field).is_none(), "{field}");
+    }
     assert_eq!(logging.access.request_id_header, "x-request-id");
     for level in ["off", "error", "warn", "info", "debug", "trace"] {
         let config: Config = toml::from_str(&format!("[logging]\nlevel = {level:?}")).unwrap();
@@ -101,6 +105,35 @@ fn logging_guide_sink_changes_require_restart_but_access_policy_does_not() {
         );
     }
     let mut new = old.clone();
+    new.logging.access.include_context = true;
+    new.logging.access.log_request_path = true;
+    new.logging.access.log_client_ip = true;
+    assert!(classify_reload(&old, &new).is_snapshot_safe());
     new.logging.access.request_id = false;
     assert!(classify_reload(&old, &new).is_snapshot_safe());
+}
+
+#[test]
+fn identifying_access_fields_require_two_explicit_choices() {
+    for (field, selector) in [
+        ("log_client_ip", "include_client_ip"),
+        ("log_request_path", "include_path"),
+    ] {
+        for context in [false, true] {
+            for selected in [false, true] {
+                let access: crate::AccessLoggingConfig = toml::from_str(&format!(
+                    "{field}=true\ninclude_context={context}\n{selector}={selected}"
+                ))
+                .unwrap();
+                if context && selected {
+                    access.validate().unwrap();
+                } else {
+                    assert_eq!(
+                        access.validate(),
+                        Err(ConfigError::InvalidAccessContext { field, selector })
+                    );
+                }
+            }
+        }
+    }
 }

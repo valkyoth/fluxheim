@@ -38,11 +38,11 @@ def access_records(contents):
     return result
 
 
-def has_complete_access(path):
+def has_complete_access(path, count=1):
     if not path.is_file():
         return False
     contents = path.read_text()
-    return contents.endswith("\n") and bool(access_records(contents))
+    return contents.endswith("\n") and len(access_records(contents)) >= count
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -50,6 +50,7 @@ class Origin(BaseHTTPRequestHandler):
         self.server.seen.append(dict(self.headers))
         self.send_response(200)
         self.send_header("Content-Length", "2")
+        self.send_header("Content-Type", "text/css")
         self.end_headers()
         self.wfile.write(b"ok")
 
@@ -75,7 +76,7 @@ def wait_for_connection(process, client, stderr=None):
 
 def run_case(binary, *, include=True, format_="json", target="stderr",
              file_sink=False, enabled=True, request_id=True, filter_=None,
-             expect=True, header="x-request-id"):
+             expect=True, header="x-request-id", context=False, identifying=False, cache=False):
     with private_fixture(fixture_parent(False)) as root:
         with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
             origin.daemon_threads = True
@@ -98,6 +99,24 @@ def run_case(binary, *, include=True, format_="json", target="stderr",
                 source = replace_once(source, 'request_id_header = "x-request-id"', f'request_id_header = "{header}"')
                 for name in INCLUDES:
                     source = replace_once(source, f'include_{name} = true', f'include_{name} = {str(include).lower()}')
+                if context:
+                    source = replace_once(source, "include_context = false", "include_context = true")
+                if identifying:
+                    for name in ("log_client_ip", "log_request_path"):
+                        source = replace_once(source, f"{name} = false", f"{name} = true")
+                if cache:
+                    source += """
+[vhosts.routes.cache]
+enabled = true
+extensions = ["css"]
+content_types = ["text/css"]
+include_query = true
+max_object_bytes = "256KiB"
+status_ttls = { "200" = 120 }
+[vhosts.routes.cache.memory]
+enabled = true
+max_size_bytes = "2MiB"
+"""
                 if file_sink:
                     source = replace_once(source, '[logging.file]\nenabled = false', '[logging.file]\nenabled = true')
                     source = replace_once(source, '# path = "logs/events.log"', 'path = "events.log"')
@@ -115,19 +134,23 @@ def run_case(binary, *, include=True, format_="json", target="stderr",
                 with stdout.open("wb") as out, stderr.open("wb") as err:
                     process = subprocess.Popen([str(binary), "--config", str(config)],
                                                cwd=root, env=environment, stdout=out, stderr=err)
-                    with closing(http.client.HTTPConnection("127.0.0.1", public, timeout=2)) as client:
-                        wait_for_connection(process, client, stderr)
-                        client.request("GET", f"/{CANARY}?token={CANARY}", headers={
-                            "Host": "logs.example.test", "Connection": "close",
-                            header: CANARY, "Authorization": f"Bearer {CANARY}",
-                        })
-                        response = client.getresponse()
-                        assert response.status == 200 and response.read() == b"ok"
+                    path = "/profile/123.css" if identifying else f"/{CANARY}.css"
+                    count = 2 if cache else 1
+                    for _ in range(count):
+                        with closing(http.client.HTTPConnection("127.0.0.1", public, timeout=2)) as client:
+                            wait_for_connection(process, client, stderr)
+                            headers = {"Host": "logs.example.test", "Connection": "close",
+                                       header: CANARY, "X-Forwarded-For": "203.0.113.17"}
+                            if not cache:
+                                headers["Authorization"] = f"Bearer {CANARY}"
+                            client.request("GET", f"{path}?token={CANARY}", headers=headers)
+                            response = client.getresponse()
+                            assert response.status == 200 and response.read() == b"ok"
                     if expect:
                         # Windows terminate() does not drain workers. Observe the
                         # complete record before stopping this owned fixture.
                         destination = root / "events.log" if file_sink else (stdout if target == "stdout" else stderr)
-                        wait_for(lambda: has_complete_access(destination))
+                        wait_for(lambda: has_complete_access(destination, count))
                     process.terminate()
                     process.wait(timeout=10)
                 assert len(origin.seen) == 1
@@ -139,16 +162,26 @@ def run_case(binary, *, include=True, format_="json", target="stderr",
                 streams = {"stdout": stdout.read_text(), "stderr": stderr.read_text()}
                 contents = (root / "events.log").read_text() if file_sink else streams[target]
                 events = access_records(contents)
-                assert len(events) == int(expect), events
-                for event in events:
+                assert len(events) == (count if expect else 0), events
+                for index, event in enumerate(events):
                     assert set(event["data"]) == ACCESS_KEYS, "documented contract changed: review field contract"
                     assert event["data"]["status"] == 200
                     assert event["data"]["outcome"] == "completed"
-                    assert event["data"]["attempts"] == 1
+                    assert event["data"]["attempts"] == (0 if index else 1)
+                    if context and include:
+                        expected = {"vhost": "logging-guide", "route": "application",
+                                    "path_pattern": "/", "client_ip_family": "ipv4"}
+                        if identifying:
+                            expected.update(client_ip="127.0.0.1", request_path=path)
+                        if cache:
+                            expected["cache_phase"] = ("MISS", "HIT")[index]
+                        assert event.get("access_context") == expected, event
+                    else:
+                        assert "access_context" not in event
                     assert "resource" not in event
                     assert CANARY not in json.dumps(event)
                     assert ("request_id" in event["correlation"]) == request_id
-                    if request_id:
+                    if request_id and index == 0:
                         assert event["correlation"]["request_id"] == seen[header]
                 other = streams["stdout" if target == "stderr" else "stderr"]
                 assert not access_records(other)
@@ -180,7 +213,12 @@ def main():
     run_case(binary, filter_="warn", expect=False)
     run_case(binary, filter_="info/Request outcome", header="x-correlation-id")
     run_case(binary, request_id=False)
-    print("logging guide smoke: 8 live scenarios passed")
+    run_case(binary, context=True)
+    run_case(binary, context=True, include=False)
+    run_case(binary, context=True, enabled=False, expect=False)
+    run_case(binary, context=True, identifying=True, format_="text", file_sink=True)
+    run_case(binary, context=True, cache=True)
+    print("logging guide smoke: 13 live scenarios passed")
 
 
 if __name__ == "__main__":

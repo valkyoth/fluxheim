@@ -146,7 +146,7 @@ choice; it is not syntax-compatible iRules, Lua or VCL execution.
 | Feature | Supported | Documentation |
 | --- | --- | --- |
 | Structured text/JSON logging, bounded queues and typed event fields | ✅ | [Logging and disclosure boundaries](docs/guides/logging.md) |
-| Native access completion and configurable access fields | Limited | [Current fields and unused options](docs/guides/logging.md#every-logging-option) |
+| Native access completion and configurable access fields | ✅ | [Access fields and privacy choices](docs/guides/logging.md#choose-access-details) |
 | Protected log files and rotation | ✅ | [File lifecycle](docs/guides/logging.md) |
 | Request IDs and distributed trace correlation | ✅ | [Correlation and tracing](docs/guides/opentelemetry-tracing.md) |
 | Per-vhost and module trace annotations | Limited: native enrichment pending | [Current span fields](docs/guides/opentelemetry-tracing.md#current-span-fields) |

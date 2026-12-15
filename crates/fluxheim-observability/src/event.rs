@@ -13,6 +13,9 @@
 
 use serde::Serialize;
 
+#[path = "event_access.rs"]
+mod access;
+pub use access::AccessContext;
 #[path = "event_encode.rs"]
 mod encode;
 #[path = "event_types.rs"]
@@ -91,6 +94,8 @@ pub struct StructuredEvent {
     data: EventData,
     #[serde(skip_serializing_if = "Option::is_none")]
     resource: Option<ResourceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_context: Option<AccessContext>,
     correlation: Correlation,
     redacted: bool,
     truncated: bool,
@@ -116,6 +121,7 @@ impl StructuredEvent {
             message: data.message(),
             data,
             resource: None,
+            access_context: None,
             correlation: Correlation::default(),
             redacted: false,
             truncated: false,
@@ -162,6 +168,19 @@ impl StructuredEvent {
             }
         }
         Some(event)
+    }
+
+    pub(crate) fn with_access_context(mut self, context: Option<AccessContext>) -> Self {
+        if let Some(context) = context
+            && matches!(self.data, EventData::Access { .. })
+        {
+            self.redacted |= context.redacted;
+            self.truncated |= context.truncated;
+            if !context.is_empty() {
+                self.access_context = Some(context);
+            }
+        }
+        self
     }
 
     pub fn admission_class(&self) -> AdmissionClass {

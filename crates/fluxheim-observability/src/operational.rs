@@ -93,9 +93,20 @@ pub fn emit_correlated(
     correlation: crate::event::CorrelationInput<'_>,
     policy: crate::event::CapturePolicy,
 ) {
+    emit_with_context(data, correlation, policy, None);
+}
+
+/// Context can only accompany enabled, non-private access events. Measurement
+/// receives the original bounded event, never the optional logging fields.
+pub fn emit_with_context(
+    data: EventData,
+    correlation: crate::event::CorrelationInput<'_>,
+    policy: crate::event::CapturePolicy,
+    context: Option<&crate::event::AccessContext>,
+) {
     metrics::record(metrics::Measurement::Event(data));
     if let Some(dispatcher) = DISPATCHER.get() {
-        dispatcher.try_emit_correlated(data, correlation, policy);
+        dispatcher.try_emit_with_context(data, correlation, policy, context);
     }
 }
 

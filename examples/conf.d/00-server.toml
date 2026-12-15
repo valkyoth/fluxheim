@@ -39,6 +39,8 @@ append = true
 
 [logging.access]
 enabled = true
+# These selectors require include_context = true; IP and request path stay off.
+include_context = false
 include_host = true
 include_path = true
 request_id = true

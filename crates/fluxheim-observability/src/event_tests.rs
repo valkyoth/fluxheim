@@ -411,6 +411,22 @@ fn every_envelope_fits_when_all_optional_fields_and_numbers_are_maximal() {
             true,
         );
         if let Some(event) = event {
+            let mut context = AccessContext::default();
+            context.set_vhost(&"a".repeat(64));
+            context.set_route(&"b".repeat(64));
+            context.set_upstream_alias(Some(&"c".repeat(64)));
+            context.set_path_pattern(&format!("/{}", "x".repeat(127)));
+            context.set_request_path(&format!("/{}", "y".repeat(255)));
+            context.set_client(
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(),
+                true,
+            );
+            context.set_cache_phase("REVALIDATED");
+            let event = event.with_access_context(Some(context));
+            assert_eq!(
+                json(&event).get("access_context").is_some(),
+                matches!(data, EventData::Access { .. })
+            );
             assert_wire_bounds(&event);
         } else {
             assert!(cfg!(feature = "privacy-mode") && matches!(data, EventData::Access { .. }));

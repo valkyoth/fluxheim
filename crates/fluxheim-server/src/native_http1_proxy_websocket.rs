@@ -82,6 +82,7 @@ impl NativeHttp1Proxy {
             }
             return unavailable(headers, stream).await;
         };
+        crate::native_request_telemetry::access::upstream(selected.alias());
         let result = upstream
             .websocket_tunnel(
                 &request,

@@ -181,6 +181,10 @@ pub enum ConfigError {
     },
     PrivacyModeTracing,
     PrivacyModeAccessLogging,
+    InvalidAccessContext {
+        field: &'static str,
+        selector: &'static str,
+    },
     PrivacyModeFileLogging,
     MissingLoggingFilePath,
     EmptyLoggingFilePath,

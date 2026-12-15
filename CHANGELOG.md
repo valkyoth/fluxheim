@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Native access logs can include bounded route, vhost, matched path pattern,
+  client IP family, upstream alias and cache phase with `include_context = true`.
+  Actual IP and query-free path each require another explicit opt-in. Existing
+  configurations and privacy-mode output stay unchanged.
+
 - Check complete Cargo feature selections before packaging, including nested
   TLS aliases and privacy conflicts. Custom package inputs must select public
   root features; include `default` explicitly when retaining Cargo defaults.

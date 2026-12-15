@@ -41,6 +41,7 @@ impl NativeHttp1Proxy {
             return (selected, Err(missing_transport()));
         };
         loop {
+            crate::native_request_telemetry::access::upstream(selected.alias());
             attempted.push(selected.address());
             let result = upstream.send(request).await;
             if let Some(reporter) = selected.reporter() {

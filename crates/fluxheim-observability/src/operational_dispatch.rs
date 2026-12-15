@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::event::{
-    AdmissionClass, CapturePolicy, CorrelationInput, EventData, EventFormat, StructuredEvent,
+    AccessContext, AdmissionClass, CapturePolicy, CorrelationInput, EventData, EventFormat,
+    StructuredEvent,
 };
 
 pub const QUEUE_CAPACITY: usize = 128;
@@ -21,6 +22,7 @@ struct Pending {
     data: EventData,
     timestamp: u64,
     correlation: PendingCorrelation,
+    access_context: Option<AccessContext>,
     policy: CapturePolicy,
 }
 
@@ -220,6 +222,7 @@ impl Dispatcher {
             data,
             CorrelationInput::default(),
             CapturePolicy::default(),
+            None,
             now,
         );
     }
@@ -230,7 +233,17 @@ impl Dispatcher {
         correlation: CorrelationInput<'_>,
         policy: CapturePolicy,
     ) {
-        self.emit_at(data, correlation, policy, Instant::now());
+        self.try_emit_with_context(data, correlation, policy, None);
+    }
+
+    pub(super) fn try_emit_with_context(
+        &self,
+        data: EventData,
+        correlation: CorrelationInput<'_>,
+        policy: CapturePolicy,
+        access_context: Option<&AccessContext>,
+    ) {
+        self.emit_at(data, correlation, policy, access_context, Instant::now());
     }
 
     fn emit_at(
@@ -238,6 +251,7 @@ impl Dispatcher {
         data: EventData,
         correlation: CorrelationInput<'_>,
         policy: CapturePolicy,
+        access_context: Option<&AccessContext>,
         now: Instant,
     ) {
         let index = match data.admission_class() {
@@ -266,6 +280,9 @@ impl Dispatcher {
             data,
             timestamp: u64::try_from(crate::unix_time_nanos()).unwrap_or(u64::MAX),
             correlation: PendingCorrelation::capture(correlation, policy),
+            access_context: access_context
+                .filter(|_| policy.include_resource && matches!(data, EventData::Access { .. }))
+                .copied(),
             policy,
         };
         match lane.sender.try_send(pending) {
@@ -348,7 +365,12 @@ fn writer_loop(
             pending.policy,
             true,
         )
-        .and_then(|event| event.encode(format).ok());
+        .and_then(|event| {
+            event
+                .with_access_context(pending.access_context)
+                .encode(format)
+                .ok()
+        });
         let result = if let Some(encoded) = encoded {
             increment(&c.encoded);
             writer

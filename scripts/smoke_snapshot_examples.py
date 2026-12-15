@@ -9,7 +9,7 @@ import subprocess
 import tomllib
 
 from smoke_admin_examples import CONTROL, EXAMPLE, OBSERVER, request, server
-from smoke_log_file_rotation import fixture_parent, private_fixture, wait_for
+from smoke_log_file_rotation import fixture_parent, private_fixture, records, wait_for
 from smoke_logging_examples import replace_once
 from smoke_operational_events import port
 
@@ -72,7 +72,42 @@ def publish(binary, root, filename):
     return stored_id(root)
 
 
+def access_context_reload(binary):
+    with private_fixture(fixture_parent(False)) as root:
+        source, public, admin = prepare(root)
+        source += '\n[logging.file]\nenabled = true\npath = "access.log"\n'
+        candidate = source + (
+            "\n[logging.access]\ninclude_context = true\n"
+            "log_client_ip = true\nlog_request_path = true\n"
+        )
+        (root / "context.toml").write_text(candidate)
+
+        def access():
+            return [record for record in records(root / "access.log")
+                    if record.get("data", {}).get("kind") == "access"]
+
+        with server(binary, root, source, public):
+            wait_for(lambda: len(access()) == 1)
+            assert "access_context" not in access()[0]
+            baseline = action(admin, "snapshot", expected=201)["snapshot"]
+            publish(binary, root, "context.toml")
+            action(admin, "reload")
+            assert request(public, "/index.html?secret=private-query-canary")[2] == b"ready"
+            wait_for(lambda: len(access()) == 2)
+            assert access()[1]["access_context"] == {
+                "vhost": "admin.example.test", "client_ip_family": "ipv4",
+                "client_ip": "127.0.0.1", "request_path": "/index.html", "path_pattern": "fallback",
+            }
+            action(admin, f"rollback?live=true&to={baseline}")
+            assert request(public, "/index.html")[2] == b"ready"
+            wait_for(lambda: len(access()) == 3)
+            assert "access_context" not in access()[2]
+            assert "private-query-canary" not in json.dumps(access())
+    print("access context: snapshot opt-in and live rollback passed")
+
+
 def run(binary):
+    access_context_reload(binary)
     with private_fixture(fixture_parent(False)) as root:
         source, public, admin = prepare(root)
         cli(binary, root, "--config", root / "baseline.toml", "--validate-config")

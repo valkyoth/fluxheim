@@ -50,23 +50,80 @@ Paths resolve relative to the file defining them; create trusted parents first.
 | `logging.file.path` | unset | Required when file output is enabled; even a supplied inactive path is validated |
 | `logging.file.append` | `true` | `false` truncates only at startup after trust/alias checks; reopen always appends |
 | `logging.access.enabled` | `true` | Permit native access-completion events, still subject to effective filtering and queue/rate admission; false by default in privacy builds |
-| `logging.access.include_host` | `true` | Accepted but unused by native access events; the documented limitation |
-| `logging.access.include_client_ip` | `true` | Accepted but unused by native access events; the documented limitation |
-| `logging.access.include_cache_phase` | `true` | Accepted but unused by native access events; the documented limitation |
-| `logging.access.include_path` | `true` | Accepted but unused by native access events; the documented limitation |
-| `logging.access.include_route` | `true` | Accepted but unused by native access events; the documented limitation |
-| `logging.access.include_upstream` | `true` | Accepted but unused by native access events; the documented limitation |
+| `logging.access.include_context` | `false` | Enable the optional `access_context` object on access completions only |
+| `logging.access.include_host` | `true` | Configured `vhost` name (or `root`), not the client's Host |
+| `logging.access.include_client_ip` | `true` | `client_ip_family` (`ipv4` or `ipv6`) of the resolved client |
+| `logging.access.include_cache_phase` | `true` | Internal final `cache_phase` when available, such as `HIT`, `MISS`, `BYPASS`, `REVALIDATED` or `STALE` |
+| `logging.access.include_path` | `true` | Configured `path_pattern` (exact path, prefix, `regex` or `fallback`), never captured regex groups |
+| `logging.access.include_route` | `true` | Selected named `route`, including a new selection by a Wasm hook |
+| `logging.access.include_upstream` | `true` | Configured `upstream_alias` on the last attempted load-balanced transport, never an address or URL |
+| `logging.access.log_client_ip` | `false` | Also emit the resolved `client_ip`; requires both `include_context` and `include_client_ip` |
+| `logging.access.log_request_path` | `false` | Also emit the parsed `request_path` before rewriting; requires both `include_context` and `include_path` |
 | `logging.access.request_id` | `true` | Manage the selected request-correlation header and include the admitted ID in request-scoped events; independent of access output |
 | `logging.access.request_id_header` | `x-request-id` | Only x-request-id or x-correlation-id, case-insensitive, while request_id is enabled |
 
-**Current limitation:** the six `include_*` fields currently neither add data when true
-nor emit empty fields when false. Native access records have no host, path,
-client-IP, route, upstream or cache-phase field. They also do not implement the
-old compression/TLS/client-certificate/alias fields described by the historical
-producer. Do not design parsers or incident procedures around those fields.
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-requires an explicit privacy/compatibility decision and implementation or
-deprecation; this documentation does not silently enable raw identifying data.
+### Choose Access Details
+
+Upgrading does not add fields. To answer "which route served this request, and
+was it a cache hit?" edit the existing table, not a second copy:
+
+```toml
+[logging.access]
+enabled = true
+include_context = true
+include_host = true
+include_route = true
+include_path = true
+include_cache_phase = true
+include_upstream = true
+include_client_ip = false
+```
+
+For example, a hit on `/assets/site.css?theme=light` might include this
+additional top-level object alongside the unchanged `data` and `correlation`:
+
+```json
+{"access_context":{"vhost":"shop","route":"assets","path_pattern":"/assets/","cache_phase":"HIT"}}
+```
+
+There is no upstream alias on a hit served without an origin attempt. A retry
+records the last attempted alias and `data.attempts` counts all attempts.
+Selections not reached before an error or cancellation are absent. An empty
+context is omitted. Parsers should accept optional fields in schema version 1;
+text logs use the same JSON object after the fixed prefix. Unrelated event
+families, metrics and traces do not receive this object.
+
+**Identifying information:** an address can identify a visitor and even a
+query-free path may contain a private document name, account ID or reset token.
+Leave these options off unless necessary. For a limited investigation on a
+service with suitable access controls and retention, change the table to:
+
+```toml
+[logging.access]
+enabled = true
+include_context = true
+include_client_ip = true
+log_client_ip = true
+include_path = true
+log_request_path = true
+```
+
+This adds, for example, `"client_ip_family":"ipv4"`, `"client_ip":"192.0.2.7"`
+and `"request_path":"/assets/site.css"`. The address follows the same
+[trusted proxy rules](request-headers.md) as routing; no port or raw forwarding
+chain is copied. The path never includes a query, fragment, authority or headers.
+Set either `log_*` value back to false independently. A true value without its
+required selectors is a configuration error. Access settings are snapshot-safe:
+in-flight requests keep the policy with which they started. Disabling access
+output does not disable request-ID handling. Privacy builds prohibit access
+output regardless of these settings.
+
+Names and aliases allow 1-64 ASCII letters, digits, dot, underscore or dash.
+Path labels (128 bytes) and actual paths (256 bytes) also allow slash and tilde;
+they must start with a single slash. Other values, including percent-encoded
+or non-ASCII paths, are omitted, not shortened. The envelope marks a rejected
+value with `redacted` and an overlength value also with `truncated`. These checks
+are not a secret detector. Choose non-sensitive configured labels.
 
 ### Filtering And Admin Availability
 
@@ -353,7 +410,7 @@ admissions, pending work and worker liveness as well.
 | Symptom | What to check |
 | --- | --- |
 | No access event for a completed request | Effective RUST_LOG/INFO filtering, access.enabled, privacy build, ordinary lane limits and whether the request reached telemetry |
-| Missing path/client/route/cache fields | the documented limitation: current native events do not emit them, regardless of include_* settings |
+| Missing path/client/route/cache fields | Check `include_context`, individual selectors, whether the request reached that operation and the redaction flags |
 | INFO configured but output still quiet | Service/container environment may set RUST_LOG; restart after changing sink/filter configuration |
 | Admin mutation returns audit_unavailable | Permit all audit severities and check audit queue/rate/worker health; do not bypass admission |
 | Stream empty after enabling file output | File replaces stdout/stderr for ordinary records; fatal and pre-initialization CLI diagnostics remain separate |
@@ -375,8 +432,8 @@ python3 scripts/smoke_log_file_rotation.py --binary target/debug/fluxheim
 ```
 
 The first smoke checks JSON/text, stderr/stdout/file routing, startup truncation,
-effective filtering, request IDs independent of access output and current unused
-field behavior. Rotation has separate permission/error/alias recovery checks.
+effective filtering, correlation without access output, default omission,
+opted-in labels, identifying fields and real cache misses/hits. Rotation has separate permission/error/alias recovery checks.
 These tests do not certify all input paths or guarantee lossless collection.
 
 Implementation: [configuration](../../crates/fluxheim-config/src/config_logging.rs),

@@ -249,6 +249,8 @@ format = "text"
 path = "original.log"
 append = false
 [logging.access]
+include_context = true
+log_client_ip = true
 include_path = false
 request_id_header = "x-correlation-id"
 [metrics]
@@ -276,6 +278,9 @@ tls_ca_cert_path = "traces-ca.pem"
     );
     assert_eq!(cfg.logging.file.path, Some(dir.child("original.log")));
     assert!(!cfg.logging.file.append);
+    assert!(cfg.logging.access.include_context);
+    assert!(cfg.logging.access.log_client_ip);
+    assert!(!cfg.logging.access.log_request_path);
     assert!(!cfg.logging.access.include_host);
     assert!(!cfg.logging.access.include_path);
     assert_eq!(cfg.logging.access.request_id_header, "x-correlation-id");

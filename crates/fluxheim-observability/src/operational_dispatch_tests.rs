@@ -356,3 +356,75 @@ fn rate_budget_recovers_and_counters_saturate() {
         assert_eq!(lane.status().rate_limited, u64::MAX);
     }
 }
+
+#[test]
+fn access_context_requires_admission_and_stays_out_of_other_lanes() {
+    assert!(std::mem::size_of::<Pending>() <= 1024);
+    let output = Output::default();
+    let dispatcher = Dispatcher::new(
+        EventFormat::Text,
+        Arc::new(|_| true),
+        [
+            Box::new(output.clone()),
+            Box::new(output.clone()),
+            Box::new(output.clone()),
+        ],
+    )
+    .unwrap();
+    let mut context = crate::event::AccessContext::default();
+    context.set_vhost("access-only");
+    let data = EventData::Access {
+        outcome: crate::event::AccessOutcome::Cancelled,
+        method: crate::event::Method::GET,
+        status: None,
+        bytes_sent: 0,
+        attempts: 0,
+        duration_micros: 1,
+    };
+    let policy = CapturePolicy {
+        access_enabled: true,
+        include_resource: true,
+        ..Default::default()
+    };
+    for (event, p) in [
+        (data, policy),
+        (
+            data,
+            CapturePolicy {
+                include_resource: false,
+                ..policy
+            },
+        ),
+        (
+            data,
+            CapturePolicy {
+                access_enabled: false,
+                ..policy
+            },
+        ),
+        (
+            data,
+            CapturePolicy {
+                privacy_mode: true,
+                ..policy
+            },
+        ),
+        (security(), policy),
+        (audit(), policy),
+        (error(), policy),
+    ] {
+        dispatcher.try_emit_with_context(event, CorrelationInput::default(), p, Some(&context));
+    }
+    dispatcher.shutdown(Duration::from_secs(2));
+    let bytes = output.0.lock().unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let expected = usize::from(!cfg!(feature = "privacy-mode"));
+    assert_eq!(text.lines().count(), 3 + 2 * expected);
+    assert_eq!(text.matches("access-only").count(), expected);
+    assert_eq!(text.matches("access_context").count(), expected);
+    assert!(
+        text.lines()
+            .filter(|line| line.contains("access-only"))
+            .all(|line| line.starts_with("INFO access "))
+    );
+}

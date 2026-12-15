@@ -19,6 +19,7 @@ import threading
 import time
 
 from smoke_log_file_rotation import private_fixture
+from smoke_logging_examples import access_records, has_complete_access
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,6 +237,10 @@ def run_retry_case(parent, enabled):
         with private_fixture(None if os.name == "nt" else parent) as directory, tempfile.TemporaryFile() as log:
             config = Path(directory) / "fluxheim.toml"
             source = retry_config((EXAMPLES / "local.toml").read_text(), public, first, second, enabled)
+            source = replace_once(source, 'level = "warn"', 'level = "info"')
+            source = replace_once(source, '[logging.access]\nenabled = false',
+                                  '[logging.access]\nenabled = true\ninclude_context = true')
+            source += '\n[logging.file]\nenabled = true\npath = "access.log"\n'
             command = [str(BINARY), "--config", str(config)]
             if enabled:
                 for budget in ("", "budget_per_window = 0\n"):
@@ -256,6 +261,14 @@ def run_retry_case(parent, enabled):
                 # Socket readiness must not consume an application retry/budget.
                 wait_for(process, lambda: listener_ready(public), "retry listener")
                 assert_retry_sequence(public, enabled, a, first_calls, second_calls)
+                path = directory / "access.log"
+                wait_for(process, lambda: has_complete_access(path, 3), "attempt access logs")
+                events = access_records(path.read_text())
+                assert [e["access_context"]["upstream_alias"] for e in events] == [
+                    "app-b" if enabled else "app-a", "app-a", "app-a",
+                ], events
+                assert [e["data"]["attempts"] for e in events] == [2 if enabled else 1, 1, 1]
+                assert [e["data"]["status"] for e in events] == [200 if enabled else 503, 503, 200]
                 print(f"load-balancer guide retries {'enabled' if enabled else 'disabled'}: ok")
             finally:
                 if process.poll() is None:

@@ -174,11 +174,97 @@ async fn attempts_and_safe_retries_get_distinct_children() {
 #[test]
 fn disabled_correlation_has_no_identifiers() {
     let mut telemetry = telemetry(true);
-    telemetry.access.request_id = false;
+    Arc::make_mut(&mut telemetry.access).request_id = false;
     telemetry.trace = false;
     let completion = telemetry.begin(&mut request(&[("traceparent", PARENT)]));
     assert!(completion.0.context.request_id.is_none());
     assert!(completion.0.context.trace.is_none());
+}
+
+#[test]
+fn legacy_disabled_and_private_requests_allocate_no_access_fields() {
+    let mut config = fluxheim_config::Config::default();
+    for (enabled, include_context) in [(true, false), (false, true), (true, true)] {
+        config.logging.access.enabled = enabled;
+        config.logging.access.include_context = include_context;
+        let telemetry = RequestTelemetry::new(&config, Vec::new());
+        if cfg!(feature = "privacy-mode") && enabled && telemetry.is_err() {
+            assert!(config.logging.access.validate().is_err());
+            continue;
+        }
+        let completion = telemetry.unwrap().begin(&mut request(&[]));
+        assert_eq!(
+            completion.0.context.access.is_some(),
+            enabled && include_context && !cfg!(feature = "privacy-mode")
+        );
+        assert_eq!(
+            completion.0.context.request_id.is_some(),
+            !cfg!(feature = "privacy-mode")
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg(not(feature = "privacy-mode"))]
+async fn every_logging_selector_is_independent_and_pinned_to_the_request() {
+    use crate::native_http1_response_metadata::NativeCacheStatus;
+    use crate::native_http1_route_proxy::NativeHttp1RouteProxyRoute;
+    let proxy = crate::NativeHttp1Proxy::new(crate::NativeHttp1Upstream::new("127.0.0.1:1234"));
+    let mut route = NativeHttp1RouteProxyRoute::prefix("/api/", vec![], proxy);
+    route.name = "api".into();
+    for mask in 0u8..64 {
+        let mut config = fluxheim_config::Config::default();
+        let access = &mut config.logging.access;
+        access.include_context = true;
+        access.include_host = mask & 1 != 0;
+        access.include_client_ip = mask & 2 != 0;
+        access.include_route = mask & 4 != 0;
+        access.include_path = mask & 8 != 0;
+        access.include_upstream = mask & 16 != 0;
+        access.include_cache_phase = mask & 32 != 0;
+        let old = RequestTelemetry::new(&config, Vec::new())
+            .unwrap()
+            .begin(&mut request(&[]));
+        config.logging.access.include_context = false;
+        let new = RequestTelemetry::new(&config, Vec::new())
+            .unwrap()
+            .begin(&mut request(&[]));
+        old.scope(async {
+            access::selection("named-vhost", Some(&route), "/api/private");
+            access::client(Some("::1".parse().unwrap()));
+            #[cfg(feature = "load-balancer")]
+            {
+                access::upstream(Some("first"));
+                access::upstream(Some("last"));
+            }
+            new.scope(async {
+                access::selection("replacement", None, "/");
+            })
+            .await;
+        })
+        .await;
+        let mut response = NativeHttp1Response::new(200, "OK", b"ok");
+        response.set_cache_status(NativeCacheStatus::new("MISS", None));
+        let _response = old.clone().attach(response);
+        assert!(new.0.context.access.is_none());
+        let fields =
+            serde_json::to_value(old.0.context.access.as_ref().unwrap().snapshot()).unwrap();
+        let mut expected = serde_json::Map::new();
+        for (bit, field, value) in [
+            (1, "vhost", "named-vhost"),
+            (2, "client_ip_family", "ipv6"),
+            (4, "route", "api"),
+            (8, "path_pattern", "/api/"),
+            #[cfg(feature = "load-balancer")]
+            (16, "upstream_alias", "last"),
+            (32, "cache_phase", "MISS"),
+        ] {
+            if mask & bit != 0 {
+                expected.insert(field.into(), value.into());
+            }
+        }
+        assert_eq!(fields, serde_json::Value::Object(expected), "mask {mask}");
+    }
 }
 
 #[test]
@@ -216,7 +302,7 @@ fn correlation_headers_do_not_create_or_replace_identity_headers() {
     for name in ["x-request-id", "X-Correlation-ID"] {
         for trusted in [false, true] {
             let mut telemetry = telemetry(trusted);
-            telemetry.access.request_id_header = name.into();
+            Arc::make_mut(&mut telemetry.access).request_id_header = name.into();
             let mut request = request(&[
                 (name, "inbound-id"),
                 ("x-authenticated-user", "original-user"),

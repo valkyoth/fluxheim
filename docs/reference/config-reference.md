@@ -1107,8 +1107,7 @@ admission, including INFO success outcomes; use
 general logging. Neither queueing nor a successful write/flush guarantees durable
 audit persistence. Shutdown waits at most 500 ms for all logging workers.
 
-Runtime logs support the configuration below. Native access completion is wired,
-but the six include_* options remain unused; see the current field
+Runtime logs support the configuration below. See the current field
 contract below and the [complete logging guide](../guides/logging.md).
 
 ```toml
@@ -1126,8 +1125,15 @@ append = true
 
 [logging.access]
 enabled = true
+include_context = false
 include_host = true
 include_path = true
+include_route = true
+include_upstream = true
+include_cache_phase = true
+include_client_ip = true
+log_client_ip = false
+log_request_path = false
 request_id = true
 request_id_header = "x-request-id"
 ```
@@ -1215,13 +1221,13 @@ status, outcome, duration, response-byte accounting and attempt count. Correlati
 IDs are attached according to the trusted-peer/request policy. Not every
 connection or parser rejection reaches this producer.
 
-The six `logging.access.include_*` options remain accepted but have no native
-producer effect. They do not emit raw host/path/client IP, configured
-route, upstream or cache phase, nor empty placeholders when false. Former
-compression/TLS/client-certificate/alias fields are also not part of the current
-native access schema. See the [logging guide](../guides/logging.md) for every
-option, actual record shape, filtering, privacy and the planned correction.
-Do not mistake historical producer descriptions for currently emitted fields.
+The six selectors only apply when `logging.access.include_context = true`.
+They control configured vhost, route, path pattern, final upstream alias,
+cache phase and resolved client IP family. To include a client address or
+query-free path, additionally opt into `log_client_ip` or `log_request_path`
+with its matching selector enabled. These values may identify individuals.
+No new fields are enabled by upgrading. See [choose access details](../guides/logging.md#choose-access-details)
+for limits, examples and the snapshot-reload contract.
 
 ## Headers
 

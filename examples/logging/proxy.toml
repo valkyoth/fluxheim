@@ -26,7 +26,11 @@ append = true
 enabled = true
 request_id = true
 request_id_header = "x-request-id"
-# Currently accepted but unused by native access events.
+# Opt into configured labels, cache phase and client address family.
+include_context = false
+# Only with include_context: these identifying fields stay off by default.
+log_client_ip = false
+log_request_path = false
 include_host = true
 include_client_ip = true
 include_cache_phase = true

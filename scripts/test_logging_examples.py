@@ -56,6 +56,8 @@ class LoggingGuideTests(unittest.TestCase):
         self.assertFalse(config["logging"]["file"]["enabled"])
         self.assertTrue(config["logging"]["access"]["enabled"])
         self.assertFalse({"admin", "metrics", "tracing"} & config.keys())
+        for opt_in in ("include_context", "log_client_ip", "log_request_path"):
+            self.assertFalse(config["logging"]["access"][opt_in])
         for name in INCLUDES:
             self.assertTrue(config["logging"]["access"][f"include_{name}"])
 
@@ -71,10 +73,11 @@ class LoggingGuideTests(unittest.TestCase):
                     continue
                 self.assertIn(f"| `{prefix}.{field}` |", guide)
                 count += 1
-        self.assertEqual(count, 16)
+        self.assertEqual(count, 19)
 
     def test_live_parser_distinguishes_typed_json_text_and_legacy(self):
         event = {"schema_version": 1, "data": {"kind": "access"}}
+        event["access_context"] = {"route": "home", "client_ip_family": "ipv6"}
         encoded = json.dumps(event)
         for content in [encoded + "\n", "INFO access " + encoded + "\n"]:
             self.assertEqual(access_records(content), [event])

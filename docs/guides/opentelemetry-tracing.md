@@ -200,13 +200,10 @@ Access events contain finite method/outcome, status, duration, successful body
 bytes, attempt count and bounded IDs. Native spans contain bounded essentials
 and parentage, not complete module timing or route/vhost labels yet.
 
-Raw paths/URLs, queries, client IPs, cookies, authorization, bodies and arbitrary
-errors are not captured. Legacy `include_host`, `include_path`, `include_route`,
-`include_client_ip`, `include_upstream` and `include_cache_phase` settings do not
-expand this structured schema into raw-data capture.
-Their currently unused configuration contract is tracked as the documented limitation; see the
-[logging option inventory](logging.md#every-logging-option) and planned correction
-before relying on those settings for a field-selection policy.
+Spans do not collect raw paths/URLs, queries, client IPs, cookies, authorization,
+bodies or arbitrary errors. Access logging can independently add configured
+labels, or explicitly selected IP and path details. These log-only fields do
+not populate spans. See [choose access details](logging.md#choose-access-details).
 
 ### Current Span Fields
 

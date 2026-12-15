@@ -144,6 +144,13 @@ pub enum LoggingTarget {
 pub struct AccessLoggingConfig {
     #[serde(default = "default_access_logging_enabled")]
     pub enabled: bool,
+    /// Existing default-true selectors are dormant until this explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_context: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_client_ip: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_request_path: bool,
     #[serde(default = "default_true")]
     pub include_host: bool,
     #[serde(default = "default_true")]
@@ -166,6 +173,9 @@ impl Default for AccessLoggingConfig {
     fn default() -> Self {
         Self {
             enabled: default_access_logging_enabled(),
+            include_context: false,
+            log_client_ip: false,
+            log_request_path: false,
             include_host: true,
             include_client_ip: true,
             include_cache_phase: true,
@@ -185,6 +195,18 @@ impl AccessLoggingConfig {
             return Err(ConfigError::PrivacyModeAccessLogging);
         }
 
+        if self.log_client_ip && !(self.include_context && self.include_client_ip) {
+            return Err(ConfigError::InvalidAccessContext {
+                field: "log_client_ip",
+                selector: "include_client_ip",
+            });
+        }
+        if self.log_request_path && !(self.include_context && self.include_path) {
+            return Err(ConfigError::InvalidAccessContext {
+                field: "log_request_path",
+                selector: "include_path",
+            });
+        }
         if self.request_id {
             validate_header_name("logging.access.request_id_header", &self.request_id_header)?;
             // Correlation owns this field before routing. A prefix/denylist cannot

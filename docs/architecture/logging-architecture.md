@@ -31,9 +31,10 @@ See the [file lifecycle guide](../guides/logging.md) and
 and performance acceptance must not be inferred from Linux tests.
 
 Native request completion and trusted-peer/local request-ID correlation are now
-implemented. The six legacy include_* controls still have no native event effect
-(documented contract); paths, hosts, client IPs, routes, upstreams and cache phases are not
-added by enabling them. Use the [logging guide](../guides/logging.md) for current
+implemented. With `logging.access.include_context` enabled, six selectors
+control bounded log-only fields. Actual path and IP require additional opt-ins.
+The fixed-size context never enters operational measurements, other event
+families or request-correlation scope. Use the [logging guide](../guides/logging.md) for current
 options/schema and [tracing guide](../guides/opentelemetry-tracing.md) for lifecycle
 coverage. The [Commit 01 inventory](../evidence/observability-baseline.md) records
 the earlier baseline, not current implementation status.

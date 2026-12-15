@@ -141,6 +141,9 @@ policy_fragment!(LogFileFragment => LoggingFileConfig {
 policy_fragment!(AccessLogFragment => AccessLoggingConfig {
     values {
         enabled: bool,
+        include_context: bool,
+        log_client_ip: bool,
+        log_request_path: bool,
         include_host: bool,
         include_client_ip: bool,
         include_cache_phase: bool,

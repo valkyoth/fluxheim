@@ -21,6 +21,7 @@ use crate::native_http1_route_wasm::{
     wasm_access_rejection, wasm_access_rejection_status, wasm_request_header_rejection,
     wasm_response_header_failure, wasm_upgrade_supported,
 };
+use crate::native_request_telemetry::access as access_log;
 use crate::{
     NativeHttp1ConnectionStream, NativeHttp1Error, NativeHttp1Handler, NativeHttp1Proxy,
     NativeHttp1Request, NativeHttp1Response,
@@ -55,6 +56,7 @@ impl NativeHttp1RouteProxy {
             let is_preflight = preflight_method.is_some();
             let route_method = preflight_method.unwrap_or(&request.method);
             let selected_route = self.select_route(route_method, &path);
+            access_log::selection(&self.metrics_vhost, selected_route, &path);
             let decoded_policy_route = self.select_decoded_policy_route(route_method, &path);
             let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
                 &route.response_headers
@@ -80,6 +82,7 @@ impl NativeHttp1RouteProxy {
             let client = self.resolve_client(&request, selected_route);
             client.bind(&mut request);
             let client_ip = client.ip();
+            access_log::client(client_ip);
             if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
@@ -104,6 +107,7 @@ impl NativeHttp1RouteProxy {
                 {
                     NativeWasmRouteResolution::Continue => selected_route,
                     NativeWasmRouteResolution::Select(route) => {
+                        access_log::selection(&self.metrics_vhost, Some(route), &path);
                         if ![selected_route, decoded_policy_route]
                             .into_iter()
                             .flatten()
@@ -534,6 +538,7 @@ impl NativeHttp1RouteProxy {
             .await;
         };
         let selected_route = self.select_route(&request.method, &path);
+        access_log::selection(&self.metrics_vhost, selected_route, &path);
         let decoded_policy_route = self.select_decoded_policy_route(&request.method, &path);
         let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
             &route.response_headers
@@ -560,6 +565,7 @@ impl NativeHttp1RouteProxy {
         let client = self.resolve_client(&request, selected_route);
         client.bind(&mut request);
         let client_ip = client.ip();
+        access_log::client(client_ip);
         if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
             return write_takeover_rejection(
                 headers,

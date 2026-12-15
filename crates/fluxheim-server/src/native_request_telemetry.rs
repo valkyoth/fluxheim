@@ -1,4 +1,4 @@
-//! Request-local provenance and completion. No raw target, headers, body or peer is retained.
+//! Request-local provenance and completion. Identifying access fields require explicit opt-in.
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -11,6 +11,9 @@ use fluxheim_observability::event::{
 };
 use fluxheim_observability::operational::metrics::{Measurement, record};
 
+#[path = "native_request_access.rs"]
+pub(crate) mod access;
+
 tokio::task_local! {
     static CURRENT: Arc<RequestContext>;
     static ATTEMPT: std::cell::RefCell<Attempt>;
@@ -18,7 +21,7 @@ tokio::task_local! {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RequestTelemetry {
-    access: fluxheim_config::AccessLoggingConfig,
+    access: Arc<fluxheim_config::AccessLoggingConfig>,
     trace: bool,
     log_trace: bool,
     trusted: Vec<ProxyProtocolTrustedSource>,
@@ -38,7 +41,7 @@ impl RequestTelemetry {
             )
         })?;
         Ok(Self {
-            access: config.logging.access.clone(),
+            access: Arc::new(config.logging.access.clone()),
             trace: cfg!(feature = "otel-tracing")
                 && !cfg!(feature = "privacy-mode")
                 && config.tracing.enabled,
@@ -114,12 +117,13 @@ impl RequestTelemetry {
                 trace,
                 method: Method::from_request(&request.method),
                 request_bytes: request.body.received_len() as u64,
+                access: access::AccessLog::new(&self.access),
                 policy: CapturePolicy {
+                    include_resource: self.access.include_context,
                     access_enabled: self.access.enabled,
                     include_request_id: self.access.request_id,
                     include_trace_ids: self.log_trace,
                     privacy_mode: cfg!(feature = "privacy-mode"),
-                    ..CapturePolicy::default()
                 },
                 attempts: AtomicU32::new(0),
                 #[cfg(feature = "otel-otlp")]
@@ -148,6 +152,7 @@ struct RequestContext {
     method: Method,
     request_bytes: u64,
     policy: CapturePolicy,
+    access: Option<Box<access::AccessLog>>,
     attempts: AtomicU32,
     #[cfg(feature = "otel-otlp")]
     exporter: Option<fluxheim_observability::TraceExporter>,
@@ -224,6 +229,11 @@ impl Completion {
     }
 
     pub(crate) fn attach(self, mut response: NativeHttp1Response) -> NativeHttp1Response {
+        if let Some(log) = &self.0.context.access
+            && let Some(status) = response.cache_status()
+        {
+            log.cache(&status.status);
+        }
         response.completion = Some(self);
         response
     }
@@ -237,7 +247,7 @@ impl CompletionState {
         let context = &self.context;
         let trace_id = context.trace.map(|trace| trace.trace_id_hex());
         let span_id = context.trace.map(|trace| trace.span_id_hex());
-        fluxheim_observability::operational::emit_correlated(
+        fluxheim_observability::operational::emit_with_context(
             EventData::Access {
                 outcome,
                 method: context.method,
@@ -254,6 +264,11 @@ impl CompletionState {
                 span_id: span_id.as_deref(),
             },
             context.policy,
+            context
+                .access
+                .as_ref()
+                .and_then(|log| log.snapshot())
+                .as_ref(),
         );
         #[cfg(feature = "otel-otlp")]
         if let Some(exporter) = &context.exporter

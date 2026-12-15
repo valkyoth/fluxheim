@@ -32,7 +32,14 @@ pub fn native_cache_representation(
     let mut normalized = config.clone();
     normalized.admin = Default::default();
     normalized.logging = Default::default();
-    normalized.logging.access = config.logging.access.clone();
+    // Only correlation changes the headers sent to an origin. Log selection
+    // must not force a cold cache on a snapshot reload or restart.
+    normalized.logging.access.request_id = config.logging.access.request_id;
+    normalized
+        .logging
+        .access
+        .request_id_header
+        .clone_from(&config.logging.access.request_id_header);
     normalized.metrics = Default::default();
     normalized.server.listen = Default::default();
     normalized.server.process = Default::default();
@@ -169,6 +176,27 @@ mod tests {
                 "mutation {mutation}"
             );
         }
+    }
+
+    #[test]
+    fn only_origin_visible_logging_policy_affects_representation() {
+        let mut config = fixture();
+        let original = native_cache_representation(&config).unwrap();
+        let access = &mut config.logging.access;
+        access.enabled = !access.enabled;
+        access.include_context = true;
+        access.log_client_ip = true;
+        access.log_request_path = true;
+        access.include_host = false;
+        access.include_route = false;
+        access.include_cache_phase = false;
+        access.include_upstream = false;
+        assert_eq!(original, native_cache_representation(&config).unwrap());
+        config.logging.access.request_id_header = "x-correlation-id".into();
+        assert_ne!(original, native_cache_representation(&config).unwrap());
+        config.logging.access.request_id_header = "x-request-id".into();
+        config.logging.access.request_id = false;
+        assert_ne!(original, native_cache_representation(&config).unwrap());
     }
 
     #[test]
