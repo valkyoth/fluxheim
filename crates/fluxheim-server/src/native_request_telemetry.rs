@@ -113,7 +113,7 @@ impl RequestTelemetry {
                 request_id,
                 trace,
                 method: Method::from_request(&request.method),
-                request_bytes: request.body.len() as u64,
+                request_bytes: request.body.received_len() as u64,
                 policy: CapturePolicy {
                     access_enabled: self.access.enabled,
                     include_request_id: self.access.request_id,

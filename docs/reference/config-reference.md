@@ -4232,8 +4232,9 @@ PHP-FPM dispatches for that vhost or route, but only after HTTP body collection.
 It defaults to `8`; it does not cap all ingress or downstream response memory.
 Set `php.request_body_spool_threshold_bytes` with
 `php.request_body_spool_dir` to spill larger request bodies to an owner-safe
-temporary file before php-fpm dispatch. This supplies replay storage but leaves
-the original collected HTTP body allocated during dispatch.
+temporary file during HTTP/1 or HTTP/2 reception. The PHP worker receives
+only complete uploads. A route-decision hook that can change the destination
+requires initial buffering. See [upload budgets and examples](../guides/php-runtime-support.md#bodies-spooling-and-memory).
 Both spool settings must be configured together. On Unix, the securely
 created spool entry is unlinked immediately and Fluxheim retains its open file
 descriptor for request and retry readers, preventing a crash from leaving a

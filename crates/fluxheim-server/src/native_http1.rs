@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fluxheim_protocol::{
-    Http1BodyFraming, Http1ConnectionDirective, Http1HeadLimits, Http1Header, Http1ParseError,
+    Http1BodyFraming, Http1ConnectionDirective, Http1HeadLimits, Http1ParseError,
     parse_http1_request_head,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
@@ -19,6 +19,8 @@ const READ_CHUNK_BYTES: usize = 8192;
 
 mod body;
 mod connection_tasks;
+mod head;
+use head::{owned_request_from_head, read_until_head, write_request_head_error};
 mod listener;
 #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
 mod openssl_listener;
@@ -91,6 +93,12 @@ impl<T> NativeHttp1ConnectionIo for T where T: AsyncRead + AsyncWrite + Unpin + 
 pub type NativeHttp1ConnectionStream = Box<dyn NativeHttp1ConnectionIo>;
 
 pub trait NativeHttp1Handler: Send + Sync + 'static {
+    #[cfg(feature = "php-fpm")]
+    #[doc(hidden)]
+    fn php_upload_plan(&self, _request: &NativeHttp1Request) -> Option<crate::NativePhpUploadPlan> {
+        None
+    }
+
     fn streams_grpc(&self, _request: &NativeHttp1Request) -> bool {
         false
     }
@@ -229,10 +237,20 @@ where
         let request_body_timeout = request_handler
             .request_body_timeout(&request)
             .unwrap_or(policy.request_body_timeout());
+        #[cfg(feature = "php-fpm")]
+        let upload = (!matches!(
+            body_framing,
+            Http1BodyFraming::NoBody | Http1BodyFraming::ContentLength(0)
+        ))
+        .then(|| request_handler.php_upload_plan(&request))
+        .flatten();
+        let limit = policy.max_body_bytes();
+        #[cfg(feature = "php-fpm")]
+        let limit = upload.as_ref().map_or(limit, |plan| limit.min(plan.limit));
         let reservation_bytes = match body_framing {
             Http1BodyFraming::NoBody => 0,
             Http1BodyFraming::ContentLength(length) => {
-                let Ok(length) = usize::try_from(length) else {
+                let Some(length) = usize::try_from(length).ok().filter(|n| *n <= limit) else {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::RequestLimit,
                     );
@@ -243,6 +261,7 @@ where
                         true,
                     )
                     .await?;
+                    body::finish_rejection(&mut stream).await;
                     return Ok(());
                 };
                 length
@@ -268,12 +287,17 @@ where
                         true,
                     )
                     .await?;
+                    body::finish_rejection(&mut stream).await;
                     return Ok(());
                 }
             };
         let mut body = match read_body(
-            policy,
-            request_body_timeout,
+            body::BodyPlan {
+                limit,
+                timeout: request_body_timeout,
+                #[cfg(feature = "php-fpm")]
+                upload,
+            },
             &mut stream,
             &mut buffer,
             head_len,
@@ -294,6 +318,7 @@ where
                     true,
                 )
                 .await?;
+                body::finish_rejection(&mut stream).await;
                 return Ok(());
             }
             Err(NativeHttp1Error::Parse(error)) => {
@@ -332,6 +357,7 @@ where
                     true,
                 )
                 .await?;
+                body::finish_rejection(&mut stream).await;
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -402,92 +428,6 @@ where
         handler,
     )
     .await
-}
-
-async fn write_request_head_error<S>(
-    stream: &mut S,
-    error: &Http1ParseError,
-) -> Result<(), NativeHttp1Error>
-where
-    S: AsyncWrite + Unpin,
-{
-    let response = match error {
-        Http1ParseError::HeaderCountExceeded
-        | Http1ParseError::HeaderLineTooLong
-        | Http1ParseError::HeadTooLarge => NativeHttp1Response::new(
-            431,
-            "Request Header Fields Too Large",
-            b"request header fields too large\n",
-        ),
-        Http1ParseError::StartLineTooLong => {
-            NativeHttp1Response::new(414, "URI Too Long", b"uri too long\n")
-        }
-        _ => NativeHttp1Response::new(400, "Bad Request", b"bad request\n"),
-    }
-    .close_connection();
-    write_response(stream, response, true).await
-}
-
-async fn read_until_head<S>(
-    stream: &mut S,
-    buffer: &mut Vec<u8>,
-    limits: Http1HeadLimits,
-) -> Result<Option<usize>, NativeHttp1Error>
-where
-    S: AsyncRead + Unpin,
-{
-    loop {
-        match parse_http1_request_head(buffer, limits) {
-            Ok(Some(head)) => return Ok(Some(head.head_len())),
-            Ok(None) => {}
-            Err(error) => return Err(error.into()),
-        }
-        if buffer.len() >= limits.max_head_bytes {
-            return Err(Http1ParseError::HeadTooLarge.into());
-        }
-        let mut chunk = [0u8; READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
-        if read == 0 {
-            return Ok(None);
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-    }
-}
-
-fn owned_request_from_head(
-    head: &fluxheim_protocol::ValidatedHttp1RequestHead<'_>,
-    peer_addr: Option<SocketAddr>,
-    request_context: &NativeHttp1RequestContext,
-) -> NativeHttp1Request {
-    NativeHttp1Request {
-        method: head.method().to_owned(),
-        peer_addr,
-        local_addr: request_context.local_addr,
-        effective_client_addr: request_context.effective_client_addr,
-        downstream_tls: request_context.downstream_tls,
-        tls_identity: request_context.tls_identity.clone(),
-        geo_context: request_context.geo_context.clone(),
-        target: head.target().to_owned(),
-        version: head.version(),
-        headers: owned_headers(head.headers(), head.effective_authority()),
-        body: NativeHttp1RequestBody::empty(),
-        trailers: Vec::new(),
-    }
-}
-
-fn owned_headers(
-    headers: &[Http1Header<'_>],
-    effective_authority: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut owned = headers
-        .iter()
-        .filter(|header| !header.name().eq_ignore_ascii_case("host"))
-        .map(|header| (header.name().to_owned(), header.value().to_owned()))
-        .collect::<Vec<_>>();
-    if let Some(authority) = effective_authority {
-        owned.push(("host".to_owned(), authority.to_owned()));
-    }
-    owned
 }
 
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]

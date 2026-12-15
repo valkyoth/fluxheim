@@ -27,6 +27,20 @@ use crate::{
 };
 
 impl NativeHttp1RouteProxy {
+    #[cfg(feature = "php-fpm")]
+    fn php_destination<'a>(
+        &'a self,
+        route: Option<&'a NativeHttp1RouteProxyRoute>,
+    ) -> Option<&'a crate::native_http1_route_php::NativePhpFpmRoute> {
+        match route {
+            Some(route) => match &route.action {
+                crate::native_http1_route_action::NativeHttp1RouteAction::PhpFpm(php) => Some(php),
+                _ => None,
+            },
+            None => self.fallback_php.as_ref(),
+        }
+    }
+
     async fn admitted_response(&self, mut request: NativeHttp1Request) -> NativeHttp1Response {
         // Keep every acquired scope across early returns. The response owns the
         // permits through HTTP/1 writes, HTTP/2 flow control and streaming RPCs.
@@ -131,6 +145,14 @@ impl NativeHttp1RouteProxy {
             {
                 return headers.rejection(response);
             }
+            #[cfg(feature = "php-fpm")]
+            if let Some(upload) = &request.body.php_upload
+                && !self.php_destination(selected_route).is_some_and(|php| php.owns_upload(upload))
+            {
+                return headers.rejection(NativeHttp1Response::new(
+                    400, "Bad Request", b"upload route changed\n",
+                ).close_connection());
+            }
             // A routing hook must never move a live body onto a buffered action.
             if request.body.grpc.is_some()
                 && !selected_route.is_some_and(|r| r.grpc.enabled && r.grpc.streaming)
@@ -203,7 +225,7 @@ impl NativeHttp1RouteProxy {
                 if route
                     .max_request_body_bytes
                     .or(self.max_request_body_bytes)
-                    .is_some_and(|limit| (request.body.len() as u64) > limit)
+                    .is_some_and(|limit| (request.body.received_len() as u64) > limit)
                 {
                     return headers.rejection(
                         NativeHttp1Response::new(413, "Payload Too Large", b"payload too large\n")
@@ -370,6 +392,26 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
         request: NativeHttp1Request,
     ) -> Pin<Box<dyn Future<Output = NativeHttp1Response> + Send + 'a>> {
         Box::pin(self.admitted_response(request))
+    }
+
+    #[cfg(feature = "php-fpm")]
+    fn php_upload_plan(&self, request: &NativeHttp1Request) -> Option<crate::NativePhpUploadPlan> {
+        let (path, _) = request_path_and_query(request)?;
+        if self.local_preflight_method(request, &path).is_some() {
+            return None;
+        }
+        let route = self.select_route(&request.method, &path);
+        let php = self.php_destination(route)?;
+        #[cfg(feature = "wasm")]
+        if self.wasm_hooks.has_route_decision()
+            || route.is_some_and(|r| r.wasm_hooks.has_route_decision())
+        {
+            return None;
+        }
+        let limit = route
+            .and_then(|r| r.max_request_body_bytes)
+            .or(self.max_request_body_bytes);
+        php.upload_plan(&request.method, limit)
     }
 
     fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
@@ -597,7 +639,7 @@ impl NativeHttp1RouteProxy {
             if route
                 .max_request_body_bytes
                 .or(self.max_request_body_bytes)
-                .is_some_and(|limit| (request.body.len() as u64) > limit)
+                .is_some_and(|limit| (request.body.received_len() as u64) > limit)
             {
                 return write_takeover_rejection(
                     headers,

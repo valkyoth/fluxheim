@@ -5,13 +5,22 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::timeout;
 
 use crate::request_body_budget::NativeRequestBodyReservation;
-use crate::{DownstreamHttp1Policy, NativeHttp1Error, NativeHttp1RequestBody};
+use crate::{NativeHttp1Error, NativeHttp1RequestBody};
 
 const READ_CHUNK_BYTES: usize = 8192;
 
+#[cfg(feature = "php-fpm")]
+mod upload;
+
+pub(super) struct BodyPlan {
+    pub(super) limit: usize,
+    pub(super) timeout: Duration,
+    #[cfg(feature = "php-fpm")]
+    pub(super) upload: Option<crate::NativePhpUploadPlan>,
+}
+
 pub(super) async fn read_body<S>(
-    policy: DownstreamHttp1Policy,
-    request_body_timeout: Duration,
+    plan: BodyPlan,
     stream: &mut S,
     buffer: &mut Vec<u8>,
     head_len: usize,
@@ -21,17 +30,22 @@ pub(super) async fn read_body<S>(
 where
     S: AsyncRead + Unpin,
 {
-    timeout(
-        request_body_timeout,
-        read_body_inner(
-            stream,
-            buffer,
-            head_len,
-            framing,
-            policy.max_body_bytes(),
-            reservation,
-        ),
-    )
+    timeout(plan.timeout, async {
+        #[cfg(feature = "php-fpm")]
+        if let Some(upload) = plan.upload {
+            return Box::pin(upload::receive(
+                stream,
+                buffer,
+                head_len,
+                framing,
+                plan.limit,
+                reservation,
+                upload,
+            ))
+            .await;
+        }
+        read_body_inner(stream, buffer, head_len, framing, plan.limit, reservation).await
+    })
     .await
     .map_err(|_| {
         NativeHttp1Error::Io(std::io::Error::new(
@@ -187,10 +201,49 @@ async fn reserve_chunked_body_growth(
     Ok(())
 }
 
+// A TCP close with unread request bytes can reset even an already flushed
+// 413 on Windows. Half-close first, then discard a bounded amount of input.
+// Never wait for the full advertised body or admit another request here.
+pub(super) async fn finish_rejection<S>(stream: &mut S)
+where
+    S: AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let _ = timeout(Duration::from_millis(100), async {
+        stream.shutdown().await?;
+        let mut scratch = [0; 1024];
+        for _ in 0..16 {
+            let count = stream.read(&mut scratch).await;
+            sanitization::wipe::bytes(&mut scratch);
+            if count? == 0 {
+                break;
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::NativeRequestBodyBudget;
+
+    #[tokio::test]
+    async fn early_upload_rejection_half_closes_and_drains_only_bounded_input() {
+        let (mut client, mut server) = tokio::io::duplex(32768);
+        tokio::io::AsyncWriteExt::write_all(&mut client, &[1; 32768])
+            .await
+            .unwrap();
+        finish_rejection(&mut server).await;
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(server.read(&mut [0; 32768]).await.unwrap(), 16384);
+
+        let (_idle, mut server) = tokio::io::duplex(16);
+        timeout(Duration::from_secs(2), finish_rejection(&mut server))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn content_length_moves_body_and_releases_connection_buffer_capacity() {

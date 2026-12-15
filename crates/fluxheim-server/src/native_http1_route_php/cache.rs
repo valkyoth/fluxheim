@@ -59,7 +59,10 @@ fn bypass(request: &NativeHttp1Request, config: &CacheConfig) -> Option<&'static
     if !fluxheim_cache::plain_page_path(request.path()) {
         return Some("request-path");
     }
-    if !request.body.is_empty() || !request.trailers.is_empty() || request.tls_identity.is_some() {
+    if request.body.received_len() != 0
+        || !request.trailers.is_empty()
+        || request.tls_identity.is_some()
+    {
         return Some("request-context");
     }
     if request
@@ -143,7 +146,7 @@ impl NativePhpFpmRoute {
     pub(super) async fn cached(
         &self,
         cache: &NativeProxyMemoryCache,
-        request: &NativeHttp1Request,
+        request: &mut NativeHttp1Request,
         public_url: (&str, Option<&str>),
         plan: &NativePhpRequestPlan,
     ) -> NativeHttp1Response {
@@ -222,7 +225,7 @@ impl NativePhpFpmRoute {
     async fn uncached(
         &self,
         cache: &NativeProxyMemoryCache,
-        request: &NativeHttp1Request,
+        request: &mut NativeHttp1Request,
         plan: &NativePhpRequestPlan,
         reason: &'static str,
         only_cached: bool,

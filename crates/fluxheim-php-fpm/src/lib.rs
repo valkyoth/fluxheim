@@ -43,7 +43,8 @@ pub use self::pool::{
 #[cfg(unix)]
 pub use self::request_body::create_php_request_body_spool_dir_sync;
 pub use self::request_body::{
-    PhpRequestBody, create_php_request_body_spool_file, ensure_php_request_body_spool_dir,
+    PhpRequestBody, PhpUploadSpool, create_php_request_body_spool_file,
+    ensure_php_request_body_spool_dir,
 };
 pub use self::response::{
     ParsedPhpResponse, parse_php_response, parse_php_status,

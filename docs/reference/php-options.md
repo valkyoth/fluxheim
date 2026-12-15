@@ -49,8 +49,8 @@ to a browser URL. Examples use absolute paths to avoid deployment ambiguity.
 | `request_timeout_secs` | `30` | Total PHP execution budget from admission through replay preparation, connect and all FastCGI attempts. |
 | `max_in_flight` | `8` | 1-4096 active PHP dispatches per handler; does not bound pre-dispatch HTTP collection or all downstream response memory. |
 | `max_request_body_bytes` | Unset | Optional positive PHP request limit, in addition to outer HTTP limits. |
-| `request_body_spool_threshold_bytes` | Unset | Positive threshold for replay storage, paired with spool directory and lower than explicit PHP body limit. |
-| `request_body_spool_dir` | Unset | Trusted private storage directory. Spooling does not release the collected HTTP body. |
+| `request_body_spool_threshold_bytes` | Unset | Bodies above this positive threshold use a file. Pair with a spool directory and keep below the explicit PHP body limit. |
+| `request_body_spool_dir` | Unset | Trusted private directory outside the web root. Direct PHP uploads stream to disk; dynamic route decisions require initial HTTP buffering. |
 | `max_response_bytes` | `"64MiB"` | Positive combined FastCGI STDOUT/STDERR cap, maximum 64 MiB; output is collected before delivery. |
 | `max_response_header_bytes` | `"64KiB"` | Positive CGI header-block cap, maximum 1 MiB. |
 

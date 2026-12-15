@@ -108,16 +108,9 @@ generic I/O errors are not equivalent to a known pre-dispatch connection failure
 
 ## Bodies, Spooling And Memory
 
-The HTTP stack collects a request before the PHP handler sees it. The handler
-checks its PHP body limit and either copies it into replay memory or writes it
-to a temporary spool file. **Spooling is replay storage, not streaming upload
-ingress.** The original HTTP request allocation remains alive during dispatch.
-
-The existing `server.limits.max_buffered_request_body_bytes` admission budget
-still bounds shared HTTP collection. This finding is about the additional memory
-savings that spooling was claimed to provide, not absence of HTTP memory limits.
-
-For bounded replay storage:
+By default, Fluxheim keeps the request in memory and transfers ownership to
+FastCGI without making a second full copy. To reduce memory use on upload
+endpoints, set both spool options on the PHP handler (vhost or route):
 
 ```toml
 [vhosts.php]
@@ -136,6 +129,29 @@ spool settings must appear together, threshold must be positive and lower than
 the PHP limit when both are supplied. Above the threshold, the runtime creates
 the directory if missing and rejects unsafe writable paths.
 
+With this example, a 1 MiB request stays in memory. An upload with a known
+length of 6 MiB goes to disk from the first body bytes. For HTTP/1 chunked
+uploads or HTTP/2 without a length, Fluxheim keeps up to 1 MiB, writes that
+prefix to disk once the upload crosses 1 MiB and releases the prefix. Further
+bytes go to the same file. HTTP/2 returns flow-control credit after each
+write. With `pass_request_body = false`, the server counts and discards the
+input without creating a replay file.
+
+Fluxheim still finishes and validates the whole upload **before** invoking
+PHP. File-backed retries read from byte zero. The route and its configuration
+stay pinned during a direct upload. If a WebAssembly route-decision hook can
+change the destination, the HTTP layer must buffer first; PHP can move the
+body to disk after selection, but that does not lower peak ingress memory.
+
+The shared `server.limits.max_buffered_request_body_bytes` budget still
+counts the **full** upload, including disk-backed bytes. A process can hold
+at most 64 PHP upload files across receivers, writers and replay readers.
+Keep the spool outside the web root and give it enough space for concurrent
+uploads. A failed direct write or exhausted spool capacity returns 503
+instead of switching to unbounded memory. A size violation returns 413 and
+a request body timeout returns 408. Disconnects and rejected requests release
+their files; an already running filesystem operation can finish first.
+
 Unix spool files are created exclusively with mode 0600 relative to an opened
 directory and immediately unlinked. Windows uses an exclusive handle, protected
 confidential ACL and delete-on-close; a directory entry can remain while the
@@ -144,14 +160,17 @@ reads. Replay memory and temporary read buffers use secret-clearing storage.
 This does not erase previously written disk blocks: use encrypted storage or
 appropriate memory-backed storage when remnants matter.
 
-**Current limitation:** earlier docs claimed spooling avoids retaining the
-whole upload. It does not currently do so. Likewise the PHP concurrency permit
-is acquired after HTTP collection, not before ingress allocation. The response
+For a reproducible Linux comparison, build the PHP profile and run
+`python3 scripts/smoke_php_examples.py --upload-memory` with local PHP-FPM.
+One debug run with three concurrent 4 MiB uploads reported peak gateway RSS
+of 44,660 KiB in memory and 33,648 KiB with a 64 KiB spool threshold. Expect
+different values with other allocators, workloads and builds.
+
+The PHP concurrency permit is acquired after reception. The response
 is collected too: `max_response_bytes` bounds combined FastCGI STDOUT/STDERR,
 not just the final HTTP body. Copies, HTTP buffers, connection state and already
 returned downstream responses add overhead. It is not valid to calculate a
 process-wide memory ceiling as merely max_in_flight times max_response_bytes.
-Response-permit lifetime also belongs to the shared correction in the local follow-up.
 
 ## Forwarded Headers And CGI Parameters
 

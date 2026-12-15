@@ -29,6 +29,11 @@ mod native_http1_forwarded;
 mod native_http1_host_router;
 #[cfg(feature = "php-fpm")]
 mod native_http1_php;
+#[cfg(feature = "php-fpm")]
+mod native_php_upload;
+#[cfg(feature = "php-fpm")]
+#[doc(hidden)]
+pub use native_php_upload::NativePhpUploadPlan;
 mod native_http1_plan;
 mod native_http1_proxy;
 #[cfg(feature = "auth-request")]
@@ -117,6 +122,7 @@ mod plan;
 mod process;
 mod proxy_protocol;
 mod request_body_budget;
+mod request_body_collect;
 mod response_retention;
 mod service;
 #[cfg(unix)]
@@ -185,6 +191,9 @@ pub use native_http2_client::{
     NativeHttp2UpstreamRequest, NativeHttp2UpstreamResponse, send_native_http2_upstream_on_io,
 };
 pub use native_http2_error::NativeHttp2StackError;
+#[cfg(feature = "php-fpm")]
+#[doc(hidden)]
+pub use native_http2_route_adapter::NativeHttp2PhpRoute;
 pub use native_http2_route_adapter::NativeHttp2RouteAdapter;
 pub use native_http2_stack::{
     NativeHttp2Handler, NativeHttp2Request, NativeHttp2Response, native_http2_stack_probe,

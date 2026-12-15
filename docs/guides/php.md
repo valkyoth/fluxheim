@@ -334,6 +334,10 @@ rejection. Also configure PHP's own `post_max_size` and `upload_max_filesize`.
 limit. `request_timeout_secs` defaults to 30. Retry and phase semantics require
 the advanced transport settings, not an assumption of streaming end to end.
 
+For larger uploads, [configure private spooling](php-runtime-support.md#bodies-spooling-and-memory)
+on the PHP handler. Fluxheim can write the body to disk as it arrives, then
+send the completed upload to PHP. Keep the spool outside the public directory.
+
 | Symptom | Check |
 | --- | --- |
 | PHP module not compiled | Use a PHP-capable build/image; a configuration option cannot add a compiled feature |
@@ -343,7 +347,7 @@ the advanced transport settings, not an assumption of streaming end to end.
 | Missing MySQL extension | Inspect the actual FPM runtime's modules, not a different host CLI installation |
 | Database connection error | Check the application's DB credentials and container network; localhost is not another container |
 | 413 | Check HTTP and PHP body limits; PHP's own upload settings are separate |
-| 503 | PHP in-flight cap reached; inspect worker capacity before increasing it |
+| 503 | Check PHP worker capacity, shared HTTP body budget, and free space and permissions on the configured upload spool |
 
 ## PHP downloads and expiry
 

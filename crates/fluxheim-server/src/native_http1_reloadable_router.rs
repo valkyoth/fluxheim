@@ -50,12 +50,13 @@ impl std::error::Error for NativeHttp1RouterReloadError {}
 
 impl NativeHttp1ReloadableRouter {
     pub fn new(
-        router: NativeHttp1HostRouter,
+        mut router: NativeHttp1HostRouter,
         policy: DownstreamHttp1Policy,
         pool_max_idle: usize,
         background_load_balancer_services: bool,
         request_body_budget: NativeRequestBodyBudget,
     ) -> (Self, NativeHttp1RouterReloadHandle) {
+        router.body_budget = request_body_budget.clone();
         let state = Arc::new(NativeHttp1ReloadableRouterState {
             active: ArcSwap::from_pointee(router),
             policy,
@@ -81,9 +82,10 @@ impl NativeHttp1RouterReloadHandle {
         if self.state.background_load_balancer_services {
             return Err(NativeHttp1RouterReloadError::BackgroundLoadBalancerServices);
         }
-        let replacement =
+        let mut replacement =
             NativeHttp1HostRouter::from_config(config, self.state.policy, self.state.pool_max_idle)
                 .map_err(NativeHttp1RouterReloadError::Build)?;
+        replacement.body_budget = self.state.request_body_budget.clone();
         self.state.active.store(Arc::new(replacement));
         Ok(())
     }
@@ -204,6 +206,33 @@ status = 308
             name.eq_ignore_ascii_case("location")
                 .then_some(value.as_str())
         })
+    }
+
+    #[tokio::test]
+    async fn php_upload_pinned_budgets_are_shared_across_reload() {
+        let config = redirect_config("https://baseline.test{uri}");
+        let policy = DownstreamHttp1Policy::default();
+        let router = NativeHttp1HostRouter::from_config(&config, policy, 0).unwrap();
+        let (router, reloader) = NativeHttp1ReloadableRouter::new(
+            router,
+            policy,
+            0,
+            false,
+            NativeRequestBodyBudget::new(64 * 1024),
+        );
+        let pinned = router.pin_request_handler().unwrap();
+        let upload = pinned
+            .request_body_budget()
+            .reserve(32 * 1024)
+            .await
+            .unwrap();
+        reloader.reload_from_config(&config).unwrap();
+        let new = router.pin_request_handler().unwrap();
+        assert!(new.request_body_budget().reserve(1).await.is_err());
+        assert!(router.request_body_budget().reserve(1).await.is_err());
+        drop(upload);
+        assert!(new.request_body_budget().reserve(1).await.is_ok());
+        assert!(pinned.request_body_budget().reserve(65537).await.is_err());
     }
 
     #[tokio::test]

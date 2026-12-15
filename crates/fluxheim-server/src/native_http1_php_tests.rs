@@ -172,8 +172,8 @@ async fn php_disabled_body_checks_the_real_input_but_skips_replay_storage() {
     php.params.insert("CONTENT_LENGTH".into(), "999".into());
     php.request_body_spool_threshold_bytes = Some(fluxheim_config::ByteSize::from_bytes(1));
     php.request_body_spool_dir = Some(dir.path().join("not-used"));
-    let req = request("/index.php");
     for forward_headers in [false, true] {
+        let mut req = request("/index.php");
         php.pass_request_headers = forward_headers;
         let plan = native_php_request_plan(
             &req,
@@ -185,7 +185,8 @@ async fn php_disabled_body_checks_the_real_input_but_skips_replay_storage() {
             "443",
         )
         .unwrap();
-        let body = native_php_request_body(&req, &php).await.unwrap();
+        let body = native_php_request_body(&mut req, &php).await.unwrap();
+        assert_eq!(req.body.capacity(), 0);
         assert!(body.is_empty());
         assert_eq!(
             super::native_php_fastcgi_params(&plan, body.len())["CONTENT_LENGTH"],
@@ -202,7 +203,7 @@ async fn php_disabled_body_checks_the_real_input_but_skips_replay_storage() {
     }
     php.max_request_body_bytes = Some(fluxheim_config::ByteSize::from_bytes(12));
     assert_eq!(
-        native_php_request_body(&req, &php)
+        native_php_request_body(&mut request("/index.php"), &php)
             .await
             .err()
             .unwrap()
@@ -212,16 +213,15 @@ async fn php_disabled_body_checks_the_real_input_but_skips_replay_storage() {
 }
 
 #[tokio::test]
-async fn php_spooling_retains_collected_request_body_contract_gap() {
-    // documented contract: replay storage is not ingress streaming or original-body release.
+async fn php_spooling_releases_original_body_before_dispatch() {
     let directory = fluxheim_common::test_support::unique_temp_path("native-php-spool-contract");
     let mut php = php_config();
     php.request_body_spool_threshold_bytes = Some(fluxheim_config::ByteSize::from_bytes(1));
     php.request_body_spool_dir = Some(directory.clone());
-    let request = request("/index.php");
-    let body = native_php_request_body(&request, &php).await.unwrap();
-    assert_eq!(body.len(), request.body.len());
-    assert_eq!(&*request.body, b"name=fluxheim");
+    let mut request = request("/index.php");
+    let body = native_php_request_body(&mut request, &php).await.unwrap();
+    assert_eq!(body.len(), b"name=fluxheim".len());
+    assert_eq!(request.body.capacity(), 0);
     let mut reader = body.reader().await.unwrap();
     let mut replay = Vec::new();
     fastcgi_client::io::AsyncReadExt::read_to_end(&mut reader, &mut replay)
@@ -279,7 +279,7 @@ fn native_php_request_plan_rejects_unsafe_path_info() {
 #[tokio::test]
 async fn native_php_request_body_uses_memory_below_spool_threshold() {
     let body = native_php_request_body(
-        &request("/index.php"),
+        &mut request("/index.php"),
         &fluxheim_config::PhpConfig {
             enabled: true,
             request_body_spool_threshold_bytes: Some(fluxheim_config::ByteSize::from_bytes(1024)),
@@ -297,7 +297,7 @@ async fn native_php_request_body_uses_memory_below_spool_threshold() {
 async fn native_php_request_body_spools_and_cleans_up_large_body() {
     let spool_dir = tempfile::TempDir::new_in(fluxheim_common::test_support::test_root()).unwrap();
     let body = native_php_request_body(
-        &request("/index.php"),
+        &mut request("/index.php"),
         &fluxheim_config::PhpConfig {
             enabled: true,
             request_body_spool_threshold_bytes: Some(fluxheim_config::ByteSize::from_bytes(4)),
@@ -342,7 +342,7 @@ async fn native_php_request_body_spools_and_cleans_up_large_body() {
 #[tokio::test]
 async fn native_php_request_body_rejects_configured_limit() {
     let result = native_php_request_body(
-        &request("/index.php"),
+        &mut request("/index.php"),
         &fluxheim_config::PhpConfig {
             enabled: true,
             max_request_body_bytes: Some(fluxheim_config::ByteSize::from_bytes(4)),

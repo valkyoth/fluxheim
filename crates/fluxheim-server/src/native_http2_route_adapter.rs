@@ -31,24 +31,11 @@ impl<H> NativeHttp2RouteAdapter<H> {
     }
 }
 
-impl<H> NativeHttp2Handler for NativeHttp2RouteAdapter<H>
-where
-    H: NativeHttp1Handler,
-{
-    fn streaming_route(
+impl<H: NativeHttp1Handler> NativeHttp2RouteAdapter<H> {
+    fn pinned_head(
         &self,
         request: &http::Request<h2::RecvStream>,
     ) -> Option<(Arc<dyn NativeHttp1Handler>, NativeHttp1Request)> {
-        if request.method() != http::Method::POST
-            || !request
-                .headers()
-                .get(http::header::CONTENT_TYPE)?
-                .to_str()
-                .ok()
-                .is_some_and(crate::native_http1_route_grpc::native_grpc_content_type)
-        {
-            return None;
-        }
         let handler = self
             .handler
             .pin_request_handler()
@@ -64,6 +51,87 @@ where
             self.peer_addr,
             &self.context,
         )?;
+        Some((handler, head))
+    }
+}
+
+#[cfg(feature = "php-fpm")]
+pub struct NativeHttp2PhpRoute {
+    handler: Arc<dyn NativeHttp1Handler>,
+    head: NativeHttp1Request,
+}
+
+#[cfg(feature = "php-fpm")]
+impl NativeHttp2PhpRoute {
+    pub(crate) fn body_timeout(&self) -> Option<std::time::Duration> {
+        self.handler.request_body_timeout(&self.head)
+    }
+
+    pub(crate) async fn handle(
+        mut self,
+        body: crate::NativeHttp1RequestBody,
+        trailers: Option<http::HeaderMap>,
+    ) -> NativeHttp2Response {
+        let Some(trailers) = native_http2_headers_to_native(trailers.as_ref()) else {
+            return native_http1_response_to_http2(NativeHttp1Response::new(
+                400,
+                "Bad Request",
+                b"invalid HTTP/2 trailer\n",
+            ));
+        };
+        self.head.body = body;
+        self.head.trailers = trailers;
+        dispatch(self.handler.as_ref(), self.head).await
+    }
+}
+
+async fn dispatch(
+    request_handler: &dyn NativeHttp1Handler,
+    mut request: NativeHttp1Request,
+) -> NativeHttp2Response {
+    request_handler.prepare_request_context(&mut request);
+    if request_handler.handles_connection_takeover(&request) {
+        return native_http1_response_to_http2(NativeHttp1Response::new(
+            501,
+            "Not Implemented",
+            b"HTTP/2 connection takeover is not supported\n",
+        ));
+    }
+    native_http1_response_to_http2(request_handler.handle(request).await)
+}
+
+impl<H> NativeHttp2Handler for NativeHttp2RouteAdapter<H>
+where
+    H: NativeHttp1Handler,
+{
+    #[cfg(feature = "php-fpm")]
+    fn php_upload_route(
+        &self,
+        request: &http::Request<h2::RecvStream>,
+    ) -> Option<(crate::NativePhpUploadPlan, NativeHttp2PhpRoute)> {
+        if request.body().is_end_stream() {
+            return None;
+        }
+        let (handler, head) = self.pinned_head(request)?;
+        let plan = handler.php_upload_plan(&head)?;
+        Some((plan, NativeHttp2PhpRoute { handler, head }))
+    }
+
+    fn streaming_route(
+        &self,
+        request: &http::Request<h2::RecvStream>,
+    ) -> Option<(Arc<dyn NativeHttp1Handler>, NativeHttp1Request)> {
+        if request.method() != http::Method::POST
+            || !request
+                .headers()
+                .get(http::header::CONTENT_TYPE)?
+                .to_str()
+                .ok()
+                .is_some_and(crate::native_http1_route_grpc::native_grpc_content_type)
+        {
+            return None;
+        }
+        let (handler, head) = self.pinned_head(request)?;
         handler.streams_grpc(&head).then_some((handler, head))
     }
 
@@ -80,7 +148,7 @@ where
             let request_handler = pinned_handler
                 .as_deref()
                 .unwrap_or_else(|| self.handler.as_ref());
-            let Some(mut request) =
+            let Some(request) =
                 native_http2_request_to_http1(request, self.peer_addr, &self.context)
             else {
                 return native_http1_response_to_http2(NativeHttp1Response::new(
@@ -89,15 +157,7 @@ where
                     b"invalid HTTP/2 request header value\n",
                 ));
             };
-            request_handler.prepare_request_context(&mut request);
-            if request_handler.handles_connection_takeover(&request) {
-                return native_http1_response_to_http2(NativeHttp1Response::new(
-                    501,
-                    "Not Implemented",
-                    b"HTTP/2 connection takeover is not supported\n",
-                ));
-            }
-            native_http1_response_to_http2(request_handler.handle(request).await)
+            dispatch(request_handler, request).await
         })
     }
 }

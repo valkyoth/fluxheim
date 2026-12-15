@@ -13,7 +13,6 @@ use std::time::Duration;
 use fluxheim_config::PhpConfig;
 use fluxheim_php_fpm::{PhpFpmPool, PhpRequestBody};
 use fluxheim_protocol::{Http1RequestTarget, Http1Version, http1_request_target};
-use sanitization::SecretVec;
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
@@ -58,40 +57,45 @@ pub(crate) enum NativePhpScriptResolve {
 }
 
 pub(crate) async fn native_php_request_body(
-    request: &NativeHttp1Request,
+    request: &mut NativeHttp1Request,
     php: &PhpConfig,
-) -> io::Result<fluxheim_php_fpm::PhpRequestBody> {
+) -> io::Result<PhpRequestBody> {
+    let len = request.body.received_len();
     if let Some(limit) = php.max_request_body_bytes
-        && request.body.len() as u64 > limit.as_u64()
+        && len as u64 > limit.as_u64()
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "PHP request body exceeds configured limit",
         ));
     }
+    if let Some(upload) = request.body.php_upload.take() {
+        return upload.into_replay(php.pass_request_body);
+    }
+    // Move the bytes, not the admission guard. The original request keeps
+    // accounting for the replay source until FastCGI finishes.
+    let bytes = request.body.take_buffered_bytes();
     if !php.pass_request_body {
+        drop(crate::NativeHttp1RequestBody::from_vec(bytes));
         return Ok(PhpRequestBody::memory(Vec::new()));
     }
-    let Some(threshold) = php.request_body_spool_threshold_bytes else {
-        return Ok(fluxheim_php_fpm::PhpRequestBody::memory_secret(
-            SecretVec::from_slice(&request.body),
-        ));
-    };
-    if request.body.len() as u64 <= threshold.as_u64() {
-        return Ok(fluxheim_php_fpm::PhpRequestBody::memory_secret(
-            SecretVec::from_slice(&request.body),
-        ));
+    if php
+        .request_body_spool_threshold_bytes
+        .is_none_or(|threshold| len as u64 <= threshold.as_u64())
+    {
+        return Ok(PhpRequestBody::memory(bytes));
     }
-    let Some(spool_dir) = php.request_body_spool_dir.as_deref() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "PHP request body spool directory is required",
-        ));
-    };
-    let mut file = fluxheim_php_fpm::create_php_request_body_spool_file(spool_dir).await?;
-    tokio::io::AsyncWriteExt::write_all(&mut file, &request.body).await?;
-    tokio::io::AsyncWriteExt::flush(&mut file).await?;
-    fluxheim_php_fpm::PhpRequestBody::spooled(file, request.body.len()).await
+    // A hook can select PHP after a buffered request was received.
+    let pending = crate::NativeHttp1RequestBody::from_vec(bytes);
+    let dir = php
+        .request_body_spool_dir
+        .as_deref()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    fluxheim_php_fpm::PhpUploadSpool::open(dir)
+        .await?
+        .append(&pending)
+        .await?
+        .finish(len)
 }
 
 pub(crate) async fn native_php_execute_fpm(

@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Stream large PHP uploads to private replay files as HTTP/1 or HTTP/2
+  bytes arrive. Keep the full upload charged to the shared request budget
+  and release the original request allocation before FastCGI dispatch.
+
 - Applied one PHP execution deadline across replay setup, connection and
   all FastCGI attempts. A configured retry window now stops an in-progress
   retry without shortening the initial attempt.

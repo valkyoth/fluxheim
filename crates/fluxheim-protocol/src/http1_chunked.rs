@@ -215,6 +215,22 @@ impl Http1ChunkedDecoder {
                         .checked_add(2)
                         .ok_or(Http1ParseError::InvalidChunk)?;
                     if chunk_end > self.input.len() {
+                        if output.accepts_partial_chunks() {
+                            if size > self.limits.max_body_bytes.saturating_sub(self.decoded_len) {
+                                return Err(Http1ParseError::BodyTooLarge);
+                            }
+                            let end = data_end.min(self.input.len());
+                            let count = end - self.input_offset;
+                            if count != 0 {
+                                output.append(&self.input[self.input_offset..end])?;
+                                self.decoded_len += count;
+                                self.input_offset = end;
+                                self.line_scan_offset = end;
+                                // Data(0) still requires the trailing CRLF.
+                                self.state = Http1ChunkedDecodeState::Data(size - count);
+                                self.compact_consumed()?;
+                            }
+                        }
                         return Ok(None);
                     }
                     if &self.input[data_end..chunk_end] != b"\r\n" {
@@ -227,7 +243,9 @@ impl Http1ChunkedDecoder {
                     if output_end > self.limits.max_body_bytes {
                         return Err(Http1ParseError::BodyTooLarge);
                     }
-                    output.append(&self.input[self.input_offset..data_end])?;
+                    if size != 0 {
+                        output.append(&self.input[self.input_offset..data_end])?;
+                    }
                     self.decoded_len = output_end;
                     self.input_offset = chunk_end;
                     self.line_scan_offset = self.input_offset;
@@ -276,7 +294,9 @@ impl Http1ChunkedDecoder {
             .checked_add(consumed)
             .ok_or(Http1ParseError::EncodedBodyTooLarge)?;
         self.input.copy_within(consumed.., 0);
-        self.input.truncate(self.input.len() - consumed);
+        let remaining = self.input.len() - consumed;
+        sanitization::wipe::bytes(&mut self.input[remaining..]);
+        self.input.truncate(remaining);
         self.input_offset = 0;
         self.line_scan_offset = self.line_scan_offset.saturating_sub(consumed);
         Ok(())
@@ -290,6 +310,12 @@ impl Drop for Http1ChunkedDecoder {
 }
 
 pub trait Http1ChunkSink {
+    /// Opt in only when the entire output is discarded on any later framing
+    /// error. Partial bytes may arrive before the chunk's CRLF is verified.
+    fn accepts_partial_chunks(&self) -> bool {
+        false
+    }
+
     fn len(&self) -> usize;
 
     fn is_empty(&self) -> bool {

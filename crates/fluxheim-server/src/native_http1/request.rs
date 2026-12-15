@@ -27,6 +27,8 @@ pub struct NativeHttp1RequestBody {
     pub(crate) grpc: Option<Box<crate::native_grpc_stream::Incoming>>,
     admission: Option<NativeRequestBodyReservation>,
     #[cfg(feature = "php-fpm")]
+    pub(crate) php_upload: Option<Box<crate::native_php_upload::Received>>,
+    #[cfg(feature = "php-fpm")]
     pub(crate) php_cache_bypass: Option<&'static str>,
     #[cfg(test)]
     capacity_replacements: usize,
@@ -38,6 +40,8 @@ impl NativeHttp1RequestBody {
         Self {
             bytes: Vec::new(),
             admission: None,
+            #[cfg(feature = "php-fpm")]
+            php_upload: None,
             #[cfg(feature = "php-fpm")]
             php_cache_bypass: None,
             grpc: None,
@@ -52,11 +56,26 @@ impl NativeHttp1RequestBody {
             bytes: body,
             admission: None,
             #[cfg(feature = "php-fpm")]
+            php_upload: None,
+            #[cfg(feature = "php-fpm")]
             php_cache_bypass: None,
             grpc: None,
             #[cfg(test)]
             capacity_replacements: 0,
         }
+    }
+
+    pub(crate) fn received_len(&self) -> usize {
+        #[cfg(feature = "php-fpm")]
+        if let Some(upload) = &self.php_upload {
+            return upload.len;
+        }
+        self.bytes.len()
+    }
+
+    #[cfg(feature = "php-fpm")]
+    pub(crate) fn take_buffered_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
     }
 
     pub(crate) fn attach_admission(&mut self, admission: NativeRequestBodyReservation) {
@@ -137,6 +156,10 @@ impl NativeHttp1RequestBody {
 
 impl PartialEq for NativeHttp1RequestBody {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "php-fpm")]
+        if self.php_upload.is_some() || other.php_upload.is_some() {
+            return std::ptr::eq(self, other);
+        }
         self.bytes == other.bytes
     }
 }
@@ -147,7 +170,7 @@ impl std::fmt::Debug for NativeHttp1RequestBody {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("NativeHttp1RequestBody")
-            .field("len", &self.bytes.len())
+            .field("len", &self.received_len())
             .field("contents", &"<redacted>")
             .finish()
     }

@@ -2,7 +2,9 @@
 """Linux/Unix loopback qualification against real installed PHP-FPM, not a mock."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import http.client
 import json
 import os
@@ -11,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 
 from smoke_geoip_examples import replace_once
@@ -23,6 +26,10 @@ PHP = """<?php
 header('Content-Type: application/json');
 header('Cache-Control: public, max-age=60');
 switch ($_SERVER['REQUEST_URI']) {
+    case '/index.php?upload':
+        $input = file_get_contents('php://input');
+        echo json_encode([$_SERVER['CONTENT_LENGTH'], strlen($input), hash('sha256', $input)]);
+        exit;
     case '/sets-cookie': header('Set-Cookie: fixture=1'); break;
     case '/private': header('Cache-Control: private, max-age=60'); break;
     case '/no-store': header('Cache-Control: no-store'); break;
@@ -134,8 +141,8 @@ def gateway(root, source, listen):
     command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
     subprocess.run(command + ["--validate-config"], check=True, timeout=20,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    with running(command, listen):
-        yield
+    with running(command, listen) as process:
+        yield process
 
 
 def request(listen, path="/index.php", method="GET", body=None, headers=None):
@@ -243,7 +250,55 @@ offload_extensions = ["txt"]''')
             assert status == 502 and b"<?php" not in data and b"script" not in data
 
 
-def characterize(root, source, listen):
+def upload_checks(root, source, listen, *, measure=False):
+    # Hold the last bytes until all three HTTP uploads are in progress.
+    threshold = 65536
+    size = 4 * 1024 * 1024
+    spool = root / "incoming"
+    large = source.replace('max_request_body_bytes = "1MiB"', 'max_request_body_bytes = "5MiB"')
+    direct = replace_once(large, 'enabled = true', '''enabled = true
+request_body_spool_threshold_bytes = "64KiB"
+request_body_spool_dir = "incoming"''')
+
+    def check(data, body, chunked):
+        headers = {} if chunked else {"Content-Length": str(len(data))}
+        status, _, reply = request(listen, "/index.php?upload", "PUT", body, headers)
+        assert status == 200, (status, reply[:100])
+        assert json.loads(reply) == [str(len(data)), len(data), hashlib.sha256(data).hexdigest()]
+
+    def concurrent(index):
+        data = bytes([index + 1]) * size
+
+        def pieces():
+            for offset in range(0, size - threshold, threshold):
+                yield data[offset:offset + threshold]
+            barrier.wait(timeout=10)
+            yield data[-threshold:]
+
+        check(data, pieces(), index != 0)
+
+    for mode, recipe in ([("memory", large), ("spool", direct)] if measure else [("spool", direct)]):
+        barrier = threading.Barrier(3)
+        with gateway(root, recipe, listen) as process:
+            for n in (threshold - 1, threshold, threshold + 1):
+                data = (b"a" * (n - 1)) + b"z"
+                check(data, data, False)
+                check(data, iter((data[:17], data[17:])), True)
+                if n <= threshold:
+                    assert not spool.exists()
+            with ThreadPoolExecutor(max_workers=3) as workers:
+                list(workers.map(concurrent, range(3)))
+            if measure:
+                fields = Path(f"/proc/{process.pid}/status").read_text().splitlines()
+                print(f"PHP uploads ({mode}, 3 x 4 MiB):", next(v for v in fields if v.startswith("VmHWM:")))
+        if mode == "spool":
+            assert spool.is_dir() and not list(spool.iterdir())
+            spool.rmdir()
+    print("PHP upload: fixed and chunked, exact threshold, three concurrent 4 MiB digests: ok")
+
+
+def characterize(root, source, listen, *, measure=False):
+    upload_checks(root, source, listen, measure=measure)
     with gateway(root, source, listen):
         common_checks(listen)
         method_checks(root, listen)
@@ -363,7 +418,10 @@ def main():
         raise SystemExit("smoke requires assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--external-cgi", action="store_true")
+    parser.add_argument("--upload-memory", action="store_true", help="compare peak RSS on Linux")
     args = parser.parse_args()
+    if args.upload_memory and not Path("/proc/self/status").is_file():
+        raise SystemExit("memory comparison requires Linux /proc")
     if not args.external_cgi and (os.name != "posix" or os.geteuid() == 0):
         raise SystemExit("run as a non-root Unix account with /usr/sbin/php-fpm installed")
     os.umask(0o077)
@@ -388,7 +446,7 @@ def main():
             exe = "php-cgi.exe" if os.name == "nt" else "php-cgi"
             cgi = ROOT / "target" / "php-fixture" / exe
             with running([str(cgi), "-n", "-b", f"127.0.0.1:{fpm}"], fpm):
-                characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
+                characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen, measure=args.upload_memory)
             print("External PHP FastCGI: methods, body, routing, limits, offload and expiry: ok")
             return
         # Existing host package may not have a service-trusted owner in this dev environment.
@@ -407,7 +465,7 @@ pm.max_children = 2
 security.limit_extensions = .php
 ''')
         with running([str(binary), "-F", "-y", str(fpm_config)], fpm):
-            characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen)
+            characterize(root, prepare(EXTERNAL.read_text(), listen, fpm), listen, measure=args.upload_memory)
         print("PHP external: execution, static assets, routing, limits, methods, offload and expiry: ok")
         managed = replace_once(MANAGED.read_text(), 'listen = ["127.0.0.1:8080"]',
                                f'listen = ["127.0.0.1:{listen}"]')

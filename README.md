@@ -132,7 +132,7 @@ Native HTTP retry and latency policies have explicit replay and measurement
 | Front-controller routing and mixed static/PHP sites | Documented routing limits | [PHP routing](docs/guides/php.md#understand-request-routing) |
 | PHP download offload and expiry headers | File delivery opt-in | [PHP downloads](docs/guides/php.md#php-downloads-and-expiry) |
 | FastCGI page caching for public PHP responses | Opt-in, requires PHP and cache | [PHP page caching](docs/guides/php.md#cache-public-php-pages) |
-| PHP request-body replay and application recipes | Collected ingress; documented memory limits | [PHP runtime](docs/guides/php-runtime-support.md) |
+| PHP upload streaming to private spool files and FastCGI replay | Yes | [PHP runtime](docs/guides/php-runtime-support.md#bodies-spooling-and-memory) |
 | PHP container images with application extensions | ✅ | [PHP images and prerequisites](docs/guides/php-runtime-support.md) |
 | Sandboxed Wasm access, headers, routing and cache policy hooks | ✅ | [Wasm](docs/guides/wasm-extensibility.md) |
 | Opt-in proxy ABI and WASI compatibility surfaces | Preview | [Compatibility boundaries](docs/guides/wasm-extensibility.md) |

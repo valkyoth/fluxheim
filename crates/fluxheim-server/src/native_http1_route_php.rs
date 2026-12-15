@@ -134,6 +134,26 @@ impl NativePhpFpmRoute {
         }))
     }
 
+    pub(crate) fn upload_plan(
+        &self,
+        method: &str,
+        limit: Option<u64>,
+    ) -> Option<crate::NativePhpUploadPlan> {
+        if !self
+            .config
+            .allowed_methods
+            .iter()
+            .any(|allowed| allowed == method)
+        {
+            return None;
+        }
+        crate::NativePhpUploadPlan::new(&self.config, &self.in_flight, limit)
+    }
+
+    pub(crate) fn owns_upload(&self, upload: &crate::native_php_upload::Received) -> bool {
+        upload.belongs_to(&self.in_flight)
+    }
+
     pub(crate) const fn request_timeout_secs(&self) -> u64 {
         self.config.request_timeout_secs
     }
@@ -153,7 +173,7 @@ impl NativePhpFpmRoute {
 
     async fn handle_inner(
         &self,
-        request: NativeHttp1Request,
+        mut request: NativeHttp1Request,
         public_url: (&str, Option<&str>),
         resolved: Option<io::Result<NativePhpScriptResolve>>,
     ) -> NativeHttp1Response {
@@ -232,14 +252,14 @@ impl NativePhpFpmRoute {
             }
         };
         if let Some(cache) = &self.cache {
-            return Box::pin(self.cached(cache, &request, public_url, &plan)).await;
+            return Box::pin(self.cached(cache, &mut request, public_url, &plan)).await;
         }
-        self.execute(&request, &plan).await.0
+        self.execute(&mut request, &plan).await.0
     }
 
     async fn execute(
         &self,
-        request: &NativeHttp1Request,
+        request: &mut NativeHttp1Request,
         plan: &NativePhpRequestPlan,
     ) -> (NativeHttp1Response, bool) {
         let Ok(_permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {

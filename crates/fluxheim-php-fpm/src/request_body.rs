@@ -7,6 +7,9 @@ use std::task::{Context, Poll};
 
 use sanitization::SecretVec;
 
+mod upload;
+pub use upload::PhpUploadSpool;
+
 static PHP_REQUEST_BODY_SPOOL_COUNTER: AtomicUsize = AtomicUsize::new(0);
 const PHP_SPOOL_POSITIONAL_READ_BYTES: usize = 64 * 1024;
 type PhpSpoolReadTask = tokio::task::JoinHandle<io::Result<(SecretVec, usize)>>;
@@ -18,15 +21,16 @@ pub struct PhpRequestBody {
 
 enum PhpRequestBodyInner {
     Memory(Arc<SecretVec>),
-    Spool(PhpRequestBodySpool),
+    Spool(Arc<PhpRequestBodySpool>),
 }
 
 struct PhpRequestBodySpool {
-    file: Arc<std::fs::File>,
+    file: std::fs::File,
+    _slot: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
 struct PhpSpoolReader {
-    file: Arc<std::fs::File>,
+    file: Arc<PhpRequestBodySpool>,
     offset: u64,
     pending: Option<PhpSpoolReadTask>,
     ready: SecretVec,
@@ -55,9 +59,10 @@ impl PhpRequestBody {
         let file = file.into_std().await;
         Ok(Self {
             len,
-            inner: Arc::new(PhpRequestBodyInner::Spool(PhpRequestBodySpool {
-                file: Arc::new(file),
-            })),
+            inner: Arc::new(PhpRequestBodyInner::Spool(Arc::new(PhpRequestBodySpool {
+                file,
+                _slot: None,
+            }))),
         })
     }
 
@@ -78,7 +83,7 @@ impl PhpRequestBody {
                 offset: 0,
             })),
             PhpRequestBodyInner::Spool(spool) => Ok(Box::new(PhpSpoolReader {
-                file: Arc::clone(&spool.file),
+                file: Arc::clone(spool),
                 offset: 0,
                 pending: None,
                 ready: SecretVec::empty(),
@@ -180,7 +185,7 @@ impl fastcgi_client::io::AsyncRead for PhpSpoolReader {
             this.pending = Some(tokio::task::spawn_blocking(move || {
                 let mut bytes = SecretVec::from_fn(read_len, |_| 0);
                 let read = bytes.with_secret_mut(|bytes| {
-                    read_php_request_body_spool_at(&file, bytes, offset)
+                    read_php_request_body_spool_at(&file.file, bytes, offset)
                 })?;
                 Ok((bytes, read))
             }));
@@ -230,34 +235,33 @@ fn php_request_body_spool_filename() -> io::Result<String> {
     ))
 }
 
+#[cfg(any(unix, windows))]
 pub async fn create_php_request_body_spool_file(spool_dir: &Path) -> io::Result<tokio::fs::File> {
-    create_php_request_body_spool_dir(spool_dir).await?;
-    ensure_php_request_body_spool_dir(spool_dir)?;
+    let path = spool_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || open_spool(&path))
+        .await
+        .map_err(io::Error::other)?
+        .map(tokio::fs::File::from_std)
+}
 
+#[cfg(any(unix, windows))]
+fn open_spool(spool_dir: &Path) -> io::Result<std::fs::File> {
     #[cfg(unix)]
-    {
-        create_php_request_body_spool_file_at(spool_dir)
-    }
-
-    #[cfg(not(unix))]
-    {
-        create_php_request_body_spool_file_by_path(spool_dir).await
-    }
+    create_php_request_body_spool_dir_sync(spool_dir)?;
+    #[cfg(windows)]
+    fluxheim_config::fs_trust::create_private_directory_all(spool_dir)?;
+    ensure_php_request_body_spool_dir(spool_dir)?;
+    #[cfg(unix)]
+    return create_php_request_body_spool_file_at(spool_dir);
+    #[cfg(windows)]
+    return create_php_request_body_spool_file_by_path(spool_dir);
 }
 
-#[cfg(unix)]
-async fn create_php_request_body_spool_dir(spool_dir: &Path) -> io::Result<()> {
-    create_php_request_body_spool_dir_sync(spool_dir)
-}
-
-#[cfg(windows)]
-async fn create_php_request_body_spool_dir(spool_dir: &Path) -> io::Result<()> {
-    fluxheim_config::fs_trust::create_private_directory_all(spool_dir)
-}
-
-#[cfg(all(not(unix), not(windows)))]
-async fn create_php_request_body_spool_dir(spool_dir: &Path) -> io::Result<()> {
-    tokio::fs::create_dir_all(spool_dir).await
+#[cfg(not(any(unix, windows)))]
+pub async fn create_php_request_body_spool_file(spool_dir: &Path) -> io::Result<tokio::fs::File> {
+    tokio::fs::create_dir_all(spool_dir).await?;
+    ensure_php_request_body_spool_dir(spool_dir)?;
+    create_php_request_body_spool_file_by_path(spool_dir).await
 }
 
 #[cfg(unix)]
@@ -312,9 +316,7 @@ async fn create_php_request_body_spool_file_by_path(
 }
 
 #[cfg(windows)]
-async fn create_php_request_body_spool_file_by_path(
-    spool_dir: &Path,
-) -> io::Result<tokio::fs::File> {
+fn create_php_request_body_spool_file_by_path(spool_dir: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
@@ -351,7 +353,7 @@ async fn create_php_request_body_spool_file_by_path(
                         "PHP spool file retained an untrusted ACL after hardening",
                     ));
                 }
-                return Ok(tokio::fs::File::from_std(file));
+                return Ok(file);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 last_error = Some(error);
@@ -368,7 +370,7 @@ async fn create_php_request_body_spool_file_by_path(
 }
 
 #[cfg(unix)]
-fn create_php_request_body_spool_file_at(spool_dir: &Path) -> io::Result<tokio::fs::File> {
+fn create_php_request_body_spool_file_at(spool_dir: &Path) -> io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
 
     let directory = rustix::fs::openat(
@@ -403,8 +405,7 @@ fn create_php_request_body_spool_file_at(spool_dir: &Path) -> io::Result<tokio::
                     );
                     return Err(io::Error::from(error));
                 }
-                let file = tokio::fs::File::from_std(std::fs::File::from(file));
-                return Ok(file);
+                return Ok(std::fs::File::from(file));
             }
             Err(error) if error == rustix::io::Errno::EXIST => {
                 last_error = Some(io::Error::from(error));

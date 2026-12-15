@@ -13,10 +13,10 @@ use crate::native_http2_response::send_native_http2_response;
 pub(crate) use crate::native_http2_response::{
     prohibited_http2_response_header, send_data_bounded, validate_response_headers,
 };
+use crate::request_body_collect::{BodyCollector, CollectError};
 use crate::response_retention::NativeResponseRetention;
 use crate::{DownstreamHttp2Policy, NativeHttp1RequestBody};
 
-const BODY_PREALLOC_HINT_BYTES: usize = 64 * 1024;
 const PROBE_IDLE_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Eq, PartialEq)]
@@ -85,6 +85,15 @@ impl NativeHttp2Response {
 }
 
 pub trait NativeHttp2Handler: Send + Sync + 'static {
+    #[cfg(feature = "php-fpm")]
+    #[doc(hidden)]
+    fn php_upload_route(
+        &self,
+        _request: &http::Request<h2::RecvStream>,
+    ) -> Option<(crate::NativePhpUploadPlan, crate::NativeHttp2PhpRoute)> {
+        None
+    }
+
     #[doc(hidden)]
     fn streaming_route(
         &self,
@@ -322,7 +331,23 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     let declared_length = request_content_length(request.headers(), policy.max_body_bytes())?;
+    #[cfg(feature = "php-fpm")]
+    let (upload, php_route) = handler.php_upload_route(request).unzip();
+    let limit = policy.max_body_bytes();
+    let body_timeout = policy.request_body_timeout();
+    #[cfg(feature = "php-fpm")]
+    let limit = upload.as_ref().map_or(limit, |plan| limit.min(plan.limit));
+    #[cfg(feature = "php-fpm")]
+    let body_timeout = php_route
+        .as_ref()
+        .and_then(|route| route.body_timeout())
+        .map_or(body_timeout, |t| t.min(body_timeout));
     let reservation_bytes = declared_length.unwrap_or(0);
+    if reservation_bytes > limit {
+        return Ok(native_http2_stream_error_response(
+            &NativeHttp2StackError::BodyTooLarge { limit },
+        ));
+    }
     let mut request_body_reservation = match handler
         .request_body_budget()
         .reserve(reservation_bytes)
@@ -335,15 +360,17 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
             ));
         }
     };
-    let body_capacity_hint =
-        declared_length.map_or(0, |length| length.min(BODY_PREALLOC_HINT_BYTES));
     let (mut body, trailers) = match tokio::time::timeout(
-        policy.request_body_timeout(),
+        body_timeout,
         drain_request_body(
             request.body_mut(),
-            policy.max_body_bytes(),
-            body_capacity_hint,
-            declared_length,
+            limit,
+            BodyCollector::new(
+                limit,
+                declared_length,
+                #[cfg(feature = "php-fpm")]
+                upload,
+            ),
             &mut request_body_reservation,
         ),
     )
@@ -365,23 +392,26 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
         }
     };
     body.attach_admission(request_body_reservation);
-    Ok(
-        match tokio::time::timeout(
-            policy.handler_timeout(),
-            handler.handle(NativeHttp2Request {
+    let operation = async {
+        #[cfg(feature = "php-fpm")]
+        if let Some(route) = php_route {
+            return route.handle(body, trailers).await;
+        }
+        handler
+            .handle(NativeHttp2Request {
                 method,
                 uri,
                 headers,
                 body,
                 trailers,
-            }),
-        )
+            })
+            .await
+    };
+    Ok(tokio::time::timeout(policy.handler_timeout(), operation)
         .await
-        {
-            Ok(response) => response,
-            Err(_) => native_http2_stream_error_response(&NativeHttp2StackError::HandlerTimeout),
-        },
-    )
+        .unwrap_or_else(|_| {
+            native_http2_stream_error_response(&NativeHttp2StackError::HandlerTimeout)
+        }))
 }
 
 pub(crate) fn native_http2_stream_error_response(
@@ -481,55 +511,20 @@ fn request_content_length(
 async fn drain_request_body(
     body: &mut h2::RecvStream,
     max_body_bytes: usize,
-    capacity_hint: usize,
-    declared_length: Option<usize>,
+    mut collector: BodyCollector,
     reservation: &mut crate::request_body_budget::NativeRequestBodyReservation,
 ) -> Result<(NativeHttp1RequestBody, Option<HeaderMap>), NativeHttp2StackError> {
-    let mut total = 0usize;
-    let mut buffered = NativeHttp1RequestBody::from_vec(Vec::with_capacity(capacity_hint));
+    let error = |e| match e {
+        CollectError::TooLarge => NativeHttp2StackError::BodyTooLarge {
+            limit: max_body_bytes,
+        },
+        CollectError::Unavailable => NativeHttp2StackError::BodyCapacityUnavailable,
+        CollectError::Length => NativeHttp2StackError::InvalidContentLength,
+    };
     while let Some(chunk) = body.data().await {
         let chunk = chunk.map_err(NativeHttp2StackError::BodyData)?;
         let chunk_len = chunk.len();
-        total = total
-            .checked_add(chunk_len)
-            .filter(|bytes| *bytes <= max_body_bytes)
-            .ok_or(NativeHttp2StackError::BodyTooLarge {
-                limit: max_body_bytes,
-            })?;
-        let overlap = if total > buffered.capacity() {
-            let geometric = buffered.capacity().saturating_mul(2);
-            let admitted_capacity = total
-                .max(BODY_PREALLOC_HINT_BYTES)
-                .max(geometric)
-                .min(max_body_bytes);
-            reservation
-                .grow_to(admitted_capacity)
-                .await
-                .map_err(|_| NativeHttp2StackError::BodyCapacityUnavailable)?;
-            let overlap_bytes = admitted_capacity.checked_add(buffered.capacity()).ok_or(
-                NativeHttp2StackError::BodyTooLarge {
-                    limit: max_body_bytes,
-                },
-            )?;
-            let overlap = reservation
-                .reserve_overlap(overlap_bytes)
-                .await
-                .map_err(|_| NativeHttp2StackError::BodyCapacityUnavailable)?;
-            buffered.reserve_capacity(admitted_capacity).map_err(|_| {
-                NativeHttp2StackError::BodyTooLarge {
-                    limit: max_body_bytes,
-                }
-            })?;
-            overlap
-        } else {
-            None
-        };
-        buffered
-            .extend_from_slice(&chunk)
-            .map_err(|_| NativeHttp2StackError::BodyTooLarge {
-                limit: max_body_bytes,
-            })?;
-        drop(overlap);
+        collector.append(&chunk, reservation).await.map_err(error)?;
         drop(chunk);
         body.flow_control()
             .release_capacity(chunk_len)
@@ -539,8 +534,5 @@ async fn drain_request_body(
         .trailers()
         .await
         .map_err(NativeHttp2StackError::BodyTrailers)?;
-    if declared_length.is_some_and(|declared| declared != total) {
-        return Err(NativeHttp2StackError::InvalidContentLength);
-    }
-    Ok((buffered, trailers))
+    Ok((collector.finish().map_err(error)?, trailers))
 }

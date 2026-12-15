@@ -40,6 +40,7 @@ pub type NativeLoadBalancerAdminPools = Vec<()>;
 
 #[derive(Clone, Debug)]
 pub struct NativeHttp1HostRouter {
+    pub(crate) body_budget: crate::NativeRequestBodyBudget,
     telemetry: crate::native_request_telemetry::RequestTelemetry,
     exact_hosts: HashMap<String, Arc<NativeHttp1RouteProxy>>,
     wildcard_hosts: Vec<NativeHttp1WildcardHost>,
@@ -304,6 +305,7 @@ impl NativeHttp1HostRouter {
 
         Ok((
             Self {
+                body_budget: crate::NativeRequestBodyBudget::default(),
                 telemetry: crate::native_request_telemetry::RequestTelemetry::new(
                     config,
                     trusted_sources.clone(),
@@ -350,6 +352,7 @@ impl NativeHttp1HostRouter {
                 Err(error) => return Err(NativeHttp1HostRouterConfigError::from(error)),
             };
         Ok(Self {
+            body_budget: crate::NativeRequestBodyBudget::default(),
             telemetry: crate::native_request_telemetry::RequestTelemetry::new(
                 config,
                 trusted_sources_from_config(config)?,
@@ -409,6 +412,10 @@ impl NativeHttp1HostRouter {
 }
 
 impl NativeHttp1Handler for NativeHttp1HostRouter {
+    fn request_body_budget(&self) -> crate::NativeRequestBodyBudget {
+        self.body_budget.clone()
+    }
+
     fn handle<'a>(
         &'a self,
         mut request: NativeHttp1Request,
@@ -452,6 +459,11 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
                     });
             }
         }
+    }
+
+    #[cfg(feature = "php-fpm")]
+    fn php_upload_plan(&self, request: &NativeHttp1Request) -> Option<crate::NativePhpUploadPlan> {
+        self.select_request(request).ok()?.php_upload_plan(request)
     }
 
     fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
