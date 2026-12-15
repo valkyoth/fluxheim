@@ -4273,7 +4273,9 @@ OPTIONS for both virtual hosts and routes. Use a non-empty subset of those
 uppercase names without duplicates. Rejected methods receive 405 with
 `Allow`; see [PHP method policy](../guides/php.md#choose-allowed-methods).
 `php.allowed_extensions` is capped at 16 plain extension names and rejects
-case-insensitive duplicates.
+case-insensitive duplicates. In managed mode keep `php` for the index, use
+exact case and at most 32 bytes per name. The list is written to the FPM
+`security.limit_extensions` directive. Changes require process replacement.
 PHP request, script, and `PATH_INFO` segments use one portable namespace on all
 platforms. Colons, trailing dots or spaces, and Windows device aliases such as
 `CON`, `AUX`, `COM1`, and `LPT1` are rejected even on Unix. This prevents a
@@ -4399,8 +4401,7 @@ configure them only for idempotent request methods where replaying the PHP
 request is acceptable. `php.fpm.retry_methods` is capped at 16 uppercase safe-method
 tokens and only accepts `GET`, `HEAD`, `OPTIONS`, and `TRACE`; `php.fpm.retry_statuses` is capped at the valid 500-599 server-error
 status range. See [PHP runtime operations](../guides/php-runtime-support.md)
-and the [full option reference](php-options.md) for current boundaries, including
-the fixed `.php` managed-pool extension policy.
+and the [full option reference](php-options.md) for current boundaries.
 `[vhosts.php.params]` or `[vhosts.routes.php.params]`
 adds administrator-controlled FastCGI parameters such as `APP_ENV` or
 `APP_MEMORY_LIMIT`; Fluxheim rejects unsafe names, control-character values, and

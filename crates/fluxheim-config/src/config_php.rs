@@ -165,6 +165,32 @@ impl Default for PhpConfig {
 }
 
 impl PhpConfig {
+    /// Managed pools render these names directly in a single FPM directive.
+    pub fn validate_managed_extensions(&self) -> Result<(), ConfigError> {
+        validate_php_extensions(&self.allowed_extensions)?;
+        if self
+            .allowed_extensions
+            .iter()
+            .any(|extension| extension.len() > 32)
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.allowed_extensions",
+                reason: "managed script extensions must be at most 32 bytes each",
+            });
+        }
+        if !self
+            .allowed_extensions
+            .iter()
+            .any(|extension| extension == "php")
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.allowed_extensions",
+                reason: "managed pools require php for the .php index",
+            });
+        }
+        Ok(())
+    }
+
     pub fn validate_allowed_methods(&self) -> Result<(), ConfigError> {
         let methods = &self.allowed_methods;
         if methods.is_empty()
@@ -265,7 +291,11 @@ impl PhpConfig {
 
         validate_php_index(&self.index)?;
         self.validate_allowed_methods()?;
-        validate_php_extensions(&self.allowed_extensions)?;
+        if self.fpm.mode == PhpFpmMode::Managed {
+            self.validate_managed_extensions()?;
+        } else {
+            validate_php_extensions(&self.allowed_extensions)?;
+        }
         validate_php_deny_path_prefixes(&self.deny_path_prefixes)?;
         self.validate_offload()?;
         validate_php_params(&self.params)?;

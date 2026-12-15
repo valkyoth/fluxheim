@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use fluxheim_config::{PhpFpmConfig, PhpFpmProcessManager};
+use fluxheim_config::{PhpConfig, PhpFpmConfig, PhpFpmProcessManager};
 
 use crate::{
     managed_php_fpm_config, parse_php_status, split_first_colon, split_php_response, trim_ascii,
@@ -238,7 +238,10 @@ fn managed_php_fpm_config_contains_private_pool_settings() {
         Path::new("/run/fluxheim/php/php-fpm.pid"),
         Path::new("/run/fluxheim/php/php-fpm.log"),
         Some(Path::new("/run/fluxheim/php/php-fpm.slow.log")),
-        &fpm,
+        &PhpConfig {
+            fpm,
+            ..Default::default()
+        },
     )
     .expect("managed php-fpm config should render");
 
@@ -273,9 +276,57 @@ fn managed_php_fpm_config_rejects_unsafe_path_bytes() {
         Path::new("/run/fluxheim/php/php-fpm.pid"),
         Path::new("/run/fluxheim/php/php-fpm\".log"),
         None,
-        &PhpFpmConfig::default(),
+        &PhpConfig::default(),
     )
     .expect_err("unsafe config paths should be rejected");
 
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn managed_php_fpm_config_propagates_only_validated_script_extensions() {
+    fn render(extensions: &[&str]) -> io::Result<String> {
+        let config = PhpConfig {
+            allowed_extensions: extensions.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        managed_php_fpm_config(
+            Path::new("/run/php.sock"),
+            Path::new("/run/php.pid"),
+            Path::new("/run/php.log"),
+            None,
+            &config,
+        )
+    }
+    let text = render(&["php", "phtml", "php8", "Foo-bar_1"]).unwrap();
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("security.limit_extensions"))
+            .collect::<Vec<_>>(),
+        ["security.limit_extensions = .php .phtml .php8 .Foo-bar_1"]
+    );
+    assert!(render(&[]).is_err());
+    assert!(render(&["phtml"]).is_err());
+    assert!(render(&["PHP"]).is_err());
+    assert!(render(&["php", &"x".repeat(32)]).is_ok());
+    for name in [
+        "php",
+        "pHp",
+        ".phtml",
+        "phtml php",
+        "a\nb",
+        "a\rb",
+        "a;",
+        "[a]",
+        "a*",
+        "a/b",
+        "a\\b",
+        "a=b",
+        &"x".repeat(33),
+    ] {
+        assert_eq!(
+            render(&["php", name]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 }

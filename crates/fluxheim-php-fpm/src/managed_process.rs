@@ -199,13 +199,8 @@ impl ManagedPhpFpmProcess {
             "php.fpm.upload_tmp_dir",
             config.fpm.upload_tmp_dir.as_deref(),
         )?;
-        let php_config = managed_php_fpm_config(
-            &socket,
-            &pid_path,
-            &error_log,
-            slow_log.as_deref(),
-            &config.fpm,
-        )?;
+        let php_config =
+            managed_php_fpm_config(&socket, &pid_path, &error_log, slow_log.as_deref(), config)?;
         write_managed_php_fpm_config_file(&config_path, php_config.as_bytes()).map_err(
             |error| {
                 io::Error::new(

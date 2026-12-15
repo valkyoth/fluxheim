@@ -25,7 +25,7 @@ omit optional values rather than writing TOML null.
 | `fpm_root` | Unset | Backend-visible root for CGI path translation; local checks still use root. |
 | `index` | `"index.php"` | Plain filename ending in `.php`, no directory path. |
 | `allowed_methods` | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | List the methods accepted by this PHP action. Use unique uppercase names; list HEAD explicitly if wanted. |
-| `allowed_extensions` | `["php"]` | 1-16 plain names, ASCII alphanumeric/underscore/hyphen, no leading dot or case-insensitive duplicates. Managed FPM still only permits `.php`. |
+| `allowed_extensions` | `["php"]` | 1-16 plain names, ASCII alphanumeric/underscore/hyphen, no leading dot or case-insensitive duplicates. Managed FPM requires literal `php`, at most 32 bytes per name, and uses the exact list for script execution. |
 | `deny_path_prefixes` | `[]` | Up to 128 safe absolute URI prefixes denying PHP execution and PHP offload, not a static-file deny list. |
 | `offload_path_prefixes` | `[]` | Up to 32 non-root directories such as `"/downloads/"`; configure with offload extensions. |
 | `offload_extensions` | `[]` | Up to 32 distinct non-script extensions such as `"pdf"`, no leading dot. Both lists are required to enable delivery. |

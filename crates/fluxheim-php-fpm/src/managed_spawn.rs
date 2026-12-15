@@ -98,14 +98,29 @@ pub(super) fn open_managed_php_fpm_executable(
 }
 
 impl ManagedPhpFpmExecutable {
-    pub(super) fn command(&self) -> std::process::Command {
+    pub(super) fn command(&self) -> io::Result<std::process::Command> {
+        #[cfg(not(target_os = "macos"))]
         use std::os::fd::AsRawFd as _;
 
         #[cfg(target_os = "linux")]
         let path = format!("/proc/self/fd/{}", self.file.as_raw_fd());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let path = {
+            use std::os::unix::fs::MetadataExt as _;
+
+            // Darwin cannot execute /dev/fd/N. Resolve the retained vnode by
+            // volume and file ID; never retry the original pathname.
+            let file = self.file.metadata()?;
+            let path = format!("/.vol/{}/{}", file.dev(), file.ino());
+            let resolved = std::fs::metadata(&path)?;
+            if (resolved.dev(), resolved.ino()) != (file.dev(), file.ino()) {
+                return Err(io::Error::other("managed php-fpm file identity changed"));
+            }
+            path
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let path = format!("/dev/fd/{}", self.file.as_raw_fd());
-        std::process::Command::new(path)
+        Ok(std::process::Command::new(path))
     }
 }
 
@@ -202,7 +217,7 @@ pub(super) fn wait_for_managed_php_fpm_socket(
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::ManagedPhpFpmExecutable;
     use std::os::unix::fs::MetadataExt as _;
@@ -235,10 +250,17 @@ mod tests {
 
         let retained_metadata = executable.file.metadata().expect("retained metadata");
         let replacement_metadata = std::fs::metadata(&binary).expect("replacement metadata");
-        let command = executable.command();
+        let command = executable.command().expect("resolve retained executable");
         let command_path = command.get_program().to_string_lossy();
 
         assert_ne!(retained_metadata.ino(), replacement_metadata.ino());
+        #[cfg(target_os = "linux")]
         assert!(command_path.starts_with("/proc/self/fd/"));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(command_path.starts_with("/.vol/"));
+            let mut command = command;
+            assert!(command.status().expect("execute original file").success());
+        }
     }
 }

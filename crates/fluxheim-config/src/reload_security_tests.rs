@@ -255,6 +255,35 @@ fn route_managed_php_addition_requires_process_upgrade() {
     .unwrap();
 
     assert_transition_requires_process_upgrade(&old, &new, ReloadReason::ManagedPhpServiceChanged);
+    let mut changed = new.clone();
+    changed.vhosts[0].routes[0]
+        .php
+        .as_mut()
+        .unwrap()
+        .allowed_extensions
+        .push("phtml".into());
+    assert_transition_requires_process_upgrade(
+        &new,
+        &changed,
+        ReloadReason::ManagedPhpServiceChanged,
+    );
+}
+
+#[test]
+fn managed_php_script_extensions_are_part_of_the_process_policy() {
+    let old = managed_php_config();
+    let mut new = old.clone();
+    new.vhosts[0].php.allowed_extensions.push("phtml".into());
+    assert_transition_requires_process_upgrade(&old, &new, ReloadReason::ManagedPhpServiceChanged);
+    assert_transition_requires_process_upgrade(&new, &old, ReloadReason::ManagedPhpServiceChanged);
+    let mut external = old;
+    external.vhosts[0].php.fpm = Default::default();
+    let mut changed = external.clone();
+    changed.vhosts[0]
+        .php
+        .allowed_extensions
+        .push("phtml".into());
+    assert_eq!(classify_reload(&external, &changed), ReloadImpact::Snapshot);
 }
 
 #[test]

@@ -418,6 +418,7 @@ def main():
         raise SystemExit("smoke requires assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--external-cgi", action="store_true")
+    parser.add_argument("--fixture-fpm", action="store_true", help="use target/php-fixture/php-fpm")
     parser.add_argument("--upload-memory", action="store_true", help="compare peak RSS on Linux")
     args = parser.parse_args()
     if args.upload_memory and not Path("/proc/self/status").is_file():
@@ -452,7 +453,8 @@ def main():
         # Existing host package may not have a service-trusted owner in this dev environment.
         # This private copy is test-only; production must install a trusted executable.
         binary = root / "php-fpm"
-        shutil.copyfile("/usr/sbin/php-fpm", binary)
+        local_fpm = ROOT / "target/php-fixture/php-fpm" if args.fixture_fpm else Path("/usr/sbin/php-fpm")
+        shutil.copyfile(local_fpm, binary)
         binary.chmod(0o700)
         fpm_config = root / "fpm.conf"
         fpm_config.write_text(f'''[global]
@@ -483,13 +485,25 @@ security.limit_extensions = .php
             with gateway(root, variant, listen):
                 common_checks(listen)
             print(f"PHP managed {manager}: real PHP-FPM execution and routing: ok")
-        # documented contract: an accepted extra extension is not propagated to the managed pool.
+        for name in ("third.php8", "case.PHTML", "wp-content/uploads/payload.phtml"):
+            (site / name).write_text(PHP)
         extensions = replace_once(managed, '[vhosts.php]\n',
-                                   '[vhosts.php]\nallowed_extensions = ["php", "phtml"]\n')
-        with gateway(root, extensions, listen):
-            status, _, data = request(listen, "/extra.phtml")
-            assert status == 403 and b"<?php" not in data
-        print("PHP managed: accepted phtml extension rejected by generated pool: ok")
+                                  '[vhosts.php]\nallowed_extensions = ["php", "phtml", "php8"]\n')
+        for variant in (extensions, replace_once(extensions, '[vhosts.php]\n', '[vhosts.php]\npath_info = "split"\n')):
+            with gateway(root, variant, listen):
+                for script in ("/extra.phtml", "/third.php8", "/index.php"):
+                    status, _, data = request(listen, script)
+                    assert status == 200 and b"<?php" not in data, (script, status)
+                    assert json.loads(data)["script"] == script
+                for path in ("/case.PHTML", "/wp-content/uploads/payload.phtml"):
+                    status, _, data = request(listen, path)
+                    assert status == 403 and b"<?php" not in data, (path, status)
+                status, _, data = request(listen, "/extra.phtml/section")
+                if 'path_info = "split"' in variant:
+                    assert status == 200 and json.loads(data)["path_info"] == "/section"
+                else:
+                    assert status == 403
+        print("PHP managed: explicit script suffixes, case, PATH_INFO and upload policy: ok")
 
 
 if __name__ == "__main__":

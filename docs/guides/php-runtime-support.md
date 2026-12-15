@@ -331,7 +331,10 @@ It generates a private pool file, pid and socket names under socket_dir. The
 master runs from a validated retained executable handle in a dedicated process
 group, with inherited environment cleared and a fixed system PATH. User/group
 changes affect workers only as supported by PHP-FPM; configure filesystem access
-for the real identities.
+for the real identities. On macOS the binary must be on a volume that can
+resolve its file ID through `/.vol`. Fluxheim checks that identity against the
+open file. If the volume cannot resolve it, use an external FastCGI service;
+managed startup never falls back to launching the original pathname.
 
 Startup waits for socket readiness using connect_timeout_secs or five seconds,
 clamped to 1-60 seconds. The watchdog checks the child roughly once a second,
@@ -352,11 +355,13 @@ can be snapshot-classified separately; inspect the actual diff/reload plan.
 Classification is not a claim that every pool lifecycle was requalified here.
 See [configuration snapshots](config-snapshots.md).
 
-**Current limitation:** generated pools always use
-security.limit_extensions=.php. Extra allowed_extensions such as phtml pass
-Fluxheim validation but are rejected by the actual managed PHP pool. Keep
-allowed_extensions=["php"] in managed mode. External pools need their own
-consistent interpreter extension policy.
+**Upgrade check:** managed pools previously ran only `.php`, even when
+`allowed_extensions` listed other suffixes. Review the list **before**
+replacing the process. Remove any suffix not intended for execution.
+The [managed pool example](php.md) shows how to allow `.phtml`. Managed
+suffixes are literal, at most 32 bytes each, with `php` required for the
+index. A change to this list is a managed process-policy change. External
+FPM configuration is never rewritten by Fluxheim.
 
 ## PHP Images And Application Checks
 
@@ -382,7 +387,10 @@ cargo test --locked -p fluxheim-server --features php-fpm --lib
 ```
 
 The first smoke uses real installed PHP-FPM on a non-root Unix host, including
-managed pools. The second uses a bounded loopback protocol fixture to inspect
+managed pools. To use a locally built FPM on macOS, install the test binary at
+`target/php-fixture/php-fpm` and add `--fixture-fpm` to the first smoke command.
+For Windows use `target/php-fixture/php-cgi.exe` and `--external-cgi` instead.
+The second uses a bounded loopback protocol fixture to inspect
 FastCGI parameters, body replay, keepalive, retry timing and fatal-pattern
 handling. It is not a PHP interpreter. Native Windows/macOS and a new managed
 crash/respawn/reload run remain distinct required evidence for runtime changes.

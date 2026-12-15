@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fluxheim_config::{PhpFpmConfig, PhpFpmProcessManager};
+use fluxheim_config::{PhpConfig, PhpFpmConfig, PhpFpmProcessManager};
 
 static MANAGED_PHP_FPM_INSTANCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -52,8 +52,11 @@ pub fn managed_php_fpm_config(
     pid_path: &Path,
     error_log: &Path,
     slow_log: Option<&Path>,
-    fpm: &PhpFpmConfig,
+    php: &PhpConfig,
 ) -> io::Result<String> {
+    php.validate_managed_extensions()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let fpm = &php.fpm;
     let socket = php_fpm_config_path_value(socket)?;
     let pid_path = php_fpm_config_path_value(pid_path)?;
     let error_log = php_fpm_config_path_value(error_log)?;
@@ -129,7 +132,12 @@ pub fn managed_php_fpm_config(
         managed_php_fpm_bool(fpm.decorate_workers_output)
     ));
     config.push_str("chdir = /\n");
-    config.push_str("security.limit_extensions = .php\n");
+    config.push_str("security.limit_extensions =");
+    for extension in &php.allowed_extensions {
+        config.push_str(" .");
+        config.push_str(extension);
+    }
+    config.push('\n');
     if let Some(session_save_path) = session_save_path {
         config.push_str(&format!(
             "php_value[session.save_path] = {session_save_path}\n"

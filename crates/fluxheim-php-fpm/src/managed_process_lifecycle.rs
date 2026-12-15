@@ -111,7 +111,7 @@ pub(super) fn spawn_managed_php_fpm_child(
     let _ = std::fs::remove_file(&plan.socket);
     let _ = std::fs::remove_file(&plan.pid_path);
 
-    let mut command = executable.command();
+    let mut command = executable.command()?;
     command
         .process_group(0)
         .arg("-F")

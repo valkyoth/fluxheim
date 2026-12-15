@@ -27,6 +27,7 @@ pub(super) fn managed_acme_services(config: &Config) -> Vec<ManagedAcmeService> 
 pub(super) struct ManagedPhpService {
     vhost: String,
     route: Option<String>,
+    extensions: Vec<String>,
     process: PhpFpmConfig,
 }
 
@@ -62,6 +63,7 @@ fn push_managed_php_service(
     services.push(ManagedPhpService {
         vhost: vhost.to_owned(),
         route: route.map(str::to_owned),
+        extensions: php.allowed_extensions.clone(),
         process: managed_php_process_config(&php.fpm),
     });
 }

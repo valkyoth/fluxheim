@@ -219,6 +219,18 @@ impl NativePhpFpmRoute {
                     .close_connection();
             }
         };
+        // FPM compares suffixes literally. Never let a case variant fall
+        // through to a static handler or reach a differently configured pool.
+        if self._managed_fpm.is_some()
+            && !script.script_name.rsplit_once('.').is_some_and(|(_, ext)| {
+                self.config
+                    .allowed_extensions
+                    .iter()
+                    .any(|allowed| allowed == ext)
+            })
+        {
+            return NativeHttp1Response::new(403, "Forbidden", b"forbidden\n").close_connection();
+        }
         if script.directory_index {
             if !fluxheim_common::path_safety::safe_forward_path(public_url.0) {
                 return NativeHttp1Response::new(400, "Bad Request", Vec::new()).close_connection();

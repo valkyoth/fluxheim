@@ -98,6 +98,21 @@ binary and its ancestors and uses a retained executable handle on Unix. The
 Unix-domain sockets have platform-specific pathname limits. Fluxheim creates
 its own socket; do not also configure `socket`, `tcp` or `tcp_upstreams`.
 
+The default script list is `["php"]`. For an application that really uses
+`.phtml` templates as executable entry points, add this to its existing
+`[vhosts.php]` or `[vhosts.routes.php]` section, not the `.fpm` section:
+
+```toml
+allowed_extensions = ["php", "phtml"]
+deny_path_prefixes = ["/uploads/"]
+```
+
+In managed mode this generates `security.limit_extensions = .php .phtml`.
+Use the exact filename case. An extra extension authorizes execution,
+not just downloading that file. Keep uploads outside script directories.
+Changing this list on a managed pool requires process replacement. For an
+external pool, you must configure its extension policy yourself.
+
 `workers` means the maximum PHP child count (1 through 256), not Fluxheim's HTTP
 thread count. The choices are:
 
