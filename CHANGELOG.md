@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Static directories with an index or listing now redirect GET and HEAD to
+  the slash-terminated public URL (308), preserving query strings. Listing
+  links follow the public path across route rewrites.
+
 - [PROXY protocol](docs/guides/proxy-protocol.md) now applies before TLS
   on HTTPS listeners as well as before plaintext HTTP. When enabled, all
   load balancers and health checks must send the configured preamble from

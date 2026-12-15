@@ -48,7 +48,7 @@ corrections and qualification; a table entry is not release approval.
 | Feature | Supported | Documentation |
 | --- | --- | --- |
 | Static files, MIME types, index pages and GET/HEAD | ✅ | [Static serving and publication limits](docs/guides/static-files.md) |
-| Static conditional requests, single byte ranges and directory listings | Limited | [Current semantics and directory URL gaps](docs/guides/static-files.md#validators-and-byte-ranges) |
+| Static conditional requests, single byte ranges and directory listings | Limited | [Validators, ranges and limits](docs/guides/static-files.md#validators-and-byte-ranges) |
 | Virtual hosts, wildcard hosts, default site and strict host matching | ✅ | [Vhosts](docs/guides/vhost-config.md) |
 | Static, proxy and redirect routes; method filters | ✅ | [HTTP routing](docs/guides/routing.md) |
 | Opt-in regex routes, capture variables and path rewrites | ✅ | [Rewrites and current capture limits](docs/guides/routing.md#use-a-bounded-regex-rewrite) |

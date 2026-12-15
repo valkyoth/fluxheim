@@ -98,6 +98,7 @@ fn open_static_body_file_rejects_symlink_swapped_after_resolution() {
     std::fs::write(&outside, b"outside").unwrap();
     let root_path = root.path().canonicalize().unwrap();
     let file = NativeStaticFile {
+        directory_index: false,
         root: root_path.clone(),
         path: root_path.join("asset.txt"),
         mime: "text/plain; charset=utf-8",

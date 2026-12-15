@@ -78,9 +78,8 @@ enabled = false
 ```
 
 `/assets/logo.png` reads `/srv/sites/example/assets/logo.png`. Without stripping,
-the request path still includes `/assets`. Keep listings disabled for stripped
-or rewritten routes until the documented limitation is corrected: generated listing links
-currently omit the public route prefix.
+the request path still includes `/assets`. Stripping and rewriting change only
+the filesystem lookup. Generated links use the public URL.
 
 ## Every Web Option
 
@@ -121,16 +120,21 @@ are cacheable. Names are HTML-escaped, leaf link names are percent-encoded,
 directories sort before files, and names sort within each group. Symlinks,
 special files, non-UTF-8 names and (by default) dotfiles are omitted.
 
+For a directory with a usable index or an enabled listing, GET and HEAD
+redirect to the slash-terminated public URL with **308 Permanent Redirect**.
+For example, `/assets/docs?view=1` redirects to `/assets/docs/?view=1`.
+The browser then resolves `child.txt` as `/assets/docs/child.txt` even when
+the route strips `/assets` or rewrites it to another folder. No host name
+is copied into the redirect. An already encoded path stays encoded once.
+
+Listings use relative links. For example, a file named `a & b#.txt` uses
+`a%20%26%20b%23%2Etxt`. The browser retains the encoded parent directory
+even if its name contains a space or a Unix question mark (`%3F`).
+Configure the route to match both the directory URL and its descendants.
+An exact-match rule for only the slashless URL cannot serve its children.
+
 Current limits:
 
-- `/docs` can return an index directly without redirecting to `/docs/`.
-  Relative links in that HTML then resolve against the wrong browser base.
-  Publish slash-terminated directory links; this is only a workaround, not a
-  canonical redirect implementation.
-- Listing parent paths are not fully URL-encoded. A Unix directory containing
-  `?` can generate links interpreted as queries; stripped route prefixes are
-  also lost. Use simple directory names and unrewritten roots
-  for listings for now.
 - Enumeration inspects at most 4,097 entries and retains at most 4,096.
   A fully visible overflowing directory errors, but filtered entries can cause
   a partial 200 listing without an overflow notice.
@@ -250,7 +254,7 @@ handling; see [reverse proxy error pages](reverse-proxy.md).
 | 502 for a missing file | Root/static-plus-proxy fallback may be trying an origin; use an explicit static-only vhost if that is not intended |
 | 403 for a file | Dotfile/path policy or access policy; do not disable path checks to expose private files |
 | 413 for download | Selected body exceeds 64 MiB; not the request upload setting |
-| Broken relative links | Missing directory slash, stripped listing prefix or special parent names; the documented limitation |
+| Broken relative links | Check that the public route matches the slash-terminated path and all child URLs, including encoded names |
 | Download instead of browser rendering | Extension falls back to octet-stream; use a narrow response-header override |
 | Unexpected conditional status | Weak validator semantics and the documented limitation; inspect request headers |
 

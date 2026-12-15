@@ -297,7 +297,11 @@ impl NativeHttp1RouteProxyRoute {
         self.matcher.prefix_len()
     }
 
-    pub(crate) async fn handle(&self, request: NativeHttp1Request) -> NativeHttp1Response {
+    pub(crate) async fn handle(
+        &self,
+        request: NativeHttp1Request,
+        public_url: (&str, Option<&str>),
+    ) -> NativeHttp1Response {
         let cors_origin = self.response_headers.cors_response_origin(&request);
         #[cfg(any(
             feature = "compression-brotli",
@@ -311,10 +315,10 @@ impl NativeHttp1RouteProxyRoute {
         #[cfg(feature = "wasm")]
         let mut response = self
             .action
-            .handle_with_wasm_hooks(request, &self.wasm_hooks)
+            .handle_with_wasm_hooks(request, &self.wasm_hooks, public_url)
             .await;
         #[cfg(not(feature = "wasm"))]
-        let mut response = self.action.handle(request).await;
+        let mut response = self.action.handle(request, public_url).await;
         self.response_headers
             .apply_with_cors_origin(cors_origin.as_deref(), &mut response);
         #[cfg(any(

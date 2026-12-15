@@ -84,6 +84,7 @@ enum NativeStaticResolve {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct NativeStaticFile {
+    directory_index: bool,
     root: PathBuf,
     path: PathBuf,
     mime: &'static str,
@@ -179,10 +180,19 @@ impl NativeHttp1StaticWeb {
         request: &NativeHttp1Request,
         request_path: &str,
     ) -> NativeHttp1Response {
+        self.handle_public_async(request, request_path, None).await
+    }
+
+    pub(crate) async fn handle_public_async(
+        &self,
+        request: &NativeHttp1Request,
+        request_path: &str,
+        public_url: Option<(&str, Option<&str>)>,
+    ) -> NativeHttp1Response {
         if !static_web_method_allowed(&request.method) {
             return self.handle(request, request_path);
         }
-        self.handle_optional_async(request, request_path)
+        self.handle_optional_public_async(request, request_path, public_url)
             .await
             .unwrap_or_else(|| {
                 NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection()
@@ -208,7 +218,17 @@ impl NativeHttp1StaticWeb {
         if !static_web_method_allowed(&request.method) {
             return None;
         }
-        let resolved = match self.resolve_async(request_path).await {
+        self.handle_optional_public_async(request, request_path, None)
+            .await
+    }
+
+    async fn handle_optional_public_async(
+        &self,
+        request: &NativeHttp1Request,
+        request_path: &str,
+        public_url: Option<(&str, Option<&str>)>,
+    ) -> Option<NativeHttp1Response> {
+        let mut resolved = match self.resolve_async(request_path).await {
             Ok(resolved) => resolved,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return Some(static_response_capacity_unavailable());
@@ -221,6 +241,9 @@ impl NativeHttp1StaticWeb {
                 );
             }
         };
+        if let Some(response) = resolved.prepare_directory_url(request, public_url) {
+            return Some(response);
+        }
         match resolved {
             NativeStaticResolve::Found(file) => {
                 let bytes = self.file_response_reservation_bytes(
@@ -303,7 +326,13 @@ impl NativeHttp1StaticWeb {
         request: &NativeHttp1Request,
         request_path: &str,
     ) -> Option<NativeHttp1Response> {
-        match self.resolve(request_path) {
+        let mut resolved = self.resolve(request_path);
+        if let Ok(candidate) = &mut resolved
+            && let Some(response) = candidate.prepare_directory_url(request, None)
+        {
+            return Some(response);
+        }
+        match resolved {
             Ok(NativeStaticResolve::Found(file)) => Some(self.cached_file_response(request, &file)),
             Ok(NativeStaticResolve::DirectoryListing(listing)) => {
                 Some(directory_listing_response(request, &listing))

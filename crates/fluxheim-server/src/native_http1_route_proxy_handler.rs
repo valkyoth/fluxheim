@@ -274,7 +274,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     return response;
                 }
                 let response_metadata_method = request.method.clone();
-                let mut response = route.handle(request).await;
+                let mut response = route.handle(request, (&path, query.as_deref())).await;
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
                     &route.wasm_hooks,

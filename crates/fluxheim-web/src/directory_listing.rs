@@ -33,9 +33,10 @@ pub fn render_directory_listing(listing: &DirectoryListing) -> String {
         } else {
             entry.name.clone()
         };
+        // Directory pages have a canonical slash. Relative links preserve
+        // the browser's public path without repeating a long prefix in every row.
         let href = format!(
-            "{}{}{}",
-            listing.path,
+            "{}{}",
             utf8_percent_encode(&entry.name, NON_ALPHANUMERIC),
             if entry.is_dir { "/" } else { "" }
         );

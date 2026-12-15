@@ -68,7 +68,11 @@ impl NativeHttp1RouteAction {
         }
     }
 
-    pub(crate) async fn handle(&self, request: NativeHttp1Request) -> NativeHttp1Response {
+    pub(crate) async fn handle(
+        &self,
+        request: NativeHttp1Request,
+        public_url: (&str, Option<&str>),
+    ) -> NativeHttp1Response {
         match self {
             #[cfg(feature = "acme")]
             Self::AcmeHttp01(store) => native_acme_http_01_response(&request, store).await,
@@ -81,7 +85,8 @@ impl NativeHttp1RouteAction {
                     return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                         .close_connection();
                 };
-                web.handle_async(&request, &path).await
+                web.handle_public_async(&request, &path, Some(public_url))
+                    .await
             }
         }
     }
@@ -91,17 +96,18 @@ impl NativeHttp1RouteAction {
         &self,
         request: NativeHttp1Request,
         hooks: &NativeWasmHooks,
+        public_url: (&str, Option<&str>),
     ) -> NativeHttp1Response {
         match self {
             Self::Proxy(proxy) => proxy.handle_with_wasm_hooks(request, hooks).await,
             #[cfg(feature = "acme")]
             Self::AcmeHttp01(_) | Self::Redirect(_) | Self::StaticWeb(_) => {
-                self.handle(request).await
+                self.handle(request, public_url).await
             }
             #[cfg(feature = "php-fpm")]
-            Self::PhpFpm(_) => self.handle(request).await,
+            Self::PhpFpm(_) => self.handle(request, public_url).await,
             #[cfg(not(feature = "acme"))]
-            Self::Redirect(_) | Self::StaticWeb(_) => self.handle(request).await,
+            Self::Redirect(_) | Self::StaticWeb(_) => self.handle(request, public_url).await,
         }
     }
 

@@ -132,6 +132,76 @@ async fn native_route_proxy_serves_static_web_file() {
 }
 
 #[tokio::test]
+async fn static_directory_redirect_uses_the_public_target_on_both_protocols() {
+    use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join("docs")).unwrap();
+    fs::write(root.path().join("docs/index.html"), b"index").unwrap();
+    let route = NativeHttp1RouteProxyRoute::prefix_static_web(
+        "/files",
+        vec![],
+        native_static_web(root.path()),
+    )
+    .with_strip_prefix("/files");
+    let router = NativeHttp1RouteProxy::new(vec![route], None);
+    let proxy = route_proxy_listener(router.clone()).await;
+    for method in ["GET", "HEAD"] {
+        let request = format!(
+            "{method} /files/d%6Fcs?q=one%20two HTTP/1.1\r\nHost: other.test\r\nX-Forwarded-Host: other.test\r\nConnection: close\r\n\r\n"
+        );
+        let response = downstream_request(proxy, &request).await;
+        assert!(response.starts_with("HTTP/1.1 308 "));
+        assert_eq!(
+            response_header(&response, "location").as_deref(),
+            Some("/files/d%6Fcs/?q=one%20two")
+        );
+        assert!(response.ends_with("\r\n\r\n"));
+    }
+    let adapter = NativeHttp2RouteAdapter::new(Arc::new(router), None, Default::default());
+    let response = adapter
+        .handle(NativeHttp2Request {
+            method: http::Method::GET,
+            uri: "https://other.test/files/docs?x=1".parse().unwrap(),
+            headers: Default::default(),
+            body: Default::default(),
+            trailers: None,
+        })
+        .await;
+    assert_eq!(response.status, 308);
+    assert_eq!(response.headers["location"], "/files/docs/?x=1");
+    assert_eq!(
+        downstream_get(proxy, "/files/docs/")
+            .await
+            .split("\r\n\r\n")
+            .nth(1),
+        Some("index")
+    );
+}
+
+#[tokio::test]
+async fn static_directory_rejects_ambiguous_network_paths_without_redirecting() {
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join("other.test")).unwrap();
+    fs::write(root.path().join("other.test/index.html"), b"index").unwrap();
+    let route =
+        NativeHttp1RouteProxyRoute::prefix_static_web("/", vec![], native_static_web(root.path()));
+    let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
+    for target in [
+        "//other.test",
+        "/%2Fother.test",
+        "/.//other.test",
+        "/%5Cother.test",
+    ] {
+        let response = downstream_get(proxy, target).await;
+        assert!(
+            response_header(&response, "location").is_none(),
+            "{target}: {response}"
+        );
+        assert!(!response.starts_with("HTTP/1.1 200 "));
+    }
+}
+
+#[tokio::test]
 async fn native_route_proxy_caches_static_web_file_in_memory() {
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("asset.png"), b"native-static-png\n").unwrap();

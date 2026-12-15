@@ -1,4 +1,4 @@
-# For public download files only. Listing URL limitations are documented.
+# For public download files only. Keep private files outside this root.
 [server]
 listen = ["127.0.0.1:8080"]
 default_vhost = "downloads"

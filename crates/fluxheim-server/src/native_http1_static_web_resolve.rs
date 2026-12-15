@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use fluxheim_web::{DirectoryEntry, SafeRelativePath, directory_listing_path};
+use fluxheim_web::{DirectoryEntry, SafeRelativePath};
 use percent_encoding::percent_decode_str;
 
 use super::{
@@ -75,7 +75,8 @@ impl NativeHttp1StaticWeb {
 
         if metadata.is_dir() {
             for index in &self.index_files {
-                if let Some(file) = self.static_file(&canonical.join(index))? {
+                if let Some(mut file) = self.static_file(&canonical.join(index))? {
+                    file.directory_index = true;
                     return Ok(NativeStaticResolve::Found(file));
                 }
             }
@@ -116,6 +117,7 @@ impl NativeHttp1StaticWeb {
         };
 
         Ok(Some(NativeStaticFile {
+            directory_index: false,
             root: self.root.clone(),
             path: canonical.clone(),
             mime: content_type_for_path(&canonical),
@@ -173,14 +175,9 @@ impl NativeHttp1StaticWeb {
                 .cmp(&left.is_dir)
                 .then_with(|| left.name.cmp(&right.name))
         });
-        let path = directory
-            .strip_prefix(&self.root)
-            .ok()
-            .map(directory_listing_path)
-            .unwrap_or_else(|| "/".to_owned());
         Ok(NativeStaticResolve::DirectoryListing(
             fluxheim_web::DirectoryListing {
-                path,
+                path: String::new(),
                 entries,
                 local_time: self.directory_listing.local_time,
             },
@@ -209,5 +206,66 @@ fn content_type_for_path(path: &Path) -> &'static str {
         "wasm" => "application/wasm",
         "webp" => "image/webp",
         _ => "application/octet-stream",
+    }
+}
+
+impl NativeStaticResolve {
+    pub(super) fn prepare_directory_url(
+        &mut self,
+        request: &crate::NativeHttp1Request,
+        public_url: Option<(&str, Option<&str>)>,
+    ) -> Option<crate::NativeHttp1Response> {
+        let listing = match self {
+            Self::Found(file) if file.directory_index => None,
+            Self::DirectoryListing(listing) => Some(listing),
+            _ => return None,
+        };
+        let invalid =
+            || crate::NativeHttp1Response::new(400, "Bad Request", b"invalid directory URL\n");
+        let target;
+        let (path, query) = if let Some(url) = public_url {
+            url
+        } else {
+            let Some(url) = crate::native_http1_route_rewrite::request_path_and_query(request)
+            else {
+                return Some(invalid());
+            };
+            target = url;
+            (target.0.as_str(), target.1.as_deref())
+        };
+        // Preserve the original wire spelling. Decode only to reject ambiguous
+        // separators/dot segments and to display a readable, HTML-escaped title.
+        let Ok(display) = percent_decode_str(path).decode_utf8() else {
+            return Some(invalid());
+        };
+        if !path.starts_with('/')
+            || display.starts_with("//")
+            || display.contains('\\')
+            || display.chars().any(char::is_control)
+            || display.split('/').any(|part| matches!(part, "." | ".."))
+            || [path, query.unwrap_or_default()].iter().any(|value| {
+                value
+                    .bytes()
+                    .any(|b| !b.is_ascii_graphic() || matches!(b, b'#' | b'\\'))
+            })
+        {
+            return Some(invalid());
+        }
+        if !path.ends_with('/') {
+            let mut location = format!("{path}/");
+            if let Some(query) = query {
+                location.push('?');
+                location.push_str(query);
+            }
+            return Some(
+                crate::NativeHttp1Response::new(308, "Permanent Redirect", b"")
+                    .with_header("location", location)
+                    .with_header("cache-control", "private, no-store"),
+            );
+        }
+        if let Some(listing) = listing {
+            listing.path = display.into_owned();
+        }
+        None
     }
 }

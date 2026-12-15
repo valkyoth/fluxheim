@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 from smoke_geoip_examples import replace_once
 from smoke_proxy_transport import request
+from smoke_log_file_rotation import fixture_parent, private_fixture, protect_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 PAYLOAD = b"0123456789"
@@ -26,6 +27,7 @@ def prepare(source, port):
 def fixture(root):
     site = root / "site"
     site.mkdir(mode=0o700)
+    protect_directory(site)
     (site / "asset.txt").write_bytes(PAYLOAD)
     (site / "manual.pdf").write_bytes(b"%PDF-fixture")
     (site / ".secret").write_bytes(b"not public")
@@ -34,6 +36,8 @@ def fixture(root):
     (site / "docs/child.txt").write_bytes(b"child")
     (site / "downloads").mkdir()
     (site / "downloads/file.txt").write_bytes(PAYLOAD)
+    (site / "space \u6771").mkdir()
+    (site / "space \u6771/a & b#.txt").write_bytes(PAYLOAD)
     (site / "large.bin").touch()
     with (site / "large.bin").open("r+b") as stream:
         stream.truncate(64 * 1024 * 1024 + 1)
@@ -46,10 +50,7 @@ def fixture(root):
 
 @contextmanager
 def gateway(source):
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="static-guide-", dir=parent) as directory:
-        root = Path(directory)
+    with private_fixture(fixture_parent(False)) as root:
         fixture(root)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -118,12 +119,7 @@ def static_checks(port):
     if os.name == "posix":
         assert request(port, "/linked.txt")[0] == 404
 
-    # documented contract/002: invert these when implementing the queued corrections.
-    status, headers, body = request(port, "/docs")
-    assert status == 200 and "location" not in headers and b'child.txt' in body
-    assert urljoin("http://example.test/docs", "child.txt") == "http://example.test/child.txt"
-    assert request(port, "/child.txt")[0] == 404
-    assert request(port, "/docs/child.txt")[0] == 200
+    directory_redirect(port, "/docs", "app.example.test")
     for name, value in (("Cache-Control", "no-cache"), ("Cache-Control", "no-store"), ("Pragma", "no-cache")):
         assert request(port, "/asset.txt", headers={"If-None-Match": etag, name: value})[0] == 200
     assert request(port, "/asset.txt", "HEAD", {"Range": "bytes=0-1"})[0] == 206
@@ -131,20 +127,44 @@ def static_checks(port):
     print("static guide: files, limits, path rejection, validators/ranges and known gaps: ok")
 
 
+def directory_redirect(port, path, host):
+    query = "?next=%2Fa%3Fb&view=1"
+    for method in ("GET", "HEAD"):
+        status, headers, body = request(port, path + query, method, {"Host": host})
+        assert status == 308 and headers["location"] == path + "/" + query, (status, headers)
+        assert not body
+        assert headers["cache-control"] == "private, no-store"
+    target = headers["location"]
+    assert request(port, target, headers={"Host": host})[0] == 200
+    if path.endswith("/docs"):
+        child = urljoin(target, "child.txt")
+        assert child == path + "/child.txt"
+        assert request(port, child, headers={"Host": host})[2] == b"child"
+
+
 def listing_checks(port, prefix=""):
-    status, headers, body = request(port, prefix + "/downloads/", headers={"Host": "files.example.test"})
-    assert status == 200 and headers["cache-control"] == "private, no-store"
-    assert b'href="/downloads/file%2Etxt"' in body
-    assert b"file.txt</a></td><td>10</td>" in body
-    assert request(port, prefix + "/downloads/file.txt", headers={"Host": "files.example.test"})[2] == PAYLOAD
+    host = "files.example.test"
+    directory_redirect(port, prefix + "/docs", host)
+    for folder, name in [
+        ("downloads", "file%2Etxt"),
+        ("space%20%E6%9D%B1", "a%20%26%20b%23%2Etxt"),
+        *([("q%3Fx", "file%2Etxt")] if os.name == "posix" else []),
+    ]:
+        path = prefix + "/" + folder
+        directory_redirect(port, path, host)
+        status, headers, body = request(port, path + "/", headers={"Host": host})
+        assert status == 200 and headers["cache-control"] == "private, no-store"
+        assert (f'href="{name}"').encode() in body, body
+        if folder == "downloads":
+            assert b"file.txt</a></td><td>10</td>" in body
+            assert f"Index of {path}/".encode() in body
+        child = urljoin(path + "/", name)
+        assert child == path + "/" + name
+        assert request(port, child, headers={"Host": host})[2] == PAYLOAD
     if prefix:
-        assert (prefix + "/downloads/file.txt").encode() not in body
-        assert request(port, "/downloads/file.txt", headers={"Host": "files.example.test"})[0] == 404
-    if os.name == "posix":
-        status, _, body = request(port, prefix + "/q%3Fx/", headers={"Host": "files.example.test"})
-        assert status == 200 and b'href="/q?x/file%2Etxt"' in body
-        assert request(port, prefix + "/q%3Fx/file.txt", headers={"Host": "files.example.test"})[0] == 200
-    print("static listing: no-store, file links and directory URL gaps: ok")
+        assert request(port, "/downloads/file.txt", headers={"Host": host})[0] == 404
+    assert request(port, prefix + "/docs", "POST", {"Host": host})[0] in (404, 405)
+    print("static listing: public paths, directory redirects and encoded links: ok")
 
 
 def routed_listing(source):
@@ -192,6 +212,18 @@ def main():
         listing_checks(port)
     with gateway(routed_listing(source)) as port:
         listing_checks(port, "/assets")
+    rewritten = replace_once(routed_listing(source), 'strip_prefix = "/assets"',
+                             'strip_prefix = "/assets"\nrewrite_prefix = "/downloads/"')
+    with gateway(rewritten) as port:
+        directory_redirect(port, "/assets", "files.example.test")
+        status, _, body = request(port, "/assets/", headers={"Host": "files.example.test"})
+        assert status == 200 and b"Index of /assets/" in body and b"/downloads/" not in body
+        assert request(port, "/assets/file%2Etxt", headers={"Host": "files.example.test"})[2] == PAYLOAD
+    root_source = source.split("[[vhosts]]")[0].replace('default_vhost = "downloads"', "")
+    root_source += "[proxy]\nupstreams = []\n"
+    root_source += source[source.index("[vhosts.web]"):].replace("[vhosts.web", "[web")
+    with gateway(root_source) as port:
+        listing_checks(port)
     option_checks(source)
 
 

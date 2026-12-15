@@ -2593,11 +2593,11 @@ protection, skip symlink entries, cap entry count, and use `private, no-store`
 so repository indexes are not accidentally cached by shared intermediaries.
 `local_time = true` renders listing modification times with the server's local
 UTC offset; otherwise listings use GMT HTTP-date timestamps.
-`exact_size = false` displays `-`, not human-readable sizes. Directory indexes
-do not redirect to slash-terminated URLs; listing links lose stripped route
-prefixes and do not URL-encode parent segments. The bounded
-scan can silently omit entries when filtered names consume its inspection
-budget. Keep listings small and use simple unrewritten paths.
+`exact_size = false` displays `-`, not human-readable sizes. For directories with
+an index or listing, GET and HEAD redirect with 308 to the public path with a
+trailing slash, retaining the query. Relative listing links preserve stripped
+and rewritten prefixes. The bounded scan can silently omit entries when filtered names consume its inspection
+budget. Keep listings small.
 
 `cache_control` is emitted on static responses and defaults to
 `public, max-age=60`. Use response header policy when you need to append or
