@@ -33,7 +33,7 @@ omit optional values rather than writing TOML null.
 | `path_info` | `"disabled"` | `split` permits safe suffixes after a script; `strict` is an alias for split. |
 | `server_port` | Unset | Nonzero CGI port override; otherwise explicit Host port, then 443/80 according to downstream TLS. |
 | `pass_request_headers` | `true` | Translate supported inbound headers to HTTP_* CGI fields; core CGI fields remain generated. |
-| `pass_request_body` | `true` | Forward FastCGI STDIN. False currently leaves the original CONTENT_LENGTH; keep true for normal applications. |
+| `pass_request_body` | `true` | Forward FastCGI STDIN. False sends no bytes and `CONTENT_LENGTH=0`; HTTP and PHP size limits still apply. |
 | `params` | `{}` | Custom literal CGI map: at most 128 entries, names up to 128 bytes, values up to 16 KiB. Core CGI, HTTP_*, PHP_VALUE and PHP_ADMIN_VALUE cannot be overridden. |
 | `fpm` | Default nested table | Configure one external endpoint mode or a managed pool below. |
 

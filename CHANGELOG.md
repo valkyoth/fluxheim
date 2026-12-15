@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- With `php.pass_request_body = false`, FastCGI now receives a zero
+  `CONTENT_LENGTH` and empty STDIN without creating replay storage. HTTP
+  upload limits, the original method and retry eligibility still apply.
+
 - Added opt-in FastCGI page caching for public PHP responses. Set
   `fastcgi = true` on an enabled PHP vhost or route cache, with a positive
   200 TTL and a content-type allowlist. The PHP and WordPress presets alone

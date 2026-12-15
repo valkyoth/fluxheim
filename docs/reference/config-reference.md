@@ -4304,9 +4304,9 @@ translated to CGI `HTTP_*` params. `php.server_port` can override CGI
 `Host` authority and otherwise falls back to `443` for TLS or `80` for
 cleartext. `php.pass_request_body` controls whether the
 HTTP request body is sent to php-fpm; when disabled, Fluxheim still drains and
-limits the downstream body and sends empty FastCGI stdin, but currently retains
-the original CONTENT_LENGTH. Keep body forwarding enabled for
-normal applications until corrected.
+limits the downstream body, skips PHP replay storage and sends empty FastCGI
+STDIN with `CONTENT_LENGTH=0`. Neither the request method nor retry policy
+changes. Keep forwarding enabled for forms, uploads and JSON APIs.
 `php.stderr_log`, `php.stderr_log_level` and `php.stderr_max_bytes` are accepted
 but not wired into native STDERR logging. The accepted level values
 are `error`, `warn`, `info`, `debug` (default warn); the accepted log cap defaults

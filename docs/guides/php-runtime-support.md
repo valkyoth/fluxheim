@@ -178,11 +178,25 @@ HTTPS/REQUEST_SCHEME reflect the downstream TLS context, not a client-supplied
 X-Forwarded-Proto assertion. Review [request headers](request-headers.md) and
 [trusted client identity](access-control.md) before trusting application headers.
 
-**Current limitation:** `pass_request_body = false` empties FastCGI STDIN
-but leaves CONTENT_LENGTH at the original request length. The request still
-undergoes collection, PHP limit checks and optional spool work. Keep forwarding
-enabled for ordinary applications until the mismatch is corrected; disabling it
-is not an upload-memory optimization.
+Leave body forwarding on for forms, JSON APIs and file uploads. If a handler
+uses only request metadata, it can explicitly suppress the body:
+
+```toml
+[vhosts.routes.php]
+enabled = true
+root = "public"
+pass_request_body = false
+max_request_body_bytes = "64KiB"
+
+[vhosts.routes.php.fpm]
+socket = "/run/php/app.sock"
+```
+
+In this example, a POST with 1 KiB of input is still a POST but PHP sees an
+empty input stream and `CONTENT_LENGTH=0`. Fluxheim still reads and limits the
+HTTP request. A 65 KiB body is rejected before PHP runs. Suppressed input
+does not create a PHP replay file, cannot be restored by forwarding HTTP
+headers, and does not make POST eligible for retry.
 
 ## Response Policy And Errors
 

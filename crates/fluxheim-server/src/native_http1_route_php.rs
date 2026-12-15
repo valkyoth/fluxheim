@@ -254,8 +254,7 @@ impl NativePhpFpmRoute {
             );
         };
         let body = match native_php_request_body(request, &self.config).await {
-            Ok(body) if self.config.pass_request_body => body,
-            Ok(_) => fluxheim_php_fpm::PhpRequestBody::memory(Vec::new()),
+            Ok(body) => body,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::RequestLimit,

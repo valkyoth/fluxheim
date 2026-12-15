@@ -76,6 +76,7 @@ echo json_encode([
     'uri' => $_SERVER['REQUEST_URI'],
     'query' => $_SERVER['QUERY_STRING'],
     'path_info' => $_SERVER['PATH_INFO'] ?? '',
+    'length' => $_SERVER['CONTENT_LENGTH'] ?? '',
     'body' => file_get_contents('php://input'),
     'counter' => $n + 1
 ]);
@@ -154,6 +155,7 @@ def common_checks(listen):
     assert status == 200, (status, data)
     parsed = json.loads(data)
     assert parsed["method"] == "POST" and parsed["body"] == "sample-body"
+    assert parsed["length"] == str(len(b"sample-body"))
     assert parsed["script"] == "/index.php" and parsed["query"] == "hello=world"
     assert "x-powered-by" not in fields
     assert request(listen, "/style.css")[2] == b"body{}"
@@ -281,6 +283,22 @@ def characterize(root, source, listen):
         restricted = replace_once(recipe, 'enabled = true', 'enabled = true\nallowed_methods = ["GET", "POST"]')
         with gateway(root, restricted, listen):
             method_checks(root, listen, ("GET", "POST"))
+        suppressed = replace_once(recipe, 'enabled = true', '''enabled = true
+pass_request_body = false
+request_body_spool_threshold_bytes = "32B"
+request_body_spool_dir = "unused-spool"''')
+        suppressed = replace_once(suppressed, "max_in_flight = 4\nmax_request_body_bytes = \"1MiB\"",
+                                  "max_in_flight = 4\nmax_request_body_bytes = \"256B\"")
+        with gateway(root, suppressed, listen):
+            for data in (b"", b"x" * 32, b"x" * 256):
+                status, _, reply = request(listen, method="POST", body=data)
+                assert status == 200, status
+                app = json.loads(reply)
+                assert (app["method"], app["length"], app["body"]) == ("POST", "0", "")
+            before = (root / "public/counter").read_text()
+            assert request(listen, method="POST", body=b"x" * 257)[0] == 413
+            assert (root / "public/counter").read_text() == before
+            assert not (root / "unused-spool").exists()
 
     split = replace_once(source, 'path_info = "disabled"', 'path_info = "split"')
     with gateway(root, split, listen):

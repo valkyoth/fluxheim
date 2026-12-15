@@ -58,6 +58,9 @@ mod header_policy_tests;
 #[path = "native_http1_route_proxy_tests/header_tls.rs"]
 mod header_tls;
 #[cfg(feature = "php-fpm")]
+#[path = "native_http1_route_proxy_tests/php_body.rs"]
+mod php_body;
+#[cfg(feature = "php-fpm")]
 #[path = "native_http1_route_proxy_tests/php_cache.rs"]
 mod php_cache;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]

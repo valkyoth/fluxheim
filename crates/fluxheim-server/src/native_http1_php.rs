@@ -67,6 +67,9 @@ pub(crate) async fn native_php_request_body(
             "PHP request body exceeds configured limit",
         ));
     }
+    if !php.pass_request_body {
+        return Ok(PhpRequestBody::memory(Vec::new()));
+    }
     let Some(threshold) = php.request_body_spool_threshold_bytes else {
         return Ok(fluxheim_php_fpm::PhpRequestBody::memory_secret(
             SecretVec::from_slice(&request.body),
@@ -122,7 +125,7 @@ pub(crate) async fn native_php_execute_fpm(
                 fluxheim_php_fpm::execute_php_fpm_once(
                     pools.get(endpoint_index).map(Arc::as_ref),
                     &endpoints[endpoint_index],
-                    native_php_fastcgi_params(plan),
+                    native_php_fastcgi_params(plan, body.len()),
                     &body,
                     connect_timeout,
                     request_timeout,
@@ -218,7 +221,10 @@ fn native_php_fpm_output_plan(
     )
 }
 
-fn native_php_fastcgi_params(plan: &NativePhpRequestPlan) -> fastcgi_client::Params<'static> {
+fn native_php_fastcgi_params(
+    plan: &NativePhpRequestPlan,
+    forwarded_len: usize,
+) -> fastcgi_client::Params<'static> {
     let mut params = fastcgi_client::Params::default();
     let traceparent = crate::native_request_telemetry::attempt_traceparent();
     for (name, value) in &plan.params {
@@ -229,7 +235,8 @@ fn native_php_fastcgi_params(plan: &NativePhpRequestPlan) -> fastcgi_client::Par
         };
         params.insert(name.clone().into(), value.to_owned().into());
     }
-    params
+    // The replay source, not the incoming HTTP length, defines FastCGI STDIN.
+    params.content_length(forwarded_len)
 }
 
 fn native_php_select_endpoint_index(next_endpoint: &AtomicUsize, endpoint_count: usize) -> usize {
@@ -352,7 +359,6 @@ pub(crate) fn native_php_request_plan(
         ("SERVER_PORT".to_owned(), server_port.to_owned()),
         ("SERVER_NAME".to_owned(), server_name),
         ("CONTENT_TYPE".to_owned(), content_type),
-        ("CONTENT_LENGTH".to_owned(), request.body.len().to_string()),
         ("REQUEST_SCHEME".to_owned(), request_scheme.to_owned()),
         (
             "HTTPS".to_owned(),

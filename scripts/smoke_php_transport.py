@@ -6,17 +6,15 @@ This captures wire behavior; it is not PHP interpreter/application qualification
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import socket
 import socketserver
 import struct
-import subprocess
-import tempfile
 import threading
 import time
 
 from smoke_geoip_examples import replace_once
-from smoke_php_examples import EXTERNAL, ROOT, gateway, port, prepare, request
+from smoke_log_file_rotation import fixture_parent, private_fixture
+from smoke_php_examples import EXTERNAL, gateway, port, prepare, request
 
 
 def exactly(stream, length):
@@ -126,10 +124,7 @@ def main():
     if not __debug__:
         raise SystemExit("smoke requires assertions")
     os.umask(0o077)
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="php-transport-", dir=parent) as directory:
-        root = Path(directory)
+    with private_fixture(fixture_parent(False)) as root:
         (root / "public").mkdir()
         (root / "public/index.php").write_text("<?php // protocol fixture only\n")
         listen = port()
@@ -140,22 +135,28 @@ def main():
                 if spool:
                     extra = ('request_body_spool_threshold_bytes = "32B"\n'
                              'request_body_spool_dir = "spool"')
-                with gateway(root, php_fields(source, extra), listen):
-                    assert request(listen, method="POST", body=b"x" * 128)[0] == 200
-                    params, body = fpm.seen[-1]
-                    assert params["CONTENT_LENGTH"] == "128" and body == b"x" * 128
-                with gateway(root, php_fields(source, extra + "\npass_request_body = false"), listen):
-                    assert request(listen, method="POST", body=b"x" * 128)[0] == 200
-                    params, body = fpm.seen[-1]
-                    # documented contract: disabled forwarding still advertises the original length.
-                    assert params["CONTENT_LENGTH"] == "128" and body == b""
+                for forward in (False, True):
+                    for headers in (False, True):
+                        fields = (extra + f"\npass_request_body = {str(forward).lower()}"
+                                  f"\npass_request_headers = {str(headers).lower()}")
+                        with gateway(root, php_fields(source, fields), listen):
+                            for data in (b"", b"x" * 32, b"x" * 128):
+                                expected = data if forward else b""
+                                assert request(listen, method="POST", body=data,
+                                               headers={"X-Test": "yes"})[0] == 200
+                                params, body = fpm.seen[-1]
+                                assert params["CONTENT_LENGTH"] == str(len(expected))
+                                assert body == expected and params["REQUEST_METHOD"] == "POST"
+                                assert "HTTP_CONTENT_LENGTH" not in params
+                                assert ("HTTP_X_TEST" in params) == headers
+                                assert not (root / "spool").exists() or not list((root / "spool").iterdir())
             keepalive = replace_once(source, 'mode = "external"', 'mode = "external"\nkeepalive = true')
             connections_before = len(fpm.connections)
             with gateway(root, keepalive, listen):
                 for _ in range(3):
                     assert request(listen)[0] == 200
                 assert len(fpm.connections) == connections_before + 1
-        print("PHP wire: memory/spooled replay, body-disable length gap and keepalive: ok")
+        print("PHP wire: memory/spooled replay, suppressed input and CGI length and keepalive: ok")
 
         with backend(503) as first, backend(200, delay=1.25) as second:
             source = prepare(EXTERNAL.read_text(), listen, first.server_address[1])
@@ -169,9 +170,11 @@ def main():
                 # documented contract: deadline gates retry admission, not the in-progress attempt.
                 assert time.monotonic() - started >= 1.2
                 assert len(first.seen) == len(second.seen) == 1
-            with gateway(root, source, listen):
-                assert request(listen, method="POST", body=b"no-replay")[0] == 503
-                assert len(first.seen) == 2 and len(second.seen) == 1
+            for count, forward in enumerate(("true", "false"), start=2):
+                with gateway(root, php_fields(source, f"pass_request_body = {forward}"), listen):
+                    assert request(listen, method="POST", body=b"no-replay")[0] == 503
+                    assert len(first.seen) == count and len(second.seen) == 1
+                    assert first.seen[-1][1] == (b"no-replay" if forward == "true" else b"")
         print("PHP wire: automatic multi-endpoint retry, deadline overrun, POST no-retry: ok")
 
         with backend(stderr=b"fixture-fatal") as fpm:

@@ -15,10 +15,23 @@ use super::{downstream_get, native_route_proxy_test_vhost, response_header, rout
 
 #[cfg(feature = "php-fpm")]
 pub(super) async fn fastcgi_responder(stdout: &'static [u8]) -> std::net::SocketAddr {
+    capture_fastcgi(stdout).await.0
+}
+
+#[cfg(feature = "php-fpm")]
+pub(super) async fn capture_fastcgi(
+    stdout: &'static [u8],
+) -> (
+    std::net::SocketAddr,
+    tokio::sync::oneshot::Receiver<(Vec<u8>, Vec<u8>)>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (sender, capture) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
+        let mut params = Vec::new();
+        let mut input = Vec::new();
         let mut request_id = 1_u16;
         let mut params_done = false;
         let mut stdin_done = false;
@@ -28,9 +41,13 @@ pub(super) async fn fastcgi_responder(stdout: &'static [u8]) -> std::net::Socket
             match record_type {
                 4 if content.is_empty() => params_done = true,
                 5 if content.is_empty() => stdin_done = true,
+                4 if !sender.is_closed() => params.extend_from_slice(&content),
+                5 if !sender.is_closed() => input.extend_from_slice(&content),
                 _ => {}
             }
+            assert!(params.len() <= 65536 && input.len() <= 1024 * 1024);
         }
+        let _ = sender.send((params, input));
         write_fastcgi_record(&mut stream, 6, request_id, stdout)
             .await
             .unwrap();
@@ -48,7 +65,7 @@ pub(super) async fn fastcgi_responder(stdout: &'static [u8]) -> std::net::Socket
         )
         .await;
     });
-    addr
+    (addr, capture)
 }
 
 #[cfg(feature = "php-fpm")]

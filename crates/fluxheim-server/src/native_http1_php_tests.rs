@@ -143,7 +143,10 @@ fn native_php_request_plan_maps_core_fastcgi_params() {
     assert_eq!(plan.param("SERVER_ADDR"), Some("127.0.0.1"));
     assert_eq!(plan.param("SERVER_PORT"), Some("443"));
     assert_eq!(plan.param("SERVER_NAME"), Some("app.example"));
-    assert_eq!(plan.param("CONTENT_LENGTH"), Some("13"));
+    assert_eq!(
+        super::native_php_fastcgi_params(&plan, 13)["CONTENT_LENGTH"],
+        "13"
+    );
     assert_eq!(
         plan.param("CONTENT_TYPE"),
         Some("application/x-www-form-urlencoded")
@@ -161,22 +164,51 @@ fn native_php_request_plan_maps_core_fastcgi_params() {
     assert_eq!(plan.dropped_custom_params, vec!["SCRIPT_FILENAME"]);
 }
 
-#[test]
-fn php_disabled_body_keeps_original_content_length_contract_gap() {
-    // documented contract: the route sends empty STDIN but this metadata stays nonzero.
+#[tokio::test]
+async fn php_disabled_body_checks_the_real_input_but_skips_replay_storage() {
+    let dir = tempfile::tempdir().unwrap();
     let mut php = php_config();
     php.pass_request_body = false;
-    let plan = native_php_request_plan(
-        &request("/index.php"),
-        &php,
-        Path::new("/srv/www"),
-        Path::new("/srv/www"),
-        &resolved("/index.php", ""),
-        "app.example",
-        "443",
-    )
-    .unwrap();
-    assert_eq!(plan.param("CONTENT_LENGTH"), Some("13"));
+    php.params.insert("CONTENT_LENGTH".into(), "999".into());
+    php.request_body_spool_threshold_bytes = Some(fluxheim_config::ByteSize::from_bytes(1));
+    php.request_body_spool_dir = Some(dir.path().join("not-used"));
+    let req = request("/index.php");
+    for forward_headers in [false, true] {
+        php.pass_request_headers = forward_headers;
+        let plan = native_php_request_plan(
+            &req,
+            &php,
+            Path::new("/srv/www"),
+            Path::new("/srv/www"),
+            &resolved("/index.php", ""),
+            "app.example",
+            "443",
+        )
+        .unwrap();
+        let body = native_php_request_body(&req, &php).await.unwrap();
+        assert!(body.is_empty());
+        assert_eq!(
+            super::native_php_fastcgi_params(&plan, body.len())["CONTENT_LENGTH"],
+            "0"
+        );
+        assert_eq!(plan.param("REQUEST_METHOD"), Some("POST"));
+        assert_eq!(plan.param("HTTP_X_TEST").is_some(), forward_headers);
+        assert!(
+            plan.dropped_custom_params
+                .iter()
+                .any(|field| field == "CONTENT_LENGTH")
+        );
+        assert!(!dir.path().join("not-used").exists());
+    }
+    php.max_request_body_bytes = Some(fluxheim_config::ByteSize::from_bytes(12));
+    assert_eq!(
+        native_php_request_body(&req, &php)
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
 }
 
 #[tokio::test]

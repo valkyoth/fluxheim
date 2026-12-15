@@ -3,7 +3,8 @@ import tomllib
 import unittest
 import re
 
-from smoke_php_transport import EXTERNAL, ROOT, parameters, php_fields
+from smoke_php_examples import EXTERNAL, ROOT
+from smoke_php_transport import parameters, php_fields
 
 
 class PhpTransportTests(unittest.TestCase):
