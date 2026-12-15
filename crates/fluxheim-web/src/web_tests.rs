@@ -250,7 +250,7 @@ fn rejects_unsatisfiable_or_multi_ranges() {
     );
     assert_eq!(
         parse_single_byte_range("items=0-1", 100),
-        ByteRangeParse::Unsatisfiable
+        ByteRangeParse::Ignore
     );
 }
 
@@ -283,7 +283,7 @@ fn plans_static_etag_revalidation() {
 }
 
 #[test]
-fn forced_refresh_ignores_static_revalidation() {
+fn forced_refresh_preserves_static_revalidation() {
     let modified = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let file = StaticResponseFile {
         len: 42,
@@ -301,8 +301,8 @@ fn forced_refresh_ignores_static_revalidation() {
         },
     );
 
-    assert_eq!(refreshed.status, 200);
-    assert_eq!(refreshed.body, StaticResponseBody::Full);
+    assert_eq!(refreshed.status, 304);
+    assert_eq!(refreshed.body, StaticResponseBody::None);
 }
 
 #[test]

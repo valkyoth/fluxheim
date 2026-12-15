@@ -29,8 +29,8 @@ mod resolve;
 mod response;
 
 use response::{
-    directory_listing_response, native_static_cache_expires_at, request_header, static_conditions,
-    static_web_method_allowed,
+    directory_listing_response, native_static_cache_expires_at, request_header,
+    static_web_method_allowed, with_static_conditions,
 };
 
 const MAX_DIRECTORY_LISTING_ENTRIES: usize = 4096;
@@ -246,12 +246,9 @@ impl NativeHttp1StaticWeb {
         }
         match resolved {
             NativeStaticResolve::Found(file) => {
-                let bytes = self.file_response_reservation_bytes(
-                    request,
-                    &file,
-                    static_conditions(request),
-                    true,
-                )?;
+                let bytes = with_static_conditions(request, |conditions| {
+                    self.file_response_reservation_bytes(request, &file, conditions, true)
+                })?;
                 let Ok(retention) = acquire_static_response_retention(bytes).await else {
                     return Some(static_response_capacity_unavailable());
                 };

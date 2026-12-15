@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Static GET and HEAD now evaluate client conditions independently of cache
+  refresh directives. Only GET applies single byte ranges, and unknown units
+  are ignored. Conditional and partial responses bypass the full-file cache.
+
 - Static directories with an index or listing now redirect GET and HEAD to
   the slash-terminated public URL (308), preserving query strings. Listing
   links follow the public path across route rewrites.

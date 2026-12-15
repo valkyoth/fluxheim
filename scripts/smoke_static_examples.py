@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded local-binary static guide proof, including known-gap characterizations."""
+"""Bounded local-binary static guide proof."""
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,6 +29,7 @@ def fixture(root):
     site.mkdir(mode=0o700)
     protect_directory(site)
     (site / "asset.txt").write_bytes(PAYLOAD)
+    (site / "empty.txt").touch()
     (site / "manual.pdf").write_bytes(b"%PDF-fixture")
     (site / ".secret").write_bytes(b"not public")
     (site / "docs").mkdir()
@@ -93,6 +94,7 @@ def gateway(source):
 def static_checks(port):
     status, headers, body = request(port, "/asset.txt")
     assert status == 200 and body == PAYLOAD
+    modified = headers["last-modified"]
     assert headers["content-type"] == "text/plain; charset=utf-8"
     assert headers["cache-control"] == "public, max-age=60"
     etag = headers["etag"]
@@ -121,10 +123,19 @@ def static_checks(port):
 
     directory_redirect(port, "/docs", "app.example.test")
     for name, value in (("Cache-Control", "no-cache"), ("Cache-Control", "no-store"), ("Pragma", "no-cache")):
-        assert request(port, "/asset.txt", headers={"If-None-Match": etag, name: value})[0] == 200
-    assert request(port, "/asset.txt", "HEAD", {"Range": "bytes=0-1"})[0] == 206
-    assert request(port, "/asset.txt", headers={"Range": "items=0-1"})[0] == 416
-    print("static guide: files, limits, path rejection, validators/ranges and known gaps: ok")
+        assert request(port, "/asset.txt", headers={"If-None-Match": etag, name: value})[0] == 304
+        assert request(port, "/asset.txt", headers={"If-Modified-Since": modified, name: value})[0] == 304
+    for target, length in (("/asset.txt", 10), ("/large.bin", 64 * 1024 * 1024 + 1), ("/empty.txt", 0)):
+        status, headers, body = request(port, target, "HEAD", {"Range": "bytes=0-1"})
+        assert status == 200 and not body and headers["content-length"] == str(length)
+        assert "content-range" not in headers
+    assert request(port, "/asset.txt", headers={"Range": "items=0-1"})[2] == PAYLOAD
+    assert request(port, "/asset.txt", headers={"Range": "BYTES=0-1", "If-Range": modified})[2] == PAYLOAD[:2]
+    for validator in (etag, etag[2:], "Fri, 31 Dec 9999 23:59:59 GMT", "invalid"):
+        assert request(port, "/asset.txt", headers={"Range": "bytes=0-1", "If-Range": validator})[2] == PAYLOAD
+    status, headers, body = request(port, "/empty.txt", headers={"Range": "bytes=0-1"})
+    assert status == 416 and headers["content-range"] == "bytes */0" and not body
+    print("static guide: files, limits, path rejection, conditional requests and ranges: ok")
 
 
 def directory_redirect(port, path, host):

@@ -2584,8 +2584,9 @@ buffered and refuses response bodies larger than 64 MiB; larger-file streaming
 is planned before this limit is relaxed. Static responses support MIME
 detection, `GET`/`HEAD`, `ETag`, `If-Match`, `If-Unmodified-Since`,
 `If-None-Match`, `If-Modified-Since`, and single byte ranges.
-Refresh directives suppress matching 304 responses, HEAD evaluates Range and
-unknown range units return 416; these are queued for correction.
+Refresh directives do not override validators. Only GET processes a single
+byte range. Unknown units, multiple ranges and ranges on HEAD are ignored.
+See [conditional and range requests](../guides/static-files.md#validators-and-byte-ranges).
 
 `web.directory_listing` is disabled by default. When enabled, Fluxheim only
 generates a listing after no index file matches. Listings inherit dotfile

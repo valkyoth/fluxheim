@@ -53,6 +53,7 @@ pub struct StaticResponseConditions<'a> {
     pub if_unmodified_since: Option<&'a str>,
     pub if_none_match: Option<&'a str>,
     pub if_modified_since: Option<&'a str>,
+    /// Cache policy hint retained for source compatibility. It never suppresses preconditions.
     pub cache_refresh_forced: bool,
     pub range: Option<&'a str>,
     pub if_range: Option<&'a str>,
@@ -143,10 +144,9 @@ pub fn plan_static_response(
         };
     }
 
-    if !conditions.cache_refresh_forced
-        && (etag_not_modified(conditions.if_none_match, &etag)
-            || (conditions.if_none_match.is_none()
-                && modified_since_not_modified(file.modified, conditions.if_modified_since)))
+    if etag_not_modified(conditions.if_none_match, &etag)
+        || (conditions.if_none_match.is_none()
+            && modified_since_not_modified(file.modified, conditions.if_modified_since))
     {
         return StaticResponsePlan {
             status: 304,
@@ -160,6 +160,7 @@ pub fn plan_static_response(
 
     let range = conditions
         .range
+        .filter(|_| method == "GET")
         .filter(|_| if_range_allows_range(file.modified, &etag, conditions.if_range));
 
     if let Some(range) = range {
@@ -254,10 +255,7 @@ fn etag_not_modified(if_none_match: Option<&str>, etag: &str) -> bool {
         return false;
     };
 
-    value
-        .split(',')
-        .map(str::trim)
-        .any(|candidate| candidate == "*" || weak_etag_value(candidate) == weak_etag_value(etag))
+    tag_list_matches(value, etag, true)
 }
 
 fn weak_etag_value(value: &str) -> &str {
@@ -269,10 +267,44 @@ fn if_match_fails(if_match: Option<&str>, etag: &str) -> bool {
         return false;
     };
 
-    !value.split(',').map(str::trim).any(|candidate| {
-        candidate == "*"
-            || (!candidate.starts_with("W/") && !etag.starts_with("W/") && candidate == etag)
-    })
+    !tag_list_matches(value, etag, false)
+}
+
+// A comma inside an opaque entity-tag is data, not a list separator. Validate
+// the whole list before accepting a match, including any repeated field lines.
+fn tag_list_matches(value: &str, etag: &str, weak: bool) -> bool {
+    let mut rest = value.trim();
+    if rest == "*" {
+        return true;
+    }
+    let mut matched = false;
+    while !rest.is_empty() {
+        let candidate = weak_etag_value(rest);
+        let Some(quoted) = candidate.strip_prefix('"') else {
+            return false;
+        };
+        let Some((tag, tail)) = quoted.split_once('"') else {
+            return false;
+        };
+        if tag.bytes().any(|b| b < 0x21 || b == 0x7f) {
+            return false;
+        }
+        if weak || (!rest.starts_with("W/") && !etag.starts_with("W/")) {
+            matched |= weak_etag_value(etag)
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                == Some(tag);
+        }
+        let tail = tail.trim_start();
+        if tail.is_empty() {
+            return matched;
+        }
+        let Some(next) = tail.strip_prefix(',') else {
+            return false;
+        };
+        rest = next.trim_start();
+    }
+    false
 }
 
 fn modified_since_not_modified(
@@ -319,7 +351,7 @@ fn unmodified_since_fails(modified: Option<SystemTime>, if_unmodified_since: Opt
 }
 
 fn if_range_allows_range(modified: Option<SystemTime>, etag: &str, if_range: Option<&str>) -> bool {
-    let Some(if_range) = if_range.map(str::trim).filter(|value| !value.is_empty()) else {
+    let Some(if_range) = if_range.map(str::trim) else {
         return true;
     };
 
@@ -327,15 +359,19 @@ fn if_range_allows_range(modified: Option<SystemTime>, etag: &str, if_range: Opt
         return !etag.starts_with("W/") && if_range == etag;
     }
 
-    modified_since_not_modified(modified, Some(if_range))
+    let (Some(modified), Ok(date)) = (modified, httpdate::parse_http_date(if_range)) else {
+        return false;
+    };
+    matches!((modified.duration_since(UNIX_EPOCH),date.duration_since(UNIX_EPOCH)),
+        (Ok(mtime), Ok(date)) if mtime.as_secs() == date.as_secs())
 }
 
 pub fn parse_single_byte_range(range: &str, file_len: u64) -> ByteRangeParse {
     let range = range.trim();
-    let Some(range) = range.strip_prefix("bytes=") else {
-        return ByteRangeParse::Unsatisfiable;
+    let Some((unit, range)) = range.split_once('=') else {
+        return ByteRangeParse::Ignore;
     };
-    if range.contains(',') {
+    if !unit.eq_ignore_ascii_case("bytes") || range.contains(',') {
         return ByteRangeParse::Ignore;
     }
     if file_len == 0 {
@@ -345,6 +381,9 @@ pub fn parse_single_byte_range(range: &str, file_len: u64) -> ByteRangeParse {
     let Some((start, end)) = range.split_once('-') else {
         return ByteRangeParse::Unsatisfiable;
     };
+    if !start.bytes().chain(end.bytes()).all(|b| b.is_ascii_digit()) {
+        return ByteRangeParse::Unsatisfiable;
+    }
     if start.is_empty() {
         let Ok(suffix_len) = end.parse::<u64>() else {
             return ByteRangeParse::Unsatisfiable;

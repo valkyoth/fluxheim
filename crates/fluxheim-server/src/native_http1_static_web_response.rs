@@ -22,11 +22,13 @@ impl NativeHttp1StaticWeb {
         request: &NativeHttp1Request,
         file: &NativeStaticFile,
     ) -> NativeHttp1Response {
-        self.file_response_with_status(request, file, static_conditions(request), None)
-            .unwrap_or_else(|| {
-                NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
-                    .close_connection()
-            })
+        with_static_conditions(request, |conditions| {
+            self.file_response_with_status(request, file, conditions, None)
+        })
+        .unwrap_or_else(|| {
+            NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
+                .close_connection()
+        })
     }
 
     pub(super) fn cached_file_response(
@@ -37,6 +39,28 @@ impl NativeHttp1StaticWeb {
         let Some(cache) = &self.cache else {
             return self.file_response(request, file);
         };
+        // The memory tier stores whole, unconditional GET responses only.
+        // Admission and lookup must agree with the body's reservation plan.
+        if request.method != "GET"
+            || [
+                "if-match",
+                "if-unmodified-since",
+                "if-none-match",
+                "if-modified-since",
+                "range",
+                "if-range",
+            ]
+            .iter()
+            .any(|field| request_header(request, field).is_some())
+        {
+            return with_native_cache_status(
+                self.file_response(request, file),
+                &cache.config,
+                "BYPASS",
+                Some("static-ineligible"),
+                None,
+            );
+        }
         let Some(key) = cache.static_key(request, file) else {
             return with_native_cache_status(
                 self.file_response(request, file),
@@ -133,16 +157,48 @@ impl NativeHttp1StaticWeb {
     }
 }
 
-pub(super) fn static_conditions(request: &NativeHttp1Request) -> StaticResponseConditions<'_> {
-    StaticResponseConditions {
-        if_match: request_header(request, "if-match"),
-        if_unmodified_since: request_header(request, "if-unmodified-since"),
-        if_none_match: request_header(request, "if-none-match"),
-        if_modified_since: request_header(request, "if-modified-since"),
-        cache_refresh_forced: request_forces_cache_refresh(request),
-        range: request_header(request, "range"),
-        if_range: request_header(request, "if-range"),
-    }
+pub(super) fn with_static_conditions<T>(
+    request: &NativeHttp1Request,
+    plan: impl FnOnce(StaticResponseConditions<'_>) -> T,
+) -> T {
+    let list = |name| {
+        let mut values = header_values(request, name);
+        let mut joined = std::borrow::Cow::Borrowed(values.next()?);
+        for value in values {
+            joined.to_mut().push(',');
+            joined.to_mut().push_str(value);
+        }
+        Some(joined)
+    };
+    let single = |name| {
+        let mut values = header_values(request, name);
+        let first = values.next()?;
+        values.next().is_none().then_some(first)
+    };
+    let if_match = list("if-match");
+    let if_none_match = list("if-none-match");
+    let mut if_range = header_values(request, "if-range");
+    let first = if_range.next();
+    plan(StaticResponseConditions {
+        if_match: if_match.as_deref(),
+        if_unmodified_since: single("if-unmodified-since"),
+        if_none_match: if_none_match.as_deref(),
+        if_modified_since: single("if-modified-since"),
+        range: single("range").filter(|_| if_range.next().is_none()),
+        if_range: first,
+        ..Default::default()
+    })
+}
+
+fn header_values<'a>(
+    request: &'a NativeHttp1Request,
+    name: &'static str,
+) -> impl Iterator<Item = &'a str> {
+    request
+        .headers
+        .iter()
+        .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
 }
 
 pub(super) fn request_header<'a>(request: &'a NativeHttp1Request, name: &str) -> Option<&'a str> {
@@ -151,19 +207,6 @@ pub(super) fn request_header<'a>(request: &'a NativeHttp1Request, name: &str) ->
         .iter()
         .find_map(|(header_name, value)| header_name.eq_ignore_ascii_case(name).then_some(value))
         .map(String::as_str)
-}
-
-fn request_forces_cache_refresh(request: &NativeHttp1Request) -> bool {
-    request_header(request, "pragma").is_some_and(|value| {
-        value
-            .split(',')
-            .map(str::trim)
-            .any(|directive| directive.eq_ignore_ascii_case("no-cache"))
-    }) || request_header(request, "cache-control").is_some_and(|value| {
-        value.split(',').map(str::trim).any(|directive| {
-            directive.eq_ignore_ascii_case("no-cache") || directive.eq_ignore_ascii_case("no-store")
-        })
-    })
 }
 
 fn read_static_body(file: &NativeStaticFile, body: StaticResponseBody) -> io::Result<Vec<u8>> {

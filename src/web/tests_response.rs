@@ -151,9 +151,9 @@ fn plans_static_single_byte_ranges() {
             ..StaticRequestConditions::default()
         },
     );
-    assert_eq!(suffix.status, 206);
+    assert_eq!(suffix.status, 200);
     assert_eq!(suffix.body, StaticResponseBody::None);
-    assert_eq!(suffix.content_length, Some(5));
+    assert_eq!(suffix.content_length, Some(100));
     assert_eq!(suffix.response_body_bytes, 0);
 }
 
@@ -173,7 +173,7 @@ fn rejects_invalid_static_ranges() {
     );
     assert_eq!(
         parse_single_byte_range("items=0-1", 100),
-        ByteRangeParse::Unsatisfiable
+        ByteRangeParse::Ignore
     );
 
     let file = static_file(100, None);
@@ -209,7 +209,7 @@ fn ignores_satisfiable_multi_range_requests() {
 }
 
 #[test]
-fn request_cache_control_can_force_static_refresh() {
+fn request_refresh_preserves_static_preconditions() {
     let modified = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let file = static_file(42, Some(modified));
     let first = plan_static_response(&file, "GET", StaticRequestConditions::default());
@@ -223,8 +223,8 @@ fn request_cache_control_can_force_static_refresh() {
             ..StaticRequestConditions::default()
         },
     );
-    assert_eq!(cache_control.status, 200);
-    assert_eq!(cache_control.body, StaticResponseBody::Full);
+    assert_eq!(cache_control.status, 304);
+    assert_eq!(cache_control.body, StaticResponseBody::None);
 
     let pragma = plan_static_response(
         &file,
@@ -235,15 +235,15 @@ fn request_cache_control_can_force_static_refresh() {
             ..StaticRequestConditions::default()
         },
     );
-    assert_eq!(pragma.status, 200);
-    assert_eq!(pragma.body, StaticResponseBody::Full);
+    assert_eq!(pragma.status, 304);
+    assert_eq!(pragma.body, StaticResponseBody::None);
 }
 
 #[test]
 fn if_range_controls_static_range_responses() {
     let modified = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let file = static_file(100, Some(modified));
-    let fresh_date = httpdate::fmt_http_date(modified + std::time::Duration::from_secs(1));
+    let fresh_date = httpdate::fmt_http_date(modified);
     let stale_date = httpdate::fmt_http_date(modified - std::time::Duration::from_secs(1));
 
     let fresh = plan_static_response(

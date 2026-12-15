@@ -150,24 +150,39 @@ HEAD reports the response headers without reading/sending the file body.
 | Request | Current behavior |
 | --- | --- |
 | GET / HEAD with no conditions | 200; HEAD has no body |
-| Matching `If-None-Match` | 304 without body, unless a refresh directive below suppresses it |
-| `If-Modified-Since` at/after mtime | 304 when `If-None-Match` is absent and refresh is not forced |
+| Matching `If-None-Match` | 304 without a body, including with a refresh directive |
+| `If-Modified-Since` at/after mtime | 304 when `If-None-Match` is absent |
 | `If-Match: *` for an existing file | Allows serving; a missing file remains a routing miss |
 | `If-Match` with the weak ETag returned by Fluxheim | 412; weak validators do not satisfy a strong match |
 | `If-Unmodified-Since` before mtime | 412 when `If-Match` is absent |
-| `Range: bytes=2-4`, `bytes=8-`, `bytes=-3` | Single inclusive, open-ended or suffix range; 206 with Content-Range |
-| Unsatisfiable byte range | 416 with `Content-Range: bytes */length` |
-| Multiple comma-separated ranges | Ignored; full 200, no multipart response |
+| `Range: bytes=2-4`, `bytes=8-`, `bytes=-3` | GET: single inclusive, open-ended or suffix range; 206 with Content-Range |
+| Unsatisfiable or malformed single `bytes=` range | 416 with `Content-Range: bytes */length` |
+| Multiple ranges, repeated Range fields or unknown range units | Ignored; full 200, no multipart response |
 | `If-Range` with returned weak ETag | Full response; cannot establish a strong validator match |
-| `If-Range` with a sufficiently recent valid HTTP date | Allows range evaluation |
+| `If-Range` with a date matching Last-Modified exactly | Allows range evaluation |
+| HEAD with Range | Ignores Range; full length without a body on 200 |
 
-the documented limitation records three inconsistencies for correction: `Cache-Control:
-no-cache` / `no-store` or `Pragma: no-cache` force a full response despite a
-matching conditional validator; a Range on HEAD changes status/length to 206;
-an unknown range unit such as `items=0-1` returns 416 rather than being ignored.
-These are observed behavior, not recommended client contracts. Repeated
-condition fields currently use only the first value; the correction must also
-define consistent handling of repeated/combinable fields.
+Use the returned `Last-Modified` date for `If-Range` when resuming a download.
+A different (even newer) date, malformed value or repeated `If-Range` gives a
+full response. A range starting beyond the file, including any byte of an
+empty file, is unsatisfiable. Multipart byte ranges are not implemented.
+
+Repeated `If-Match` or `If-None-Match` lines form one tag list. A wildcard
+must stand alone. A malformed list cannot match. A repeated or invalid
+`If-Modified-Since` or `If-Unmodified-Since` is ignored. The tag condition
+takes precedence over its corresponding date field. Failed prerequisites
+(412) are checked before not-modified responses (304), then ranges.
+
+`Cache-Control: no-cache`, `no-store` and `Pragma: no-cache` do not cancel
+a validator. Conditional, HEAD and range requests bypass the local static
+body cache and do not replace its full GET entry. For example, take the
+ETag from the first request and paste it into the second:
+
+```sh
+curl -i -H 'Host: app.example.test' http://127.0.0.1:8080/index.html
+curl -i -H 'Host: app.example.test' -H 'Cache-Control: no-cache' \
+  -H 'If-None-Match: W/"replace-with-returned-tag"' http://127.0.0.1:8080/index.html
+```
 
 ## Memory, File Publication And Caching
 
@@ -256,7 +271,7 @@ handling; see [reverse proxy error pages](reverse-proxy.md).
 | 413 for download | Selected body exceeds 64 MiB; not the request upload setting |
 | Broken relative links | Check that the public route matches the slash-terminated path and all child URLs, including encoded names |
 | Download instead of browser rendering | Extension falls back to octet-stream; use a narrow response-header override |
-| Unexpected conditional status | Weak validator semantics and the documented limitation; inspect request headers |
+| Unexpected conditional status | Check ETag strength, condition precedence, repeated fields and exact date equality |
 
 Repository qualification (from the repository root):
 

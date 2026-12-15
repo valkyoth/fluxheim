@@ -178,6 +178,13 @@ pub(crate) fn native_http1_response_to_http2(response: NativeHttp1Response) -> N
         };
         converted = converted.append_header(name, value);
     }
+    if let Some(len) = response.content_length()
+        && status != StatusCode::NO_CONTENT
+    {
+        converted
+            .headers
+            .insert(http::header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
     converted.grpc = response.grpc;
     converted.trailers = response.trailers.map(|fields| *fields);
     converted

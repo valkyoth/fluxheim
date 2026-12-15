@@ -132,6 +132,134 @@ async fn native_route_proxy_serves_static_web_file() {
 }
 
 #[tokio::test]
+async fn static_web_conditions_and_ranges_cannot_consume_or_replace_full_cache_hits() {
+    use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("asset.png"), b"0123456789").unwrap();
+    let route = NativeHttp1RouteProxyRoute::prefix_static_web(
+        "/static/",
+        vec![],
+        native_static_web_with_cache(root.path()),
+    )
+    .with_strip_prefix("/static/");
+    let router = NativeHttp1RouteProxy::new(vec![route], None);
+    let proxy = route_proxy_listener(router.clone()).await;
+    let adapter = NativeHttp2RouteAdapter::new(Arc::new(router), None, Default::default());
+    let path = "/static/asset.png";
+    let first = downstream_get(proxy, path).await;
+    assert_eq!(
+        response_header(&first, "x-fluxheim-cache").as_deref(),
+        Some("MISS")
+    );
+    let tag = response_header(&first, "etag").unwrap();
+    let modified = response_header(&first, "last-modified").unwrap();
+    for (method, headers, status, content) in [
+        (
+            "GET",
+            vec![
+                ("if-none-match", tag.as_str()),
+                ("cache-control", "no-cache"),
+            ],
+            304,
+            "",
+        ),
+        (
+            "GET",
+            vec![("if-none-match", "\"a,b\""), ("if-none-match", &tag)],
+            304,
+            "",
+        ),
+        (
+            "GET",
+            vec![("if-match", "\"missing\""), ("if-none-match", &tag)],
+            412,
+            "",
+        ),
+        (
+            "GET",
+            vec![
+                ("if-match", "*"),
+                ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT"),
+            ],
+            200,
+            "0123456789",
+        ),
+        (
+            "GET",
+            vec![
+                ("if-none-match", "\"other\""),
+                ("if-modified-since", &modified),
+            ],
+            200,
+            "0123456789",
+        ),
+        (
+            "GET",
+            vec![
+                ("if-modified-since", &modified),
+                ("if-modified-since", &modified),
+            ],
+            200,
+            "0123456789",
+        ),
+        ("GET", vec![("range", "bytes=1-3")], 206, "123"),
+        (
+            "GET",
+            vec![("range", "bytes=0-1"), ("range", "bytes=3-5")],
+            200,
+            "0123456789",
+        ),
+        (
+            "GET",
+            vec![
+                ("range", "bytes=1-3"),
+                ("if-range", &modified),
+                ("if-range", &modified),
+            ],
+            200,
+            "0123456789",
+        ),
+        ("GET", vec![("range", "items=1-2")], 200, "0123456789"),
+        ("HEAD", vec![("range", "bytes=1-3")], 200, ""),
+    ] {
+        let mut h1 =
+            format!("{method} {path} HTTP/1.1\r\nHost: route.test\r\nConnection: close\r\n");
+        let mut h2 = http::HeaderMap::new();
+        for (name, value) in headers {
+            h1.push_str(&format!("{name}: {value}\r\n"));
+            h2.append(name, value.parse().unwrap());
+        }
+        let response = downstream_request(proxy, &format!("{h1}\r\n")).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{h1}: {response}"
+        );
+        assert_eq!(response.split_once("\r\n\r\n").unwrap().1, content);
+        let response = adapter
+            .handle(NativeHttp2Request {
+                method: method.parse().unwrap(),
+                uri: format!("https://route.test{path}").parse().unwrap(),
+                headers: h2,
+                body: Default::default(),
+                trailers: None,
+            })
+            .await;
+        assert_eq!(response.status.as_u16(), status);
+        if method == "HEAD" {
+            assert_eq!(response.headers["content-length"], "10");
+            assert!(!response.headers.contains_key("content-range"));
+        }
+        assert_eq!(response.body.as_ref(), content.as_bytes());
+    }
+    let final_hit = downstream_get(proxy, path).await;
+    assert_eq!(
+        response_header(&final_hit, "x-fluxheim-cache").as_deref(),
+        Some("HIT")
+    );
+    assert!(final_hit.ends_with("0123456789"));
+}
+
+#[tokio::test]
 async fn static_directory_redirect_uses_the_public_target_on_both_protocols() {
     use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
     let root = TempDir::new().unwrap();
