@@ -13,6 +13,7 @@ const WRITE_CHUNK_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp1Response {
+    pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
     pub(crate) completion: Option<crate::native_request_telemetry::Completion>,
     upstream_header_latency_nanos: Option<std::num::NonZeroU64>,
     status: u16,
@@ -58,6 +59,7 @@ impl NativeHttp1Response {
             reason: reason.into(),
             headers: Vec::new(),
             trailers: None,
+            grpc: None,
             content_length: None,
             body: body.into(),
             body_sha256: None,
@@ -132,6 +134,9 @@ impl NativeHttp1Response {
     }
 
     pub(crate) fn remove_header(&mut self, name: &str) {
+        if let Some(stream) = &self.grpc {
+            stream.remove_trailer(name);
+        }
         if let Some(trailers) = &mut self.trailers {
             trailers.remove(name);
         }

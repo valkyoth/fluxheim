@@ -30,6 +30,7 @@ pub struct NativeHttp2Request {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp2Response {
+    pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
     pub(crate) completion: Option<crate::native_request_telemetry::Completion>,
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
@@ -42,6 +43,7 @@ impl NativeHttp2Response {
     pub fn new(status: StatusCode, body: impl Into<Bytes>) -> Self {
         Self {
             status,
+            grpc: None,
             completion: None,
             headers: HeaderMap::new(),
             body: body.into(),
@@ -83,6 +85,17 @@ impl NativeHttp2Response {
 }
 
 pub trait NativeHttp2Handler: Send + Sync + 'static {
+    #[doc(hidden)]
+    fn streaming_route(
+        &self,
+        _request: &http::Request<h2::RecvStream>,
+    ) -> Option<(
+        Arc<dyn crate::NativeHttp1Handler>,
+        crate::NativeHttp1Request,
+    )> {
+        None
+    }
+
     fn request_body_budget(&self) -> crate::NativeRequestBodyBudget {
         crate::NativeRequestBodyBudget::default()
     }
@@ -236,9 +249,9 @@ fn spawn_native_http2_stream<H>(
 where
     H: NativeHttp2Handler,
 {
-    let (mut request, mut respond) = stream.map_err(NativeHttp2StackError::Stream)?;
+    let (request, mut respond) = stream.map_err(NativeHttp2StackError::Stream)?;
     streams.spawn(async move {
-        handle_native_http2_stream(&mut request, &mut respond, policy, handler).await
+        handle_native_http2_stream(request, &mut respond, policy, handler).await
     });
     Ok(())
 }
@@ -259,7 +272,7 @@ fn handle_completed_native_http2_stream(
 }
 
 async fn handle_native_http2_stream<H>(
-    request: &mut http::Request<h2::RecvStream>,
+    request: http::Request<h2::RecvStream>,
     respond: &mut h2::server::SendResponse<Bytes>,
     policy: DownstreamHttp2Policy,
     handler: Arc<H>,
@@ -267,7 +280,26 @@ async fn handle_native_http2_stream<H>(
 where
     H: NativeHttp2Handler,
 {
-    let response = prepare_native_http2_response(request, policy, handler).await?;
+    let response = if let Err(error) = validate_request(&request, policy) {
+        native_http2_stream_error_response(&error)
+    } else if let Some((route, head)) = handler.streaming_route(&request) {
+        let declared = request_content_length(request.headers(), policy.max_body_bytes())?;
+        let exchange = crate::native_grpc_stream::dispatch(
+            route,
+            head,
+            request.into_body(),
+            policy,
+            declared,
+            handler.request_body_budget(),
+        );
+        tokio::select! {
+            result = exchange => result,
+            _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => return Ok(()),
+        }
+    } else {
+        let mut request = request;
+        prepare_native_http2_response(&mut request, policy, handler).await?
+    };
     tokio::time::timeout(
         policy.response_write_lifetime(),
         send_native_http2_response(respond, response),
@@ -281,9 +313,6 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
     policy: DownstreamHttp2Policy,
     handler: Arc<H>,
 ) -> Result<NativeHttp2Response, NativeHttp2StackError> {
-    if let Err(error) = validate_request(request, policy) {
-        return Ok(native_http2_stream_error_response(&error));
-    }
     let method = request.method().clone();
     let uri = request.uri().clone();
     let headers = request.headers().clone();
@@ -350,7 +379,9 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
     )
 }
 
-fn native_http2_stream_error_response(error: &NativeHttp2StackError) -> NativeHttp2Response {
+pub(crate) fn native_http2_stream_error_response(
+    error: &NativeHttp2StackError,
+) -> NativeHttp2Response {
     match error {
         NativeHttp2StackError::TooManyHeaders { .. } => NativeHttp2Response::new(
             StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,

@@ -33,18 +33,20 @@ async fn routed_h2_grpc_preserves_response_metadata() {
         Case::TrailersOnly,
         Case::Missing,
     ] {
-        routed_response(case).await;
+        routed_response(case, false).await;
+        routed_response(case, true).await;
     }
 }
 
 #[tokio::test]
 async fn routed_h2_grpc_rejects_excessive_trailers_and_resets() {
     for case in [Case::Oversized, Case::Reset] {
-        routed_response(case).await;
+        routed_response(case, false).await;
+        routed_response(case, true).await;
     }
 }
 
-async fn routed_response(case: Case) {
+async fn routed_response(case: Case, streaming: bool) {
     timeout(Duration::from_secs(10), async {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let directory = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
@@ -68,6 +70,7 @@ async fn routed_response(case: Case) {
             );
         }
         let route = &mut config.vhosts[0].routes[0];
+        route.grpc.streaming = streaming;
         route.proxy.as_mut().unwrap().upstreams = vec![origin.local_addr().unwrap().to_string()];
         config.validate().unwrap();
         let route = &config.vhosts[0].routes[0];
@@ -164,6 +167,16 @@ async fn routed_response(case: Case) {
             .unwrap();
         let (response, _) = client.send_request(request, true).unwrap();
         let response = response.await.unwrap();
+        if streaming && case == Case::Oversized && response.status() == 200 {
+            let mut body = response.into_body();
+            while let Some(frame) = body.data().await {
+                if frame.is_err() {
+                    return;
+                }
+            }
+            assert!(body.trailers().await.is_err());
+            return;
+        }
         if matches!(case, Case::Oversized | Case::Reset) {
             assert_eq!(response.status(), 502);
             assert!(!response.headers().contains_key("grpc-status"));

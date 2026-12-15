@@ -33,6 +33,8 @@ pub struct GrpcRouteConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub require_content_type: bool,
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 impl Default for GrpcRouteConfig {
@@ -40,6 +42,7 @@ impl Default for GrpcRouteConfig {
         Self {
             enabled: false,
             require_content_type: true,
+            streaming: false,
         }
     }
 }
@@ -253,6 +256,21 @@ impl RouteConfig {
                 section: "concurrency",
                 source: Box::new(source),
             })?;
+        if self.grpc.streaming
+            && (!self.grpc.enabled
+                || self.proxy.as_ref().is_none_or(|proxy| {
+                    proxy.upstream_http_version != UpstreamHttpVersion::Http2
+                        || proxy.upstream_h2c_upgrade
+                        || proxy.websocket
+                        || proxy.load_balance.retry.enabled
+                }))
+        {
+            return Err(ConfigError::InvalidRouteGrpcPolicy {
+                vhost: vhost.to_owned(),
+                route: self.name.clone(),
+                reason: "streaming requires enabled gRPC and an explicit HTTP/2 proxy without upgrades or retries",
+            });
+        }
         if self.grpc.enabled && !self.grpc.require_content_type {
             return Err(ConfigError::InvalidRouteGrpcPolicy {
                 vhost: vhost.to_owned(),

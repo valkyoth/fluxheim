@@ -23,7 +23,9 @@ behavior when the change improves security or project direction.
 
 - HTTP/2 proxy routes now preserve response trailers, including unary gRPC
   status, messages and repeated binary metadata. Fluxheim advertises trailer
-  support on H2 gRPC POSTs. Bodies remain buffered; see [gRPC limits](docs/guides/grpc.md).
+  support on H2 gRPC POSTs. Opt into bounded client, server and bidirectional
+  streaming with `streaming = true` in `[vhosts.routes.grpc]`. The default
+  remains buffered. See [gRPC limits](docs/guides/grpc.md).
 
 - HTTP and TCP stream proxies now try later DNS addresses when the first TCP
   connection fails, within the existing connect timeout. The stream proxy

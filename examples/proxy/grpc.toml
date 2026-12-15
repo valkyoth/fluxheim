@@ -1,4 +1,4 @@
-# Configuration illustration, NOT production gRPC qualification: see the documented limitation.
+# Add the TLS listener in the gRPC guide for downstream HTTP/2.
 [server]
 listen = ["127.0.0.1:8080"]
 trusted_proxies = []
@@ -20,6 +20,7 @@ path_prefix = "/example.Greeter/"
 [vhosts.routes.grpc]
 enabled = true
 require_content_type = true
+streaming = true
 [vhosts.routes.proxy]
 upstreams = ["127.0.0.1:9001"]
 upstream_http_version = "http2"

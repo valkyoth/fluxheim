@@ -91,6 +91,10 @@ impl<T> NativeHttp1ConnectionIo for T where T: AsyncRead + AsyncWrite + Unpin + 
 pub type NativeHttp1ConnectionStream = Box<dyn NativeHttp1ConnectionIo>;
 
 pub trait NativeHttp1Handler: Send + Sync + 'static {
+    fn streams_grpc(&self, _request: &NativeHttp1Request) -> bool {
+        false
+    }
+
     fn pin_request_handler(&self) -> Option<Arc<dyn NativeHttp1Handler>> {
         None
     }

@@ -53,6 +53,35 @@ impl NativeHttp1Upstream {
                 }
             }),
         )?;
+        if let Some(incoming) = request.body.grpc.take() {
+            let permit = self.acquire_http2_stream_permit().await?;
+            let client = self.http2_client().await?;
+            let result = Box::pin(crate::native_grpc_stream::open(
+                client,
+                self.http2_policy,
+                upstream_request,
+                incoming,
+                permit,
+            ))
+            .await;
+            let (head, stream) = match result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    if native_http2_error_is_connection_fatal(&error) {
+                        self.invalidate_http2_connection().await;
+                    }
+                    return Err(native_http2_error(error));
+                }
+            };
+            let mut response = native_http2_response_to_http1(head)?;
+            // Dynamic and retired routes can drop their last upstream clone
+            // while this response is still using its connection driver.
+            if let Some(reply) = &stream {
+                reply.hold(self.http2_pool.clone());
+            }
+            response.grpc = stream;
+            return Ok(response);
+        }
         let retry_allowed = self.transport_replay
             && request.body.is_empty()
             && native_http1_retry_method_allowed(upstream_request.method.as_str());

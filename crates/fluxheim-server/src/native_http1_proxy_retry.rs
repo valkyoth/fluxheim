@@ -4,8 +4,7 @@ use crate::native_http1_proxy::NativeHttp1Proxy;
 use crate::{NativeHttp1Error, NativeHttp1Request, NativeHttp1Response, NativeHttp1Upstream};
 
 impl NativeHttp1Proxy {
-    /// Only buffered application requests use this path. Tunnels and downstream
-    /// streaming must not enter it after committing any response bytes.
+    /// Streaming requests share backend selection but are never replayable.
     pub(crate) async fn send_load_balanced(
         &self,
         request: &mut NativeHttp1Request,
@@ -18,7 +17,8 @@ impl NativeHttp1Proxy {
         let Some(pool) = &self.load_balancer else {
             return (selected, Err(missing_transport()));
         };
-        let replayable = request.body.is_empty()
+        let replayable = request.body.grpc.is_none()
+            && request.body.is_empty()
             && request.trailers.is_empty()
             && !request.headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("upgrade")
@@ -49,6 +49,12 @@ impl NativeHttp1Proxy {
                         .record_status(response.status(), response.upstream_header_latency()),
                     Err(_) => reporter.record_failure(),
                 };
+            }
+            if let Ok(response) = &result
+                && let Some(stream) = &response.grpc
+            {
+                stream.hold(selected.permit.take());
+                return (selected, result);
             }
             let status = result.as_ref().ok().map(NativeHttp1Response::status);
             let Some(permit) = retries.reserve(status) else {

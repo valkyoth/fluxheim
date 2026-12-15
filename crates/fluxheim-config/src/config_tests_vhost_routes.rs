@@ -254,3 +254,31 @@ fn rejects_invalid_vhost_body_limit() {
         }) if vhost == "gateway"
     ));
 }
+
+#[test]
+fn grpc_streaming_requires_a_non_replayable_h2_route() {
+    let source = include_str!("../../../examples/proxy/grpc.toml");
+    let mut config: Config = toml::from_str(source).unwrap();
+    let _root = crate::config::tests::prepare_guide_process_paths(&mut config);
+    config.validate().unwrap();
+    assert!(config.vhosts[0].routes[0].grpc.streaming);
+    config.vhosts[0].routes[0].grpc.enabled = false;
+    assert!(matches!(
+        config.validate(),
+        Err(ConfigError::InvalidRouteGrpcPolicy { .. })
+    ));
+    let route = &mut config.vhosts[0].routes[0];
+    route.grpc.enabled = true;
+    route.proxy.as_mut().unwrap().upstream_http_version = UpstreamHttpVersion::Http1AndHttp2;
+    assert!(matches!(
+        config.validate(),
+        Err(ConfigError::InvalidRouteGrpcPolicy { .. })
+    ));
+    let proxy = config.vhosts[0].routes[0].proxy.as_mut().unwrap();
+    proxy.upstream_http_version = UpstreamHttpVersion::Http2;
+    proxy.load_balance.retry.enabled = true;
+    assert!(matches!(
+        config.validate(),
+        Err(ConfigError::InvalidRouteGrpcPolicy { .. })
+    ));
+}

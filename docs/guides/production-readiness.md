@@ -91,7 +91,7 @@ requests, expected outcomes and bounded failure/recovery cases in the record.
 | TLS and certificates | Verified client handshake with the right hostname and CA, SNI, expired/untrusted certificate rejection and any required client certificate; read [TLS](tls.md) and [origin trust](upstream-tls.md) |
 | ACME | Use the [HTTP-01 workflow](acme.md) with staging first, persist state, confirm publication and renewed serving certificate; scheduling, backoff, recovery and native TLS-ALPN integration have open corrections |
 | Authorization and identity | Test rejected credentials, missing identity and the [WebSocket handshake](external-authorization.md#websocket-upgrades); verify that a denied handshake never contacts the application. |
-| Proxy, HTTP/2 or gRPC | Validate origin TLS, deadlines, failures, cancellation and actual application protocol; [gRPC](grpc.md) supports buffered unary replies, not bidirectional streaming |
+| Proxy, HTTP/2 or gRPC | Validate origin TLS, deadlines, failures, cancellation and actual application protocol; [gRPC](grpc.md) streaming requires explicit HTTP/2 and bounded call lifetimes |
 | Load balancing | Observe selected members, unhealthy/all-down behavior, failover, draining and restart state; configured retry/latency knobs are not all wired into native dispatch; see [pool boundaries](load-balancer.md) |
 | Caching | Prove public/private response admission, variants, byte ranges, purge, stale behavior and restart; use [cache guidance](cache.md) and its advanced pages, not only a HIT counter |
 | PHP | Exercise uploads, login, static assets and errors against the real application/pool; review [routing](php.md) and [runtime limits](php-runtime-support.md) |

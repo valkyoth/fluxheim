@@ -1891,8 +1891,8 @@ For explicit gRPC routes, set route-scoped `[vhosts.routes.grpc] enabled =
 true`; Fluxheim then requires the route proxy to allow upstream HTTP/2, rejects
 non-`POST` requests, accepts only `application/grpc` or `application/grpc+*`
 content types, and leaves gRPC-Web/JSON transcoding out of scope. HTTP/2 routes
-preserve response trailers when both sides use H2. Request and response bodies
-are buffered. See the [gRPC limits](../guides/grpc.md) before deployment.
+preserve response trailers when both sides use H2. Bodies are buffered unless
+`streaming = true` is set in the gRPC table. See the [gRPC limits](../guides/grpc.md) before deployment.
 `connect_timeout_secs` bounds DNS plus socket connect and, separately, the TLS
 handshake phase.
 `upstream_total_connection_timeout_secs` wraps full upstream establishment,
@@ -4185,8 +4185,9 @@ route owns its own proxy action.
 `[vhosts.routes.grpc]` is disabled by default and is valid only on proxy
 routes. When enabled, the route proxy must set `upstream_http_version = "http2"`
 or `"http1-and-http2"`, cache must remain disabled for that route, and
-`require_content_type` must stay `true`. It rejects obvious non-gRPC requests,
-but does not enable bidirectional streaming. See
+`require_content_type` must stay `true`. For bounded server, client or
+bidirectional streaming, also set `streaming = true` (default false). This
+requires explicit `http2` on the origin and no upgrade or retry policy. See
 [gRPC configuration and limits](../guides/grpc.md). It does not transcode
 gRPC-Web or JSON to gRPC.
 

@@ -104,6 +104,7 @@ async fn native_route_proxy_grpc_policy_rejects_non_grpc_requests() {
     .with_grpc_policy(GrpcRouteConfig {
         enabled: true,
         require_content_type: true,
+        streaming: false,
     });
     let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
 
@@ -150,6 +151,7 @@ async fn native_route_proxy_grpc_policy_allows_grpc_content_type() {
         .with_grpc_policy(GrpcRouteConfig {
             enabled: true,
             require_content_type: true,
+            streaming: false,
         });
     let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
 

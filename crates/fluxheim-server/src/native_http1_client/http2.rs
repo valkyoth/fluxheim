@@ -151,22 +151,7 @@ pub(super) fn native_http2_response_to_http1(
         native = native.with_header(name.as_str(), value);
     }
     if let Some(mut trailers) = response.into_trailers() {
-        // The H2 client already bounded and validated this field section. Do
-        // not let trailing metadata redefine routing, framing or payload type.
-        for name in [
-            "content-length",
-            "content-type",
-            "content-encoding",
-            "content-range",
-            "host",
-            "date",
-            "te",
-            "trailer",
-            "proxy-authenticate",
-            "proxy-authorization",
-        ] {
-            trailers.remove(name);
-        }
+        crate::native_grpc_stream::filter_trailers(&mut trailers);
         native.trailers = Some(Box::new(trailers));
     }
     Ok(native)

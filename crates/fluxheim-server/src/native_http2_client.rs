@@ -95,6 +95,15 @@ pub struct NativeHttp2UpstreamResponse {
 }
 
 impl NativeHttp2UpstreamResponse {
+    pub(crate) fn streamed_head(status: StatusCode, headers: HeaderMap, latency: Duration) -> Self {
+        Self {
+            upstream_header_latency: Some(latency),
+            status,
+            headers,
+            body: Zeroizing::new(Vec::new()),
+            trailers: None,
+        }
+    }
     #[cfg(test)]
     pub(crate) fn for_test(status: StatusCode, headers: HeaderMap, body: impl AsRef<[u8]>) -> Self {
         Self {
@@ -320,7 +329,7 @@ pub(crate) async fn send_native_http2_upstream_request(
     Ok(response)
 }
 
-fn outbound_request_head(
+pub(crate) fn outbound_request_head(
     request: &NativeHttp2UpstreamRequest,
 ) -> Result<http::Request<()>, NativeHttp2StackError> {
     let mut builder = http::Request::builder()
@@ -424,7 +433,7 @@ async fn validate_inbound_response(
     })
 }
 
-fn validate_response_header_count(
+pub(crate) fn validate_response_header_count(
     headers: &HeaderMap,
     policy: DownstreamHttp2Policy,
 ) -> Result<(), NativeHttp2StackError> {

@@ -35,6 +35,38 @@ impl<H> NativeHttp2Handler for NativeHttp2RouteAdapter<H>
 where
     H: NativeHttp1Handler,
 {
+    fn streaming_route(
+        &self,
+        request: &http::Request<h2::RecvStream>,
+    ) -> Option<(Arc<dyn NativeHttp1Handler>, NativeHttp1Request)> {
+        if request.method() != http::Method::POST
+            || !request
+                .headers()
+                .get(http::header::CONTENT_TYPE)?
+                .to_str()
+                .ok()
+                .is_some_and(crate::native_http1_route_grpc::native_grpc_content_type)
+        {
+            return None;
+        }
+        let handler = self
+            .handler
+            .pin_request_handler()
+            .unwrap_or_else(|| self.handler.clone());
+        let head = native_http2_request_to_http1(
+            NativeHttp2Request {
+                method: request.method().clone(),
+                uri: request.uri().clone(),
+                headers: request.headers().clone(),
+                body: crate::NativeHttp1RequestBody::empty(),
+                trailers: None,
+            },
+            self.peer_addr,
+            &self.context,
+        )?;
+        handler.streams_grpc(&head).then_some((handler, head))
+    }
+
     fn request_body_budget(&self) -> crate::NativeRequestBodyBudget {
         self.handler.request_body_budget()
     }
@@ -125,7 +157,7 @@ fn native_http2_headers_to_native(
     Some(owned)
 }
 
-fn native_http1_response_to_http2(response: NativeHttp1Response) -> NativeHttp2Response {
+pub(crate) fn native_http1_response_to_http2(response: NativeHttp1Response) -> NativeHttp2Response {
     let status = match StatusCode::from_u16(response.status()) {
         Ok(status) => status,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -146,6 +178,7 @@ fn native_http1_response_to_http2(response: NativeHttp1Response) -> NativeHttp2R
         };
         converted = converted.append_header(name, value);
     }
+    converted.grpc = response.grpc;
     converted.trailers = response.trailers.map(|fields| *fields);
     converted
 }

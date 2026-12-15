@@ -34,6 +34,11 @@ impl NativeHttp1Upstream {
         &self,
         request: &mut NativeHttp1Request,
     ) -> Result<NativeHttp1Response, NativeHttp1Error> {
+        if request.body.grpc.is_some()
+            && !matches!(self.protocol, NativeUpstreamHttpProtocol::Http2)
+        {
+            return Err(std::io::Error::other("streaming requires an HTTP/2 transport").into());
+        }
         match self.protocol {
             NativeUpstreamHttpProtocol::Http2 => return self.send_http2(request).await,
             NativeUpstreamHttpProtocol::Http1AndHttp2 => {

@@ -290,7 +290,7 @@ impl NativeRouteResponseHeaderPolicy {
         request_method: &str,
         response: &mut NativeHttp1Response,
     ) {
-        if self.enabled {
+        if self.enabled && response.grpc.is_none() {
             apply_native_digest_metadata(&self.metadata, request_method, response);
         }
     }

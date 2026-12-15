@@ -75,7 +75,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             // Delay-mode rate limiting sleeps are still live downstream work.
             // Count them against concurrency so an attacker cannot park
             // unlimited delayed tasks outside the configured vhost/route cap.
-            let _vhost_concurrency_permit = match self.acquire_vhost_concurrency_permit().await {
+            let vhost_concurrency_permit = match self.acquire_vhost_concurrency_permit().await {
                 Ok(permit) => permit,
                 Err(status) => {
                     fluxheim_observability::operational::security(
@@ -138,7 +138,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     NativeWasmRouteResolution::Reject(response) => return *response,
                 }
             };
-            let _route_concurrency_permits = match self
+            let route_concurrency_permits = match self
                 .acquire_route_concurrency_permits(decoded_policy_route, selected_route)
                 .await
             {
@@ -183,6 +183,12 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             {
                 return response;
             }
+            // A routing hook must never move a live body onto a buffered action.
+            if request.body.grpc.is_some()
+                && !selected_route.is_some_and(|r| r.grpc.enabled && r.grpc.streaming)
+            {
+                return NativeHttp1Response::new(400, "Bad Request", b"streaming route changed\n");
+            }
             if !selected_route
                 .is_some_and(NativeHttp1RouteProxyRoute::https_redirect_exempt_or_redirect)
                 && let Some(response) = https_redirect_response(
@@ -205,6 +211,23 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             if let Some(route) = selected_route {
                 if let Some(response) = native_grpc_rejection_response(&route.grpc, &request) {
                     return response;
+                }
+                if route.grpc.streaming && request.body.grpc.is_none() {
+                    return NativeHttp1Response::new(
+                        400,
+                        "Bad Request",
+                        b"streaming requires HTTP/2\n",
+                    );
+                }
+                if let Some(stream) = request.body.grpc.as_mut() {
+                    let limit = route.max_request_body_bytes.or(self.max_request_body_bytes);
+                    if !stream.restrict(limit, route.request_body_timeout()) {
+                        return NativeHttp1Response::new(
+                            413,
+                            "Payload Too Large",
+                            b"payload too large\n",
+                        );
+                    }
                 }
                 let captures = route.matcher.captures(&path);
                 let rewrite_policy = NativeRouteRewritePolicy::new(
@@ -261,6 +284,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 .await
                 {
                     return failure;
+                }
+                if let Some(stream) = &response.grpc {
+                    stream.hold((vhost_concurrency_permit, route_concurrency_permits));
                 }
                 route
                     .response_headers
@@ -380,6 +406,12 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             }
             NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection()
         })
+    }
+
+    fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
+        request_path_and_query(request)
+            .and_then(|(path, _)| self.select_route(&request.method, &path))
+            .is_some_and(|route| route.grpc.enabled && route.grpc.streaming)
     }
 
     fn request_body_timeout(&self, request: &NativeHttp1Request) -> Option<Duration> {

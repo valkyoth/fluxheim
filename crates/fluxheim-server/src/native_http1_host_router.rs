@@ -447,6 +447,11 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
         }
     }
 
+    fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
+        self.select_request(request)
+            .is_ok_and(|proxy| proxy.streams_grpc(request))
+    }
+
     fn request_body_timeout(&self, request: &NativeHttp1Request) -> Option<Duration> {
         self.select_request(request)
             .ok()

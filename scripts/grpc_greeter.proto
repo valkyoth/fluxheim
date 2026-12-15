@@ -3,6 +3,9 @@ package example;
 
 service Greeter {
   rpc Hello (Greeting) returns (Greeting);
+  rpc Watch (Greeting) returns (stream Greeting);
+  rpc Collect (stream Greeting) returns (Greeting);
+  rpc Chat (stream Greeting) returns (stream Greeting);
 }
 
 message Greeting {
