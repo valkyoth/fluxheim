@@ -29,6 +29,24 @@ pub fn validate_header_mutations(
     set: &BTreeMap<String, String>,
     append: &BTreeMap<String, HeaderValues>,
 ) -> Result<(), ConfigError> {
+    validate_literal_header_mutations(field, unset, set, append)?;
+    for (name, value) in set {
+        validate_dynamic_header_template(field, name, value)?;
+    }
+    for (name, values) in append {
+        for value in values.iter() {
+            validate_dynamic_header_template(field, name, value)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_literal_header_mutations(
+    field: &'static str,
+    unset: &[String],
+    set: &BTreeMap<String, String>,
+    append: &BTreeMap<String, HeaderValues>,
+) -> Result<(), ConfigError> {
     validate_header_mutation_len(field, "unset", unset.len(), MAX_HEADER_MUTATION_NAMES)?;
     validate_header_mutation_len(field, "set", set.len(), MAX_HEADER_MUTATION_NAMES)?;
     validate_header_mutation_len(field, "append", append.len(), MAX_HEADER_MUTATION_NAMES)?;
@@ -428,7 +446,6 @@ fn validate_header_mutation_value(
         });
     }
 
-    validate_dynamic_header_template(field, name, value)?;
     Ok(())
 }
 

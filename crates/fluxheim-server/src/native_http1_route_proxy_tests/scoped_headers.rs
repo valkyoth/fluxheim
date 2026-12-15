@@ -93,6 +93,70 @@ async fn scoped_headers_cover_proxy_requests_and_responses() {
 }
 
 #[tokio::test]
+async fn response_header_literals_survive_overlays_and_cache_hits() {
+    const JSON: &str = r#"{"example":"{host}","ids":[1,2]}"#;
+    for first_h2 in [false, true] {
+        let upstream = upstream_cacheable_once("body").await;
+        let mut config = fluxheim_config::Config::default();
+        config
+            .headers
+            .response
+            .add
+            .insert("x-json".into(), JSON.into());
+        let mut vhost = native_route_proxy_test_vhost();
+        vhost
+            .headers
+            .response
+            .operations
+            .add
+            .insert("x-known".into(), "{request_id}".into());
+        let mut route = native_route_proxy_test_route();
+        route.path_exact = Some("/asset.png".into());
+        route.redirect = None;
+        route.proxy = Some(fluxheim_config::ProxyConfig {
+            upstreams: vec![upstream.to_string()],
+            ..Default::default()
+        });
+        route.cache = Some(native_proxy_memory_cache_config());
+        route.headers.response.append.insert(
+            "x-route".into(),
+            HeaderValues::Many(vec!["{other}".into(), "{".into()]),
+        );
+        config
+            .headers
+            .with_vhost_overlay(&vhost.headers)
+            .with_vhost_overlay(&route.headers)
+            .validate()
+            .unwrap();
+        vhost.routes.push(route);
+        config.vhosts.push(vhost);
+        let router = Arc::new(
+            NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
+                .unwrap(),
+        );
+        for (h2, cache) in [(first_h2, "MISS"), (!first_h2, "HIT")] {
+            let (status, headers, body) = exchange(
+                router.clone(),
+                "/asset.png",
+                h2,
+                "GET",
+                &[("x-request-id", "input")],
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(body, "body");
+            assert_eq!(headers["x-cache-status"], cache);
+            assert_eq!(headers["x-json"], JSON);
+            assert_eq!(headers["x-known"], "{request_id}");
+            assert_eq!(
+                headers.get_all("x-route").iter().collect::<Vec<_>>(),
+                ["{other}", "{"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn scoped_headers_cover_static_actions() {
     let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;
     let root = tempfile::TempDir::new().unwrap();

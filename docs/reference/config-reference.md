@@ -1375,9 +1375,9 @@ one `set`, `add`, or `operations.add` table in the same policy; Fluxheim rejects
 that as ambiguous. Across scopes, names are case-insensitive. Removing or
 replacing a field cancels inherited replacements and appends. Append alone
 extends earlier values; use one list per name per scope. Use replacement
-for [singleton fields](../guides/response-headers.md#scoped-header-operations). Response values are literal despite sharing request
-template validation. See the response guide before relying on
-inheritance. Each header mutation policy is bounded: remove/unset, set/add,
+for [singleton fields](../guides/response-headers.md#scoped-header-operations). Response values are [literal](../guides/response-headers.md#literal-response-values):
+JSON and braces are accepted without expansion. Request templates remain
+separately validated. Each header mutation policy is bounded: remove/unset, set/add,
 and append header-name collections are capped at 128 entries each, and a single
 append header may contain at most 32 values. Static header values must be
 non-empty after trimming and cannot contain HTTP control bytes, including

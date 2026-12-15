@@ -43,15 +43,14 @@ the policy; the documented limitation records the coverage gap.
 
 Static values must be nonempty after trimming and contain no ASCII controls,
 including tabs, CR, LF or DEL. Names must be HTTP tokens without surrounding
-whitespace. Generic values currently also pass request-template syntax validation
-but are not interpolated in the response path. Do not use braces
-as a request-variable feature.
+whitespace. Generic response values are [literal strings](../guides/response-headers.md#literal-response-values).
+They do not interpret or validate braces as request templates.
 
 Mutation limits are 128 names per effective removal, replacement and append
 collection; at most 32 values per appended name. These are count limits, not a
-universal response-header byte budget. Keep values small. Same-name entries
-across add/set/operations.add can fail validation. Case-sensitive map merging
-does not provide reliable case-insensitive child overrides.
+universal response-header byte budget. Keep values small. Use one replacement per name at
+each scope. A child removal or replacement resets inherited values of that
+name case-insensitively.
 
 ## HSTS and Permissions Tables
 

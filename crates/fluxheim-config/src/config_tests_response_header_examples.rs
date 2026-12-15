@@ -71,7 +71,7 @@ fn response_header_recipe_rejects_invalid_policy_inputs() {
             "referrer_policy = \"\"",
         ),
         ("x-edge = \"demo\"", "x-edge = \"bad\\r\\nfield\""),
-        ("x-edge = \"demo\"", "x-edge = \"{unknown}\""),
+        ("x-edge = \"demo\"", "x-edge = \"  \""),
         (
             "https://reports.example.test/csp",
             "http://reports.example.test/csp",
@@ -112,4 +112,16 @@ fn response_header_child_replaces_parent_add_or_set() {
         assert_eq!(set.len(), 1);
         assert_eq!(set["x-edge"], "child");
     }
+}
+
+#[test]
+fn response_header_recipe_keeps_braces_literal() {
+    let source = RECIPE.replace("x-edge = \"demo\"", "x-edge = \"{unknown}\"");
+    let mut config: Config = toml::from_str(&source).unwrap();
+    let _root = crate::config::tests::prepare_guide_process_paths(&mut config);
+    config.validate().unwrap();
+    assert_eq!(
+        config.headers.response.effective_set()["x-edge"],
+        "{unknown}"
+    );
 }

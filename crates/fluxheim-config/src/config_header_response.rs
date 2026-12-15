@@ -13,7 +13,7 @@ use crate::config_header_metadata::{ResponseMetadataConfig, ResponseMetadataOver
 use crate::config_header_validation::{
     combined_header_set, combined_header_unset, fold_header_aliases, merge_header_mutations,
     validate_cookie_domain_rewrite_rules, validate_cookie_path_rewrite_rules,
-    validate_header_add_aliases, validate_header_mutations, validate_optional_header_value,
+    validate_header_add_aliases, validate_literal_header_mutations, validate_optional_header_value,
     validate_response_header_rewrite_rules,
 };
 
@@ -145,7 +145,7 @@ impl ResponseHeaderPolicyConfig {
         )?;
         let unset = self.effective_unset();
         let set = self.effective_set();
-        validate_header_mutations("headers.response", &unset, &set, &self.append)?;
+        validate_literal_header_mutations("headers.response", &unset, &set, &self.append)?;
         self.rewrite.validate("headers.response.rewrite")?;
 
         Ok(())
@@ -417,7 +417,7 @@ impl ResponseHeaderPolicyOverlayConfig {
         )?;
         let unset = self.effective_unset();
         let set = self.effective_set();
-        validate_header_mutations("vhosts.headers.response", &unset, &set, &self.append)?;
+        validate_literal_header_mutations("vhosts.headers.response", &unset, &set, &self.append)?;
         self.rewrite.validate("vhosts.headers.response.rewrite")
     }
 

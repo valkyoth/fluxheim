@@ -152,6 +152,29 @@ fields. Choose a deliberate policy owner. Appending is not a way to relax an
 existing enforced policy. Raw response values are not expanded as request
 templates; `{request_id}` is not a CSP nonce generator.
 
+## Literal Response Values
+
+Response replacements and appends do **not** substitute request data. This
+applies at global, vhost and route scopes and when serving a cached response.
+For example:
+
+```toml
+[headers.response.add]
+x-build = "{host}"
+x-policy = '{"edition":"public","revision":2}'
+```
+
+The client gets exactly `X-Build: {host}` and
+`X-Policy: {"edition":"public","revision":2}`. TOML's single quotes here let
+you include JSON double quotes. Unknown or unmatched braces are ordinary
+text. Whitespace-only values and ASCII control characters (including tab,
+carriage return and line feed) still fail validation.
+
+Existing literal brace values do not change during an upgrade. If you meant
+to display the public hostname, set a literal value for the relevant vhost
+or generate it in the application. Do not copy untrusted request fields into
+a response. [Request templates](request-headers.md) are a separate feature.
+
 ## Browser Permissions
 
 ```toml
@@ -355,7 +378,6 @@ accepts it or that all application flows still work.
 
 | Finding | Current behavior and workaround | Planned correction |
 | --- | --- | --- |
-| the documented limitation | Generic response values accept known request template variables but emit them literally; unknown variables or unmatched braces can be rejected even though values are not rendered. Use static values only. | the local follow-up: align validation and rendering with an explicit response-value contract. |
 | the documented limitation | Early local rejections can bypass response policy. A route body-limit 413 lacks configured CSP/HSTS/nosniff while an origin 500 receives them. No all-response hardening guarantee exists today. | the local follow-up: define and test safe policy coverage for local errors without weakening rejection or authentication. |
 
 These remain open in the [correction plan](../roadmap/observability-commit-plan.md).

@@ -144,10 +144,16 @@ def main():
                                 '[headers.response.set]\nx-edge = "demo"\nx-template = "{host}"')
         mutation = replace_once(mutation, '[vhosts.routes.headers.response]\n',
                                 '[vhosts.routes.headers.response]\nremove = ["X-Edge", "LINK", "X-Frame-Options", "Permissions-Policy"]\n')
+        mutation += """
+[vhosts.routes.headers.response.append]
+x-literal = ['{"example":"{host}"}', "{custom}", "{", "}"]
+"""
         with gateway(mutation, upstream) as port:
             _, fields, _ = request(port, "/child")
             assert all(name not in fields for name in ("x-edge", "link", "x-frame-options", "permissions-policy"))
             assert fields["x-template"] == ["{host}"]
+            assert fields["x-literal"] == ['{"example":"{host}"}', "{custom}", "{", "}"]
+            assert "frame-ancestors 'none'" in fields["content-security-policy"][0]
         override = replace_once(source, '[vhosts.routes.headers.response.add]',
             '[vhosts.routes.headers.response.set]\nX-EDGE = "child"\nLink = "one"')
         override += '\n[vhosts.routes.headers.response.append]\nLINK = "two"\nSet-Cookie = "third=fixture"\n'

@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Treat response header values as literals during validation as well as
+  delivery. JSON and braces require no template escaping; request template
+  validation is unchanged.
+
 - Merge request and response header names case-insensitively. Child removal
   and replacement now clear inherited additions and appends. Use a single
   replacement for singleton headers and one list per appended name.
