@@ -134,15 +134,20 @@ def main():
             fields = capture(port, extra={"X-Forwarded-For": "198.51.100.9, 203.0.113.10"})["headers"]
             assert fields["x-real-ip"] == ["198.51.100.9"]
             assert fields["x-forwarded-for"] == ["198.51.100.9, 203.0.113.10, 198.51.100.9"]
-        # Shared documented contract also affects request mutations.
+        # Child operations match both inherited aliases and client fields without regard to case.
         inherited = replace_once(source, '[headers.request.add]', '[headers.request.set]\nx-parent = "parent"')
         inherited = replace_once(inherited, '[vhosts.routes.headers.request.add]',
-            '[vhosts.routes.headers.request]\nremove = ["x-parent", "x-edge-note"]\n[vhosts.routes.headers.request.add]')
+            '[vhosts.routes.headers.request]\nremove = ["X-PARENT", "x-Edge-Note"]\n[vhosts.routes.headers.request.add]')
         with gateway(inherited, upstream) as port:
-            fields = capture(port, "/items/alpha")["headers"]
-            assert fields["x-parent"] == ["parent"] and fields["x-edge-note"] == ["first", "second"]
+            fields = capture(port, "/items/alpha", {"X-Parent": "client", "X-Edge-Note": "client"})["headers"]
+            assert "x-parent" not in fields and "x-edge-note" not in fields
+        override = replace_once(source, "[vhosts.routes.headers.request.add]",
+            '[vhosts.routes.headers.request.operations.add]\nX-Public-Host = "child"\nX-Edge-Note = "reset"')
+        with gateway(override, upstream) as port:
+            fields = capture(port, "/items/alpha", {"X-Edge-Note": "client"})["headers"]
+            assert fields["x-public-host"] == ["child"] and fields["x-edge-note"] == ["reset"]
     print("request headers: spoof stripping, typed forwarding, rewritten templates, captures and scopes: ok")
-    print("request headers: unsupported templates, mutable Host, trusted client loss and inherited removal gaps: ok")
+    print("request headers: unsupported templates, mutable Host, trusted client loss and scoped resets: ok")
 
 
 if __name__ == "__main__":

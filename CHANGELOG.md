@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Merge request and response header names case-insensitively. Child removal
+  and replacement now clear inherited additions and appends. Use a single
+  replacement for singleton headers and one list per appended name.
+
 - Reject `*` in CORS `allow_methods` and `allow_headers`; list names explicitly.
   `expose_headers` permits a lone `*` only without credentials. See the
   [migration examples](docs/guides/cors.md#migrating-wildcard-lists).

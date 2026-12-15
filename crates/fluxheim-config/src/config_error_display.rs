@@ -292,7 +292,11 @@ impl Display for ConfigError {
             ),
             Self::ConflictingHeaderAdd { field, name } => write!(
                 formatter,
-                "{field} defines header {name:?} in more than one add/set table"
+                "{field} defines more than one replacement for header {name:?}"
+            ),
+            Self::InvalidHeaderAppend { field, name } => write!(
+                formatter,
+                "{field}.append cannot repeat {name:?}; use set for single-valued fields or one list for repeated values"
             ),
             Self::InvalidResponseHeaderValue { field } => write!(
                 formatter,

@@ -206,6 +206,10 @@ pub enum ConfigError {
         field: &'static str,
         name: String,
     },
+    InvalidHeaderAppend {
+        field: &'static str,
+        name: String,
+    },
     InvalidResponseHeaderValue {
         field: &'static str,
     },

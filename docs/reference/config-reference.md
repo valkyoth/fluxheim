@@ -1220,7 +1220,7 @@ Do not mistake historical producer descriptions for currently emitted fields.
 Header policies can be global, per-vhost or per-route. See the
 [response header guide](../guides/response-headers.md) and
 [complete response options](response-header-options.md) for browser policy,
-rewrite ordering and current inheritance/error-coverage limitations. Request
+rewrite ordering and scoped operations and error coverage. Request
 forwarding and [CORS](../guides/cors.md) are separate policies.
 
 ```toml
@@ -1372,9 +1372,10 @@ For header mutations, `remove`/`add` are the preferred readable names.
 `[vhosts.headers.*.operations]` tables are useful when you want all explicit
 header operations grouped together. Do not define the same header in more than
 one `set`, `add`, or `operations.add` table in the same policy; Fluxheim rejects
-that as ambiguous. Current cross-scope merging can also reject parent `add`
-plus child replacement, and a child's removal cannot cancel inherited generic
-set/append. Response values are literal despite sharing request
+that as ambiguous. Across scopes, names are case-insensitive. Removing or
+replacing a field cancels inherited replacements and appends. Append alone
+extends earlier values; use one list per name per scope. Use replacement
+for [singleton fields](../guides/response-headers.md#scoped-header-operations). Response values are literal despite sharing request
 template validation. See the response guide before relying on
 inheritance. Each header mutation policy is bounded: remove/unset, set/add,
 and append header-name collections are capped at 128 entries each, and a single

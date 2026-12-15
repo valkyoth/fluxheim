@@ -12,5 +12,7 @@ mod request_examples;
 mod response;
 #[path = "config_tests_response_header_examples.rs"]
 mod response_examples;
+#[path = "config_tests_headers_scope.rs"]
+mod scope;
 #[path = "config_tests_headers_vhost.rs"]
 mod vhost;

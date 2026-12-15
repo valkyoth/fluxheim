@@ -41,9 +41,8 @@ x_frame_options = "SAMEORIGIN"
 referrer_policy = "same-origin"
 ```
 
-This changes two fields without turning off other inherited policy. Mutation
-collections have more complicated current inheritance; read the limitations
-below before trying to remove a parent-added field.
+This changes two fields without turning off other inherited policy. Generic
+field operations [merge by name](#scoped-header-operations).
 
 ## Choose a Hardening Profile
 
@@ -206,10 +205,42 @@ remove = ["server"]
 x-service = "public-edge"
 ```
 
-Use one form per field. Duplicate names across add/set/operations.add can fail
-validation. Header names are case-insensitive on the wire; use lowercase names
-consistently in configuration. Do not rely on differently cased keys to override
-an inherited value.
+### Scoped Header Operations
+
+Names are case-insensitive. Global policy applies first, then vhost, then
+route. For each name:
+
+| Child operation | Result |
+| --- | --- |
+| Omitted | Keep the inherited operations. |
+| `remove`, `unset`, `operations.remove` | Cancel inherited replacements and appends. Remove the field, including generated profile or typed values. |
+| `add`, `set`, `operations.add` | Replace all older values with one new value. Drop inherited appends too. |
+| Only `append` | Extend any earlier values in order. |
+| Remove or replace, plus append at the same scope | Reset first, then append the child's values. |
+
+For example, suppress a global banner and replace the global preload list for
+one route. Both names match regardless of the casing used by the parent:
+
+```toml
+[vhosts.routes.headers.response]
+remove = ["X-Service", "Link"]
+[vhosts.routes.headers.response.append]
+link = ['</reports.css>; rel=preload; as=style']
+```
+
+**Migration:** previously an inherited value could return after removal, and
+a child replacement could conflict with a parent's `add`. Review child
+removals and repeat any values you still need at the child scope. Generic
+operations still run after typed settings; a typed child field does not
+cancel an inherited generic override. Prefer one owner for each policy.
+
+Two replacements for the same name at one scope are invalid, even through
+different aliases or casing. Combine repeated append values in one list.
+Append is rejected for Host, Authorization, Proxy-Authorization, HSTS,
+X-Frame-Options, X-Content-Type-Options, X-Permitted-Cross-Domain-Policies,
+Cross-Origin-Opener/Embedder/Resource-Policy and Access-Control-Allow-Origin,
+Access-Control-Allow-Credentials and Access-Control-Max-Age. Use replacement
+for those fields. Repeated Link and Set-Cookie fields stay separate.
 
 Current application order is:
 
@@ -324,7 +355,6 @@ accepts it or that all application flows still work.
 
 | Finding | Current behavior and workaround | Planned correction |
 | --- | --- | --- |
-| the documented limitation | Child remove cannot cancel inherited generic set/append. Parent add plus child same-name replacement can fail merged validation. Prefer owning a field at one scope, use typed overrides when available, and verify the wire. | the local follow-up: canonical, case-insensitive scoped mutation semantics and explicit compatibility tests. |
 | the documented limitation | Generic response values accept known request template variables but emit them literally; unknown variables or unmatched braces can be rejected even though values are not rendered. Use static values only. | the local follow-up: align validation and rendering with an explicit response-value contract. |
 | the documented limitation | Early local rejections can bypass response policy. A route body-limit 413 lacks configured CSP/HSTS/nosniff while an origin 500 receives them. No all-response hardening guarantee exists today. | the local follow-up: define and test safe policy coverage for local errors without weakening rejection or authentication. |
 

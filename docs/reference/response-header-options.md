@@ -5,7 +5,7 @@ See the [operator guide](../guides/response-headers.md) and
 `headers.response`, `vhosts.headers.response`, or `vhosts.routes.headers.response`.
 Unknown fields fail parsing. Child scalars inherit when omitted; TOML has no
 null value to clear an inherited optional string. Use targeted removal and
-review the current generic-mutation inheritance limitations.
+review [scoped operations](../guides/response-headers.md#scoped-header-operations).
 
 ## Main Table
 
@@ -26,11 +26,11 @@ review the current generic-mutation inheritance limitations.
 | `x_content_type_options` | `nosniff` | Nonempty header-safe string. |
 | `x_frame_options` | `DENY` | Nonempty header-safe string; for example `SAMEORIGIN`. |
 | `referrer_policy` | `no-referrer` | Nonempty header-safe string; for example `same-origin` or `strict-origin-when-cross-origin`. |
-| `unset` | `["x-powered-by"]` globally | Legacy removal list. Setting this global list replaces the default; child lists append. |
+| `unset` | `["x-powered-by"]` globally | Legacy removal list. Setting this global list replaces the default; child removals cancel inherited additions. |
 | `remove` | empty | Removal list combined with unset and operations.remove. |
 | `set` | empty map | Legacy replacement map. |
-| `add` | empty map | Replacement map, not append. Conflicting aliases rejected; child override caveat below. |
-| `append` | empty map | Map of strings or arrays of strings; append individual field lines after replacements. Child values extend inherited values. |
+| `add` | empty map | Replacement map, not append. Replaces inherited values including appends. Conflicting replacements at one scope are rejected. |
+| `append` | empty map | Map of strings or arrays of strings; append individual field lines after replacements. Child values extend inherited values unless the child removes or replaces the field. |
 | `operations` | empty | Table containing `remove` list and `add` map, aliases for generic mutations. No nested append field. |
 | `rewrite` | empty | Four rule arrays described below. Child arrays append after inherited rules. |
 | `metadata` | all switches false | Table described below, field-by-field inheritance. |

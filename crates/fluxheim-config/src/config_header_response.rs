@@ -11,7 +11,7 @@ use crate::config_header_hardening::{
 };
 use crate::config_header_metadata::{ResponseMetadataConfig, ResponseMetadataOverlayConfig};
 use crate::config_header_validation::{
-    combined_header_set, combined_header_unset, merge_header_mutations,
+    combined_header_set, combined_header_unset, fold_header_aliases, merge_header_mutations,
     validate_cookie_domain_rewrite_rules, validate_cookie_path_rewrite_rules,
     validate_header_add_aliases, validate_header_mutations, validate_optional_header_value,
     validate_response_header_rewrite_rules,
@@ -206,6 +206,13 @@ impl ResponseHeaderPolicyConfig {
         if let Some(value) = &overlay.referrer_policy {
             self.referrer_policy = value.clone();
         }
+        fold_header_aliases(
+            &mut self.unset,
+            &mut self.remove,
+            &mut self.set,
+            &mut self.add,
+            &mut self.operations,
+        );
         merge_header_mutations(
             &mut self.unset,
             &mut self.set,

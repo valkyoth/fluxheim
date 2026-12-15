@@ -92,14 +92,24 @@ fn response_header_recipe_rejects_invalid_policy_inputs() {
 }
 
 #[test]
-fn response_header_parent_add_currently_conflicts_with_child_override() {
-    let source = RECIPE.replace("x-route = \"child\"", "x-edge = \"child\"");
-    let mut config: Config = toml::from_str(&source).unwrap();
-    let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
-    // documented contract: merging the child into set retains the parent's add alias.
-    assert!(config.validate().is_err());
-    let source = source.replace("[headers.response.add]", "[headers.response.set]");
-    let mut config: Config = toml::from_str(&source).unwrap();
-    let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
-    config.validate().unwrap();
+fn response_header_child_replaces_parent_add_or_set() {
+    for alias in ["set", "add", "operations.add"] {
+        let source = RECIPE
+            .replace("x-route = \"child\"", "X-Edge = \"child\"")
+            .replace(
+                "[headers.response.add]",
+                &format!("[headers.response.{alias}]"),
+            );
+        let mut config: Config = toml::from_str(&source).unwrap();
+        let _process_root = crate::config::tests::prepare_guide_process_paths(&mut config);
+        config.validate().unwrap();
+        let vhost = &config.vhosts[0];
+        let policy = config
+            .headers
+            .with_vhost_overlay(&vhost.headers)
+            .with_vhost_overlay(&vhost.routes[0].headers);
+        let set = policy.response.effective_set();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set["x-edge"], "child");
+    }
 }

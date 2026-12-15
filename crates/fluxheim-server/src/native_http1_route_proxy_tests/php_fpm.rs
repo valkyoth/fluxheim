@@ -14,7 +14,7 @@ use super::native_route_proxy_test_route;
 use super::{downstream_get, native_route_proxy_test_vhost, response_header, route_proxy_listener};
 
 #[cfg(feature = "php-fpm")]
-async fn fastcgi_responder(stdout: &'static [u8]) -> std::net::SocketAddr {
+pub(super) async fn fastcgi_responder(stdout: &'static [u8]) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

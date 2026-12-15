@@ -143,18 +143,24 @@ def main():
         mutation = replace_once(source, '[headers.response.add]\nx-edge = "demo"',
                                 '[headers.response.set]\nx-edge = "demo"\nx-template = "{host}"')
         mutation = replace_once(mutation, '[vhosts.routes.headers.response]\n',
-                                '[vhosts.routes.headers.response]\nremove = ["x-edge", "link"]\n')
+                                '[vhosts.routes.headers.response]\nremove = ["X-Edge", "LINK", "X-Frame-Options", "Permissions-Policy"]\n')
         with gateway(mutation, upstream) as port:
             _, fields, _ = request(port, "/child")
-            # documented contract/002: inherited set/append survives removal; template stays literal.
-            assert fields["x-edge"] == ["demo"] and len(fields["link"]) == 2
+            assert all(name not in fields for name in ("x-edge", "link", "x-frame-options", "permissions-policy"))
             assert fields["x-template"] == ["{host}"]
+        override = replace_once(source, '[vhosts.routes.headers.response.add]',
+            '[vhosts.routes.headers.response.set]\nX-EDGE = "child"\nLink = "one"')
+        override += '\n[vhosts.routes.headers.response.append]\nLINK = "two"\nSet-Cookie = "third=fixture"\n'
+        with gateway(override, upstream) as port:
+            fields = request(port, "/child")[1]
+            assert fields["x-edge"] == ["child"] and fields["link"] == ["one", "two"]
+            assert len(fields["set-cookie"]) == 3 and fields["set-cookie"][-1] == "third=fixture"
         broad_path = replace_once(source, 'from = "/internal/"', 'from = "/internal"')
         broad_path = replace_once(broad_path, 'to = "/app/"', 'to = "/app"')
         with gateway(broad_path, upstream) as port:
             # Literal prefix semantics are documented; this is not route-segment matching.
             assert "Path=/appized;" in request(port)[1]["set-cookie"][1]
-        print("response headers: disabled ownership and three open contract gaps reproduced: ok")
+        print("response headers: disabled ownership, scoped resets and cookie cardinality: ok")
 
 
 if __name__ == "__main__":

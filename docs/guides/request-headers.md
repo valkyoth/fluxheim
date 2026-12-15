@@ -228,11 +228,24 @@ because a client sent a similarly named header.
 ## Inheritance, Order and Privacy
 
 Omitted child scalar fields inherit; explicit scalar values replace. Generic
-mutations currently merge removal lists, replacement maps and append values.
-The same the documented limitation defect as response policy applies: child removal does
-not cancel inherited set/append, and replacement aliases can conflict across
-scopes. The live request smoke reproduces inherited fields returning after a
-child remove. the local follow-up owns that shared fix.
+operations follow the [same scoped rules as response headers](response-headers.md#scoped-header-operations).
+A child removal or replacement clears earlier replacements **and** appends
+for that name, even if the casing or alias differs. Append alone extends
+the inherited list. A child removal followed by a child append starts a new
+list and drops any inbound values. Example inside an existing route:
+
+```toml
+[vhosts.routes.headers.request]
+remove = ["X-Internal-User", "X-Edge-Note"]
+[vhosts.routes.headers.request.append]
+x-edge-note = ["reports", "read-only"]
+```
+
+For upgrades, check existing removals: parent additions previously could
+reappear. Avoid duplicate replacement keys or append maps differing only by
+case; declare a single list instead. Use replacement for Host and authorization
+fields. A generic operation cannot override an identity owned by an external
+authorization service.
 
 Runtime order is typed forwarding, generic removal, replacements, then appends.
 Replacement names come from ordered maps, not TOML declaration order. Each
@@ -293,7 +306,6 @@ python3 scripts/smoke_request_headers.py
 | the documented limitation | Live User-Agent copy becomes empty despite present input; native helper with populated TLS context loses cipher/organization. the local follow-up aligns supported template validation and native resolution. |
 | the documented limitation | Live Host self-template causes backend-authority fallback and removes another Host-derived field. the local follow-up defines immutable source context and mutation ordering. |
 | the documented limitation | Live ACL/restored-IP versus forwarded-IP mismatch, and duplicate-client append chain. the local follow-up is security-priority for origins authorizing on forwarded identity; requires consistent resolution before stripping. |
-| the documented limitation | Live request-side inherited remove reversal confirms shared scope of the local follow-up. No duplicate correction commit added. |
 
 [Coverage](../reference/documentation-coverage.md) records evidence separately:
 Linux HTTP/1.1 actual-server tests and synthetic native TLS/privacy context tests

@@ -62,6 +62,8 @@ mod regex_contract;
 mod rewrite_tests;
 #[path = "native_http1_route_proxy_tests/routing_policy.rs"]
 mod routing_policy_tests;
+#[path = "native_http1_route_proxy_tests/scoped_headers.rs"]
+mod scoped_headers;
 #[path = "native_http1_route_proxy_tests/support.rs"]
 mod support;
 #[path = "native_http1_route_proxy_tests/upstream_cache.rs"]

@@ -218,6 +218,13 @@ impl RequestHeaderPolicyConfig {
         if let Some(enabled) = overlay.forwarded {
             self.forwarded = enabled;
         }
+        fold_header_aliases(
+            &mut self.unset,
+            &mut self.remove,
+            &mut self.set,
+            &mut self.add,
+            &mut self.operations,
+        );
         merge_header_mutations(
             &mut self.unset,
             &mut self.set,
