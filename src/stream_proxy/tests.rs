@@ -148,7 +148,7 @@ fn stream_source_policy_denies_before_allowing() {
         ..StreamRouteConfig::default()
     })
     .unwrap();
-    assert!(app.source_allowed(None));
+    assert!(!app.source_allowed(None));
     assert!(app.source_allowed(Some("10.0.0.12:1234".parse().unwrap())));
     assert!(!app.source_allowed(Some("192.0.2.10:1234".parse().unwrap())));
 }

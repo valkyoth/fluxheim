@@ -211,8 +211,9 @@ def proxy_cases(root, source):
             exchange(port, b"PROXY TCP4 192.0.2.1 127.0.0.1 5000 80\r\nping", b"")
             exchange(port, b"PROXY TCP6 ::ffff:192.0.2.1 ::1 5000 80\r\nping", b"")
             assert not hits
-            # documented contract: no client identity bypasses deny-only source policy.
-            exchange(port, b"PROXY UNKNOWN\r\nping")
+            exchange(port, b"PROXY UNKNOWN\r\nping", b"")
+            exchange(port, b"PROXY TCP4 0.0.0.0 127.0.0.1 5000 80\r\nping", b"")
+            assert not hits
         mapped = replace_once(receiving, '"127.0.0.1"', '"::ffff:127.0.0.1/128"')
         mapped = replace_once(mapped, '192.0.2.0/24', '::ffff:192.0.2.0/120')
         with gateway(root, mapped, upstream) as port:
@@ -267,9 +268,29 @@ def proxy_cases(root, source):
     v2 = replace_once(receiving, 'downstream_proxy_protocol = "v1"', 'downstream_proxy_protocol = "v2"')
     signature = b"\r\n\r\n\x00\r\nQUIT\n"
     addresses = socket.inet_aton("198.51.100.1") + socket.inet_aton("127.0.0.1") + struct.pack("!HH", 5000, 80)
-    with origin() as (upstream, _), gateway(root, v2, upstream) as port:
-        exchange(port, signature + b"\x21\x11\x00\x0c" + addresses + b"ping")
-        exchange(port, signature + b"\x20\x00\x00\x00ping")
+    for filtered, missing, known, invalid in (
+        (receiving, [b"PROXY UNKNOWN\r\n"], b"PROXY TCP4 198.51.100.1 127.0.0.1 5000 80\r\n",
+         b"PROXY TCP4 not-an-ip 127.0.0.1 5000 80\r\n"),
+        (v2, [signature + b"\x20\x00\x00\x00", signature + b"\x21\x00\x00\x00",
+              signature + b"\x20\x11\x00\x0c" + addresses],
+         signature + b"\x21\x11\x00\x0c" + addresses, signature + b"\x21\x11\x00\x00"),
+    ):
+        unfiltered = replace_once(filtered, 'deny_sources = ["192.0.2.0/24"]', "deny_sources = []")
+        allow = replace_once(unfiltered, "allow_sources = []", 'allow_sources = ["198.51.100.0/24"]')
+        combined = replace_once(filtered, "allow_sources = []", 'allow_sources = ["198.51.100.0/24"]')
+        # Trusted-peer validation precedes optional source filters.
+        untrusted = replace_once(unfiltered, 'trusted_proxies = ["127.0.0.1"]',
+                                 'trusted_proxies = ["192.0.2.10"]')
+        with origin() as (upstream, hits):
+            for variant in (filtered, allow, combined, unfiltered, untrusted):
+                with gateway(root, variant, upstream) as port:
+                    before = len(hits)
+                    exchange(port, invalid + b"ping", b"")
+                    for header in missing:
+                        exchange(port, header + b"ping", b"ping" if variant == unfiltered else b"")
+                    if variant != unfiltered:
+                        assert len(hits) == before
+                    exchange(port, known + b"ping", b"" if variant == untrusted else b"ping")
     print("streams: PROXY v1/v2, mapped source policy, unknown source and lifetime checks: ok")
 
 

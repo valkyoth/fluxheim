@@ -41,10 +41,17 @@ impl StreamSourcePolicy {
     }
 
     pub fn source_allowed(&self, source: Option<SocketAddr>) -> bool {
+        if self.allow.is_empty() && self.deny.is_empty() {
+            return true;
+        }
+        // A trusted PROXY sender is not itself the missing client.
         let Some(source) = source else {
-            return self.allow.is_empty();
+            return false;
         };
-        let source_ip = source.ip();
+        let source_ip = source.ip().to_canonical();
+        if source_ip.is_unspecified() {
+            return false;
+        }
         if self.deny.iter().any(|matcher| matcher.matches(source_ip)) {
             return false;
         }
@@ -341,6 +348,8 @@ fn proxy_protocol_parse_error(error: DownstreamProxyProtocolParseError) -> FluxE
     FluxError::InvalidInput(error.as_static_str())
 }
 
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;

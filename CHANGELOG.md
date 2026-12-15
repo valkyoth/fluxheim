@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- TCP routes with any source filters, including deny-only lists, require a
+  known client address. Review health probes that use address-free PROXY frames.
+
 - Rustls and OpenSSL TCP streams now check `upstream_alternative_cn` instead of
   the SNI name when configured. Review existing overrides. Explicit names must
   be DNS hostnames and an override requires verified TLS.

@@ -63,7 +63,7 @@ corrections and qualification; a table entry is not release approval.
 | External authorization subrequests | Limited | [Authorization and current security limits](docs/guides/external-authorization.md) |
 | Opt-in traffic mirroring | Limited | [Bodyless requests, header forwarding and sampling](docs/guides/traffic-mirroring.md) |
 | PROXY protocol v1/v2 receive and HTTP/1 origin send | ✅ | [HTTP and HTTPS setup](docs/guides/proxy-protocol.md) |
-| TCP stream proxying, upstream TLS and connection limits | Limited | [TCP streams and current boundaries](docs/guides/tcp-streams.md) |
+| TCP stream proxying, upstream TLS and connection limits | ✅ | [TCP listeners, source filters and TLS](docs/guides/tcp-streams.md) |
 | DNS-style UDP forwarding and one-way syslog forwarding | Beta | [UDP setup, limits and restrictions](docs/guides/udp.md) |
 
 ### Access And TLS

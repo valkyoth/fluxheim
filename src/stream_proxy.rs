@@ -449,4 +449,6 @@ fn record_stream_bytes(_route: &str, _direction: &str, _bytes: u64) {}
 #[cfg(test)]
 mod lifetime_tests;
 #[cfg(test)]
+mod source_tests;
+#[cfg(test)]
 mod tests;

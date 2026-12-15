@@ -323,9 +323,11 @@ upstream_dns_allow_private_addresses = false
   trusted PROXY client address; otherwise it evaluates the direct TCP peer.
   HTTP access, auth subrequest, rate-limit, and geo policies do not apply to
   raw TCP stream routes.
-  With an empty allow list, PROXY UNKNOWN/LOCAL with no client address passes
-  even a nonempty deny list. Use a positive allow
-  list when identity is required. Source lists and route-local proxy trust
+  Either nonempty list requires a client address. A deny-only route also
+  rejects PROXY UNKNOWN, LOCAL, UNSPEC and unspecified client addresses.
+  The trusted sender's address is not substituted for the client. Only routes
+  without source filters accept valid address-free frames from a trusted peer.
+  Source lists and route-local proxy trust
   each allow 256 entries. Mapped addresses use the same IPv4 matching rules
   as HTTP access policies.
 - `upstream_proxy_protocol` writes a HAProxy PROXY protocol header to the

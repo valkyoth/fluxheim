@@ -164,12 +164,23 @@ entire client network as trusted proxies. Ordinary clients without a preamble
 cannot use that port. Global HTTP `server.proxy_protocol` and
 `server.trusted_proxies` do not configure it.
 
-**Current limitation:** PROXY v1 `UNKNOWN` and v2 `LOCAL` can produce no
-client address. With an empty allow list, even a nonempty deny list admits that
-connection. This requires a trusted direct peer; it is not an unauthenticated
-Internet bypass. Use a positive allow list when client identity is mandatory;
-coordinate the trusted sender to supply a client address. Do not rely on a
-deny-only policy for fail-closed handling of missing identity.
+**If either source list has entries, the client address is required.** A
+trusted proxy's own address never substitutes for the missing client. PROXY v1
+`UNKNOWN`, v2 `LOCAL` or `UNSPEC`, and unspecified source addresses such as
+`0.0.0.0` or `::` are rejected on filtered routes before dialing an origin.
+
+| Route filters | No client address | Known client address |
+| --- | --- | --- |
+| Neither | Accepted | Accepted |
+| Allow only | Rejected | Must match the allow list |
+| Deny only | Rejected | Must not match the deny list |
+| Both | Rejected | Must match the allow list and not the deny list |
+
+This table applies after validating the immediate peer and the required
+preamble. Malformed frames or untrusted senders are rejected even without
+filters. **Upgrading a deny-only route:** have your load balancer supply a
+client address. If its health probes use address-free frames, use a separate
+private health endpoint or change the probe; do not remove production filters.
 
 Stream policies and proxy trust use the same [IP matching rules](access-control.md)
 as HTTP. For example, `deny_sources = ["192.0.2.0/24"]` blocks both
@@ -287,7 +298,7 @@ numbers are unset; zero is not a substitute for unset unless specified.
 | `downstream_proxy_protocol` | `off` | `off`, `v1`, `v2`; enabling requires route-local trusted proxies |
 | `trusted_proxies` | Empty | Direct-peer IP/CIDR trust, at most 256 entries; unspecified addresses rejected, IPv4 prefixes at least /8, IPv6 at least /29; prefer exact peers |
 | `allow_sources` | Empty | Client IP/CIDR list, at most 256; duplicates rejected ignoring ASCII case; nonempty requires known source |
-| `deny_sources` | Empty | Same size/duplicate rules; deny wins for matching known addresses |
+| `deny_sources` | Empty | Same size/duplicate rules; nonempty requires known source; deny wins |
 | `upstream_proxy_protocol` | `off` | `off`, `v1`, `v2`; incompatible with upstream TLS |
 | `upstream_tls` | `false` | Immediate outbound TLS, not client-facing termination |
 | `upstream_dns_allow_private_addresses` | `false` | Allow trusted DNS to select internal addresses |
@@ -317,7 +328,7 @@ are not a live active-session gauge, exhaustive traffic accounting or HTTP APM.
 | TLS fails with an alternative name | Confirm SNI selects the intended backend and its certificate covers the override and chains to the route CA |
 | Editing drain or CA file has no effect | Stream service/connector restart required |
 
-## Evidence And Open Work
+## Test Your Build
 
 ```sh
 cargo build --locked --bin fluxheim --no-default-features --features stream-proxy,tls-rustls
@@ -330,10 +341,8 @@ To exercise the alternate TLS backend separately, rebuild with
 `python3 scripts/smoke_stream_examples.py --backend openssl`. The switch labels
 the result; both builds must pass the same checks.
 
-The first smoke executes the actual loopback TCP server and temporary TLS
-origin, including explicit characterizations of open findings. Those assertions
-must change when corrective commits land; passing them is not remediation.
-The older smoke also checks an absolute slow-preamble timeout. See the
-[coverage ledger](../reference/documentation-coverage.md) and
-[correction plan](../roadmap/observability-commit-plan.md) for qualification scope
-and required Windows/macOS follow-up.
+The Python smoke runs the server and temporary loopback origins. It checks
+source filters, identity-free and malformed frames, connection limits,
+failover, TLS verification names, SNI and mTLS. Use `--transport-only` for
+the TCP and PROXY cases without the OpenSSL certificate generator. The shell
+smoke also tests a slow preamble against its own header timeout.
