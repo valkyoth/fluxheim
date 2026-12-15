@@ -35,8 +35,8 @@ fn udp_guide_rejects_reserved_modes_and_out_of_range_options() {
         assert!(invalid.validate().is_err());
     }
     for (field, value) in [
-        ("idle_timeout_secs", 0),
-        ("idle_timeout_secs", 86401),
+        ("datagram_timeout_secs", 0),
+        ("datagram_timeout_secs", 86401),
         ("response_timeout_secs", 0),
         ("response_timeout_secs", 31),
         ("max_datagram_bytes", 0),
@@ -58,7 +58,7 @@ fn udp_guide_rejects_reserved_modes_and_out_of_range_options() {
 }
 
 #[test]
-fn udp_aliases_follow_shared_64_byte_rule_not_error_message() {
+fn udp_aliases_and_diagnostic_use_the_same_64_byte_alphabet() {
     let mut route = recipe().udp.routes.remove(0);
     route.upstream = None;
     route.upstreams = vec!["127.0.0.1:19053".into()];
@@ -66,6 +66,31 @@ fn udp_aliases_follow_shared_64_byte_rule_not_error_message() {
     route.validate().unwrap();
     for alias in ["a".repeat(65), "dns:primary".into()] {
         route.upstream_aliases = vec![alias];
-        assert!(route.validate().is_err());
+        assert!(matches!(
+            route.validate(),
+            Err(crate::ConfigError::InvalidUdpProxyPolicy {
+                field: "udp.routes.upstream_aliases",
+                reason: "aliases must be 1-64 bytes and contain only ASCII letters, digits, '.', '_' or '-'",
+            })
+        ));
+    }
+}
+
+#[test]
+fn udp_datagram_default_and_retired_setting_are_unambiguous() {
+    let source = include_str!("../../../examples/udp/local.toml");
+    let config: Config = toml::from_str(&source.replace("datagram_timeout_secs = 30", "")).unwrap();
+    assert_eq!(config.udp.routes[0].datagram_timeout_secs, 30);
+    let old = source.replace("datagram_timeout_secs", "idle_timeout_secs");
+    for invalid in [old, format!("{source}\nidle_timeout_secs = 30\n")] {
+        let Err(error) = toml::from_str::<Config>(&invalid) else {
+            panic!("retired UDP key accepted");
+        };
+        assert!(
+            error
+                .message()
+                .contains("unknown field `idle_timeout_secs`")
+        );
+        assert!(error.message().contains("`datagram_timeout_secs`"));
     }
 }

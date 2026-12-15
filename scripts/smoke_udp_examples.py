@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded loopback UDP guide checks against the trusted local executable."""
 
+import argparse
 from contextlib import contextmanager
 import http.client
 from pathlib import Path
@@ -12,6 +13,7 @@ import threading
 import time
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture, protect_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/udp/local.toml"
@@ -66,9 +68,7 @@ def silent(stream, timeout=0.2):
 
 @contextmanager
 def gateway(source, upstream, ipv6=False):
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="udp-guide-", dir=parent) as directory:
+    with private_fixture(fixture_parent(False)) as directory:
         with datagram(ipv6) as reservation:
             port = reservation.getsockname()[1]
         with socket.socket() as reservation:
@@ -164,6 +164,42 @@ def forwarding(source):
     print("UDP: per-datagram weights, opaque request/response and one-way syslog: ok")
 
 
+def migration(source):
+    with private_fixture(fixture_parent(False)) as directory:
+        config = directory / "fluxheim.toml"
+        command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config), "--validate-config"]
+        legacy = replace_once(source, "datagram_timeout_secs", "idle_timeout_secs")
+        for text in (legacy, source + "\nidle_timeout_secs = 30\n", None):
+            if text is not None:
+                config.write_text(text)
+            else:
+                config.write_text("include_conf_d = true\n")
+                fragments = directory / "conf.d"
+                fragments.mkdir(mode=0o700)
+                protect_directory(fragments)
+                (fragments / "10-route.toml").write_text(legacy)
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            assert result.returncode != 0
+            expected = b"hint: replace idle_timeout_secs in [[udp.routes]] with datagram_timeout_secs"
+            assert expected in result.stderr, result.stderr[:2048]
+    print("UDP: retired setting rejected in named files and fragments with migration advice: ok")
+
+
+def empty_datagrams(source):
+    for recipe, reply in ((source, True), (syslog_recipe(), False)):
+        with datagram() as backend, datagram() as client:
+            with gateway(recipe, backend.getsockname()[1]) as (address, _):
+                client.sendto(b"", address)
+                payload, peer = backend.recvfrom(65535)
+                assert payload == b""
+                backend.sendto(b"", peer)
+                if reply:
+                    assert client.recvfrom(65535)[0] == b""
+                else:
+                    silent(client)
+    print("UDP: zero-length datagrams, empty response and one-way suppression: ok")
+
+
 def limits(source):
     with datagram() as backend, datagram() as client:
         with gateway(source, backend.getsockname()[1]) as (address, port):
@@ -186,7 +222,8 @@ def limits(source):
         with datagram() as backend, datagram() as first, datagram() as second:
             with gateway(limited, backend.getsockname()[1]) as (address, port):
                 first.sendto(b"hold", address)
-                assert backend.recvfrom(65535)[0] == b"hold"
+                pending, previous = backend.recvfrom(65535)
+                assert pending == b"hold"
                 second.sendto(b"excess", address)
                 silent(backend)
                 assert f'reason="{reason}"' in metrics(port)
@@ -197,6 +234,9 @@ def limits(source):
                 assert payload == b"recovered"
                 backend.sendto(b"ok", peer)
                 assert second.recvfrom(65535)[0] == b"ok"
+                backend.sendto(b"too late", previous)
+                silent(first)
+                silent(second)
     print("UDP: ingress/response size caps, route/source admission and timeout recovery: ok")
 
 
@@ -291,13 +331,19 @@ def ipv6_size_gap(source):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exchanges-only", action="store_true")
+    args = parser.parse_args()
     source = EXAMPLE.read_text()
+    migration(source)
     forwarding(source)
+    empty_datagrams(source)
     limits(source)
     health(source)
     response_rate(source)
-    gauge_gap(source)
-    ipv6_size_gap(source)
+    if not args.exchanges_only:
+        gauge_gap(source)
+        ipv6_size_gap(source)
 
 
 if __name__ == "__main__":

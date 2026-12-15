@@ -93,8 +93,8 @@ pub struct UdpRouteConfig {
     pub upstream_weights: Vec<usize>,
     #[serde(default)]
     pub upstream_aliases: Vec<String>,
-    #[serde(default = "default_udp_idle_timeout_secs")]
-    pub idle_timeout_secs: u64,
+    #[serde(default = "default_udp_datagram_timeout_secs")]
+    pub datagram_timeout_secs: u64,
     #[serde(default = "default_udp_response_timeout_secs")]
     pub response_timeout_secs: u64,
     #[serde(default = "default_udp_max_datagram_bytes")]
@@ -174,15 +174,18 @@ impl UdpRouteConfig {
         }
         self.validate_upstream_selection_policy()?;
 
-        validate_required_timeout_secs("udp.routes.idle_timeout_secs", self.idle_timeout_secs)?;
+        validate_required_timeout_secs(
+            "udp.routes.datagram_timeout_secs",
+            self.datagram_timeout_secs,
+        )?;
         validate_required_timeout_secs(
             "udp.routes.response_timeout_secs",
             self.response_timeout_secs,
         )?;
-        if self.response_timeout_secs > self.idle_timeout_secs {
+        if self.response_timeout_secs > self.datagram_timeout_secs {
             return Err(ConfigError::InvalidUdpProxyPolicy {
                 field: "udp.routes.response_timeout_secs",
-                reason: "must be less than or equal to idle_timeout_secs",
+                reason: "must be less than or equal to datagram_timeout_secs",
             });
         }
         if self.max_datagram_bytes == 0 || self.max_datagram_bytes > MAX_UDP_DATAGRAM_BYTES {
@@ -271,7 +274,7 @@ impl UdpRouteConfig {
                 if !valid_upstream_alias(alias) {
                     return Err(ConfigError::InvalidUdpProxyPolicy {
                         field: "udp.routes.upstream_aliases",
-                        reason: "aliases must be 1-128 bytes and contain only ASCII letters, digits, '.', '_', ':' or '-'",
+                        reason: "aliases must be 1-64 bytes and contain only ASCII letters, digits, '.', '_' or '-'",
                     });
                 }
                 if !aliases.insert(alias.to_ascii_lowercase()) {
@@ -287,7 +290,7 @@ impl UdpRouteConfig {
     }
 }
 
-const fn default_udp_idle_timeout_secs() -> u64 {
+const fn default_udp_datagram_timeout_secs() -> u64 {
     30
 }
 

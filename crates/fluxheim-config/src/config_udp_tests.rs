@@ -13,7 +13,7 @@ fn route() -> UdpRouteConfig {
         upstreams: vec!["192.0.2.10:53".to_owned(), "192.0.2.11:53".to_owned()],
         upstream_weights: vec![1, 2],
         upstream_aliases: vec!["dns-a".to_owned(), "dns-b".to_owned()],
-        idle_timeout_secs: 30,
+        datagram_timeout_secs: 30,
         response_timeout_secs: 3,
         max_datagram_bytes: 1232,
         max_sessions: 4096,
@@ -118,7 +118,7 @@ fn udp_route_rejects_invalid_passive_health_policy() {
 #[test]
 fn udp_route_rejects_response_timeout_above_idle_timeout() {
     let mut route = route();
-    route.idle_timeout_secs = 2;
+    route.datagram_timeout_secs = 2;
     route.response_timeout_secs = 3;
     assert!(matches!(
         route.validate(),

@@ -31,7 +31,7 @@ fn server_plan_from_config_collects_listener_inventory() {
         upstreams: vec!["127.0.0.1:5354".to_owned()],
         upstream_weights: Vec::new(),
         upstream_aliases: Vec::new(),
-        idle_timeout_secs: 30,
+        datagram_timeout_secs: 30,
         response_timeout_secs: 3,
         max_datagram_bytes: 1232,
         max_sessions: 4096,

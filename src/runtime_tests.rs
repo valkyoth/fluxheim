@@ -133,7 +133,7 @@ fn native_runtime_manifest_preview_reports_ready_service_graph() {
         upstreams: Vec::new(),
         upstream_weights: Vec::new(),
         upstream_aliases: Vec::new(),
-        idle_timeout_secs: 30,
+        datagram_timeout_secs: 30,
         response_timeout_secs: 3,
         max_datagram_bytes: 1232,
         max_sessions: 4096,

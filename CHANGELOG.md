@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Replace the unused beta UDP `idle_timeout_secs` with `datagram_timeout_secs`
+  (default 30 seconds). Remove or rename the old key in `[[udp.routes]]` before
+  upgrading. The new deadline covers receipt through reply, including sends.
+  UDP admin status also uses the new name; TCP and PHP settings are unchanged.
+
 - TCP routes with any source filters, including deny-only lists, require a
   known client address. Review health probes that use address-free PROXY frames.
 

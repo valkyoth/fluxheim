@@ -394,7 +394,7 @@ listen = ["127.0.0.1:5353"]
 upstreams = ["192.0.2.10:53", "192.0.2.11:53"]
 # upstream_weights = [1, 1]
 # upstream_aliases = ["dns-a", "dns-b"]
-idle_timeout_secs = 30
+datagram_timeout_secs = 30
 response_timeout_secs = 3
 max_datagram_bytes = 1232
 max_sessions = 4096
@@ -415,12 +415,12 @@ passive_health_ejection_secs = 10
 - Configure either `upstream = "host:port"` or `upstreams = ["host:port",...]`.
   `upstream_weights` and `upstream_aliases` are valid only with `upstreams` and
   must match its length.
-- `idle_timeout_secs` is required and non-zero. `response_timeout_secs`
-  defaults to `3` and must be less than or equal to `idle_timeout_secs`.
-  The idle option defaults to `30` but is not consumed at runtime
-. Connect and reply waits each use a separate
-  response timeout; send awaits are outside those wrappers. Do not infer a
-  total exchange deadline from either option.
+- `datagram_timeout_secs` (default `30`) limits the whole exchange from
+  receipt through the downstream reply, or through upstream send for syslog.
+  Replace the former, unused UDP `idle_timeout_secs` key; it is now rejected.
+  `response_timeout_secs` (default `3`) caps setup and the response wait
+  separately within that deadline. Both are 1..86400 seconds and the phase
+  timeout cannot exceed the datagram timeout.
 - `max_datagram_bytes` must be between 1 and 65507. Route examples should use
   smaller protocol-aware values where possible, such as 1232 bytes for DNS over
   UDP deployments that want conservative fragmentation behavior.

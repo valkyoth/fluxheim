@@ -125,7 +125,7 @@ pub(super) fn udp_status_json(config: &Config) -> Value {
                 "listeners": route.listen,
                 "listener_count": route.listen.len(),
                 "upstream_count": route.upstreams().count(),
-                "idle_timeout_secs": route.idle_timeout_secs,
+                "datagram_timeout_secs": route.datagram_timeout_secs,
                 "response_timeout_secs": route.response_timeout_secs,
                 "max_datagram_bytes": route.max_datagram_bytes,
                 "max_sessions": route.max_sessions,

@@ -9,17 +9,18 @@ fn recipe() -> crate::config::UdpRouteConfig {
 }
 
 #[test]
-fn idle_setting_does_not_change_runtime_response_budget() {
+fn datagram_deadline_is_independent_of_phase_budget() {
     let mut route = recipe();
-    route.idle_timeout_secs = 1;
+    route.datagram_timeout_secs = 1;
     route.validate().unwrap();
     let short = UdpProxyApp::from_config(&route).unwrap();
-    route.idle_timeout_secs = 86_400;
+    route.datagram_timeout_secs = 86_400;
     route.validate().unwrap();
     let long = UdpProxyApp::from_config(&route).unwrap();
-    // documented contract: idle_timeout_secs is never stored in the runtime app.
-    assert_eq!(short.response_timeout(), long.response_timeout());
-    assert_eq!(long.response_timeout().as_secs(), 1);
+    assert_eq!(short.datagram_timeout.as_secs(), 1);
+    assert_eq!(long.datagram_timeout.as_secs(), 86_400);
+    assert_eq!(short.response_timeout, long.response_timeout);
+    assert_eq!(long.response_timeout.as_secs(), 1);
 }
 
 #[test]

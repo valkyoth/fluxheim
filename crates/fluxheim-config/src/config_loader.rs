@@ -324,6 +324,15 @@ fn is_visible_toml_file(path: &Path) -> bool {
 }
 
 fn config_parse_hint(error: &toml::de::Error) -> Option<&'static str> {
+    if error
+        .message()
+        .contains("unknown field `idle_timeout_secs`")
+        && error.message().contains("`datagram_timeout_secs`")
+    {
+        return Some(
+            "hint: replace idle_timeout_secs in [[udp.routes]] with datagram_timeout_secs (total time from receipt through reply, not a session idle timer)",
+        );
+    }
     let message = error.to_string();
     if message.contains("vhosts.proxy.error_pages.web") {
         return Some(

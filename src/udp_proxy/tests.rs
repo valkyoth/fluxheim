@@ -17,7 +17,7 @@ fn route(upstream: String, mode: UdpRouteMode) -> UdpRouteConfig {
         upstreams: Vec::new(),
         upstream_weights: Vec::new(),
         upstream_aliases: Vec::new(),
-        idle_timeout_secs: 1,
+        datagram_timeout_secs: 1,
         response_timeout_secs: 1,
         max_datagram_bytes: 512,
         max_sessions: 1,
@@ -52,6 +52,7 @@ async fn udp_dns_mode_forwards_response_to_downstream() {
         downstream.local_addr().unwrap(),
         client.local_addr().unwrap(),
         b"query".to_vec(),
+        tokio::time::Instant::now(),
     )
     .await;
 
@@ -84,6 +85,7 @@ async fn udp_dns_mode_drops_oversized_upstream_response() {
         downstream.local_addr().unwrap(),
         client.local_addr().unwrap(),
         b"query".to_vec(),
+        tokio::time::Instant::now(),
     )
     .await;
 
@@ -116,6 +118,7 @@ async fn udp_syslog_mode_forwards_without_response() {
         downstream.local_addr().unwrap(),
         client.local_addr().unwrap(),
         b"<13>message".to_vec(),
+        tokio::time::Instant::now(),
     )
     .await;
 

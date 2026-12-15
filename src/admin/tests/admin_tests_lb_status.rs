@@ -15,7 +15,7 @@ fn udp_status_endpoint_reports_route_limits() {
             upstreams: Vec::new(),
             upstream_weights: Vec::new(),
             upstream_aliases: Vec::new(),
-            idle_timeout_secs: 30,
+            datagram_timeout_secs: 30,
             response_timeout_secs: 3,
             max_datagram_bytes: 1232,
             max_sessions: 4096,
@@ -40,6 +40,9 @@ fn udp_status_endpoint_reports_route_limits() {
     let route = &body["udp"]["routes"][0];
     assert_eq!(route["name"], "dns-edge");
     assert_eq!(route["mode"], "dns-load-balance");
+    assert_eq!(route["datagram_timeout_secs"], 30);
+    assert_eq!(route["response_timeout_secs"], 3);
+    assert!(route.get("idle_timeout_secs").is_none());
     assert_eq!(route["max_datagram_bytes"], 1232);
     assert_eq!(route["max_sessions"], 4096);
     assert_eq!(route["max_sessions_per_source"], 64);

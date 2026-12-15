@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ const UDP_DROP_LOG_INTERVAL_MILLIS: u64 = 1_000;
 const UDP_EJECTION_LOG_INTERVAL_MILLIS: u64 = 1_000;
 const UDP_RESPONSE_RATE_TRACKED_SOURCES_FLOOR: usize = 4_096;
 
+mod exchange;
 mod service;
 pub(crate) use service::udp_background_services_from_config;
 mod state;
@@ -32,6 +32,7 @@ struct UdpProxyApp {
     mode: UdpRouteMode,
     upstreams: Arc<[RuntimeUdpUpstream]>,
     weight_total: usize,
+    datagram_timeout: Duration,
     response_timeout: Duration,
     passive_health_ejection: Duration,
     max_datagram_bytes: usize,
@@ -56,14 +57,9 @@ struct UdpProxyApp {
 
 impl UdpProxyApp {
     fn from_config(route: &UdpRouteConfig) -> FluxResult<Self> {
-        if matches!(
-            route.mode,
-            UdpRouteMode::QuicPassThrough | UdpRouteMode::GameProxy
-        ) {
-            return Err(FluxError::InvalidInput(
-                "UDP route mode requires session-affinity runtime support",
-            ));
-        }
+        route
+            .validate()
+            .map_err(|_| FluxError::InvalidInput("invalid UDP route configuration"))?;
         let upstreams = runtime_udp_upstreams(route);
         if upstreams.is_empty() {
             return Err(FluxError::InvalidInput(
@@ -107,6 +103,7 @@ impl UdpProxyApp {
             mode: route.mode,
             upstreams: upstreams.into(),
             weight_total,
+            datagram_timeout: Duration::from_secs(route.datagram_timeout_secs),
             response_timeout: Duration::from_secs(route.response_timeout_secs),
             passive_health_ejection: Duration::from_secs(route.passive_health_ejection_secs),
             max_datagram_bytes: route.max_datagram_bytes,
@@ -173,27 +170,19 @@ impl UdpProxyApp {
         listener_local: SocketAddr,
         source: SocketAddr,
         payload: Vec<u8>,
+        received_at: tokio::time::Instant,
     ) {
         let upstream = self.select_upstream();
-        let result = match self.mode {
-            UdpRouteMode::DnsLoadBalance => {
-                self.forward_request_response(
-                    &downstream,
-                    listener_local,
-                    source,
-                    &payload,
-                    upstream,
-                )
-                .await
-            }
-            UdpRouteMode::SyslogForward => {
-                self.forward_one_way(listener_local, &payload, upstream)
-                    .await
-            }
-            UdpRouteMode::QuicPassThrough | UdpRouteMode::GameProxy => {
-                Err(io::Error::other("unsupported UDP route mode"))
-            }
-        };
+        let result = self
+            .exchange(
+                &downstream,
+                listener_local,
+                source,
+                &payload,
+                upstream,
+                received_at,
+            )
+            .await;
         match result {
             Ok(()) => upstream.record_success(),
             Err(error) => {
@@ -236,80 +225,6 @@ impl UdpProxyApp {
             slot -= upstream.weight;
         }
         0
-    }
-
-    async fn forward_request_response(
-        &self,
-        downstream: &UdpSocket,
-        listener_local: SocketAddr,
-        source: SocketAddr,
-        payload: &[u8],
-        upstream: &RuntimeUdpUpstream,
-    ) -> io::Result<()> {
-        let upstream_socket = self
-            .connected_upstream_socket(listener_local, upstream)
-            .await?;
-        upstream_socket.send(payload).await?;
-        self.record_datagram("upstream", "sent");
-        let mut response = vec![0u8; self.max_datagram_bytes.saturating_add(1)];
-        let response_timeout = self.response_timeout();
-        let len = tokio::time::timeout(response_timeout, upstream_socket.recv(&mut response))
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "UDP upstream response timed out")
-            })??;
-        if len > self.max_datagram_bytes {
-            self.record_drop("oversized_upstream");
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "UDP upstream response exceeded route datagram cap",
-            ));
-        }
-        if !self.allow_response_to_source(source.ip()) {
-            self.record_drop("response_rate_limited");
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "UDP response rate limit exceeded",
-            ));
-        }
-        downstream.send_to(&response[..len], source).await?;
-        self.responses_total.fetch_add(1, Ordering::Relaxed);
-        self.record_datagram("downstream", "sent");
-        Ok(())
-    }
-
-    async fn forward_one_way(
-        &self,
-        listener_local: SocketAddr,
-        payload: &[u8],
-        upstream: &RuntimeUdpUpstream,
-    ) -> io::Result<()> {
-        let upstream_socket = self
-            .connected_upstream_socket(listener_local, upstream)
-            .await?;
-        upstream_socket.send(payload).await?;
-        self.record_datagram("upstream", "sent");
-        Ok(())
-    }
-
-    async fn connected_upstream_socket(
-        &self,
-        listener_local: SocketAddr,
-        upstream: &RuntimeUdpUpstream,
-    ) -> io::Result<UdpSocket> {
-        let bind_addr = upstream_bind_addr(&upstream.authority, listener_local);
-        let socket = UdpSocket::bind(bind_addr).await?;
-        let connect_timeout = self.response_timeout();
-        tokio::time::timeout(connect_timeout, socket.connect(upstream.authority.as_str()))
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "UDP upstream connect timed out")
-            })??;
-        Ok(socket)
-    }
-
-    fn response_timeout(&self) -> Duration {
-        self.response_timeout
     }
 
     fn allow_response_to_source(&self, source: IpAddr) -> bool {

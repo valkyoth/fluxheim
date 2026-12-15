@@ -96,6 +96,7 @@ impl UdpProxyTask {
                 received = socket.recv_from(&mut buffer) => {
                     match received {
                         Ok((len, source)) => {
+                            let received_at = tokio::time::Instant::now();
                             if len > app.max_datagram_bytes {
                                 app.record_drop("oversized_downstream");
                                 app.log_dropped_datagram(
@@ -135,7 +136,7 @@ impl UdpProxyTask {
                             let socket = socket.clone();
                             tokio::spawn(async move {
                                 let _slot = slot;
-                                app.process_datagram(socket, listener_local, source, payload).await;
+                                app.process_datagram(socket, listener_local, source, payload, received_at).await;
                             });
                         }
                         Err(error) => {
