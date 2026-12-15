@@ -427,6 +427,14 @@ impl ServerPlan {
     }
 
     pub fn from_config(config: &Config) -> Result<Self, ServerPlanError> {
+        config
+            .server
+            .process
+            .validate_native_settings()
+            .and_then(|()| config.validate_process_control(false))
+            .map_err(|error| ServerPlanError::UnsupportedProcessSetting {
+                reason: error.to_string(),
+            })?;
         let process = ProcessSpec::from_config(config);
         let upstream_keepalive_pool_size = process.upstream_keepalive_pool_size();
         let certificate_reload_control =

@@ -44,7 +44,6 @@ fn parses_minimal_toml() {
 fn parses_server_process_settings() {
     let root = unique_temp_path("config-process-settings");
     fs::create_dir(&root).unwrap();
-    let error_log = safe_child_path(&root, "error.log");
     let pid_file = safe_child_path(&root, "fluxheim.pid");
     let upgrade_sock = safe_child_path(&root, "fluxheim-upgrade.sock");
     let certificate_reload_sock = safe_child_path(&root, "fluxheim-cert-reload.sock");
@@ -52,19 +51,17 @@ fn parses_server_process_settings() {
         r#"
             [server.process]
             daemon = false
-            error_log = '{}'
             pid_file = '{}'
             upgrade_sock = '{}'
             certificate_reload_sock = '{}'
             threads = 4
-            listener_tasks_per_fd = 2
-            work_stealing = false
+            listener_tasks_per_fd = 1
+            work_stealing = true
             upstream_keepalive_pool_size = 512
-            max_retries = 8
+            max_retries = 16
             grace_period_seconds = 10
             graceful_shutdown_timeout_seconds = 30
             "#,
-        error_log.display(),
         pid_file.display(),
         upgrade_sock.display(),
         certificate_reload_sock.display()
@@ -72,10 +69,7 @@ fn parses_server_process_settings() {
     .unwrap();
 
     assert!(!config.server.process.daemon);
-    assert_eq!(
-        config.server.process.error_log.as_deref(),
-        Some(error_log.as_path())
-    );
+    assert_eq!(config.server.process.error_log, None);
     assert_eq!(config.server.process.pid_file, pid_file);
     assert_eq!(config.server.process.upgrade_sock, upgrade_sock);
     assert_eq!(
@@ -83,10 +77,10 @@ fn parses_server_process_settings() {
         certificate_reload_sock
     );
     assert_eq!(config.server.process.threads, 4);
-    assert_eq!(config.server.process.listener_tasks_per_fd, 2);
-    assert!(!config.server.process.work_stealing);
+    assert_eq!(config.server.process.listener_tasks_per_fd, 1);
+    assert!(config.server.process.work_stealing);
     assert_eq!(config.server.process.upstream_keepalive_pool_size, 512);
-    assert_eq!(config.server.process.max_retries, 8);
+    assert_eq!(config.server.process.max_retries, 16);
     assert_eq!(config.server.process.grace_period_seconds, Some(10));
     assert_eq!(
         config.server.process.graceful_shutdown_timeout_seconds,

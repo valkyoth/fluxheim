@@ -30,6 +30,10 @@ pub enum ConfigError {
     InvalidProcessSetting {
         field: &'static str,
     },
+    UnsupportedProcessSetting {
+        field: &'static str,
+        migration: &'static str,
+    },
     HttpsRedirectWithoutTlsListener,
     InvalidHttpsRedirectStatus {
         status: u16,

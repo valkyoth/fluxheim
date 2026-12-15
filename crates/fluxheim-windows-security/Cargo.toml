@@ -8,11 +8,13 @@ publish = false
 description = "Audited Windows filesystem capability helpers for Fluxheim."
 
 [target.'cfg(windows)'.dependencies]
+socket2 = "0.6.5"
 windows-permissions = "0.2.4"
 windows-sys = { version = "0.61.2", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

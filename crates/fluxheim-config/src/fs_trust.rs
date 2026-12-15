@@ -205,6 +205,24 @@ pub(crate) fn check_config_directory(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+pub fn check_process_directory(path: &Path) -> std::io::Result<()> {
+    let (directory, _) = walk_trusted_directory(path, false)?;
+    let stat = rustix::fs::fstat(&directory)?;
+    if stat.st_uid != rustix::process::geteuid().as_raw() || stat.st_mode & 0o777 != 0o700 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub use windows::check_process_directory;
+
+#[cfg(not(any(windows, unix)))]
+pub fn check_process_directory(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
 fn open_trusted_regular_file(path: &Path, confidential: bool) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, fstat, openat};
     use std::os::fd::AsFd as _;

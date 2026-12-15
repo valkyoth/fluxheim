@@ -8,8 +8,6 @@ pid_file = ".fluxheim-dev/fluxheim.pid"
 upgrade_sock = ".fluxheim-dev/fluxheim-upgrade.sock"
 certificate_reload_sock = ".fluxheim-dev/fluxheim-cert-reload.sock"
 threads = 1
-listener_tasks_per_fd = 1
-work_stealing = true
 
 [admin]
 enabled = false

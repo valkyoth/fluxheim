@@ -7,23 +7,24 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from smoke_service_lifecycle import EXAMPLE, child_environment, prepare
+from smoke_service_lifecycle import EXAMPLE, UNSUPPORTED, child_environment, prepare
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ServiceLifecycleTests(unittest.TestCase):
-    def test_recipe_and_characterization_keep_private_paths(self):
-        for inactive in (False, True):
-            config = tomllib.loads(prepare(EXAMPLE.read_text(), 54321, inactive=inactive))
-            self.assertEqual(config["server"]["listen"], ["127.0.0.1:54321"])
-            process = config["server"]["process"]
-            self.assertEqual(process["graceful_shutdown_timeout_seconds"], 1)
-            for field in ("pid_file", "upgrade_sock", "certificate_reload_sock"):
-                self.assertEqual(Path(process[field]).parent, Path("."))
-            self.assertEqual(process.get("daemon", False), inactive)
-            self.assertFalse(config["cache"]["enabled"])
-            self.assertEqual(config["vhosts"][0]["web"]["root"], "site")
+    def test_recipe_keeps_private_paths_and_supervised_defaults(self):
+        config = tomllib.loads(prepare(EXAMPLE.read_text(), 54321))
+        self.assertEqual(config["server"]["listen"], ["127.0.0.1:54321"])
+        process = config["server"]["process"]
+        self.assertEqual(process["graceful_shutdown_timeout_seconds"], 1)
+        for field in ("pid_file", "upgrade_sock", "certificate_reload_sock"):
+            self.assertEqual(Path(process[field]).parent, Path("."))
+        self.assertFalse(set(UNSUPPORTED) & process.keys())
+        self.assertEqual(set(UNSUPPORTED), {"daemon", "error_log", "listener_tasks_per_fd",
+                                           "work_stealing", "max_retries"})
+        self.assertFalse(config["cache"]["enabled"])
+        self.assertEqual(config["vhosts"][0]["web"]["root"], "site")
 
     def test_listener_and_timeout_drift_rejected(self):
         original = EXAMPLE.read_text()
@@ -45,7 +46,7 @@ class ServiceLifecycleTests(unittest.TestCase):
         source = (ROOT / "crates/fluxheim-config/src/config_server.rs").read_text()
         fields = re.findall(r"pub (\w+):", source.split("pub struct ServerProcessConfig {", 1)[1]
                             .split("\n}", 1)[0])
-        self.assertEqual(len(fields), 12)
+        self.assertEqual(len(fields), 14)
         guide = (ROOT / "docs/guides/service-lifecycle.md").read_text()
         for field in fields:
             self.assertIn(f"| `{field}` |", guide)

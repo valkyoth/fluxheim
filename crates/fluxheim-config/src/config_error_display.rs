@@ -37,6 +37,12 @@ impl Display for ConfigError {
             Self::InvalidProcessSetting { field } => {
                 write!(formatter, "{field} is outside the supported process range")
             }
+            Self::UnsupportedProcessSetting { field, migration } => {
+                write!(
+                    formatter,
+                    "{field} is unsupported by the native server; {migration}"
+                )
+            }
             Self::HttpsRedirectWithoutTlsListener => write!(
                 formatter,
                 "server.https_redirect.enabled requires at least one server.tls_listen address"

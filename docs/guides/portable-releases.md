@@ -134,8 +134,9 @@ documentation, but it is not a native integration promise. In particular:
 - systemd and RPM units are Linux deployment assets;
 - the TCP admin listener is the portable Windows control plane; the local Unix
   operations socket is unavailable and must remain disabled;
-- Unix socket activation, upgrade sockets, and certificate-reload sockets do
-  not yet have Windows service/control-channel replacements;
+- systemd activation and Unix certificate-reload sockets do not have Windows
+  service replacements. The separate [native worker handoff](zero-downtime-upgrades.md#native-worker-handoff)
+  uses a private local socket and Winsock duplication on Windows;
 - managed PHP-FPM process supervision is Unix-only, while external TCP
   FastCGI remains the portable PHP path;
 - launchd and Windows service integration are later platform milestones.

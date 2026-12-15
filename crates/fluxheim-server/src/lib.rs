@@ -229,6 +229,7 @@ pub trait ServerRunner {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServerPlanError {
+    UnsupportedProcessSetting { reason: String },
     InvalidListenerAddress { address: String },
     InvalidProxyProtocolTrustedSource { source: String, reason: String },
 }
@@ -236,6 +237,7 @@ pub enum ServerPlanError {
 impl std::fmt::Display for ServerPlanError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnsupportedProcessSetting { reason } => formatter.write_str(reason),
             Self::InvalidListenerAddress { address } => {
                 write!(formatter, "invalid listener address {address:?}")
             }

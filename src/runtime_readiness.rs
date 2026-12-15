@@ -3,6 +3,29 @@ use std::io;
 use futures::stream::{FuturesUnordered, StreamExt as _};
 use tokio::sync::oneshot;
 
+pub(super) fn reject_unsupported_native_background_tasks(
+    launch_plan: &fluxheim_server::NativeRuntimeLaunchPlan,
+    certificate_reloader_available: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for task in launch_plan.background_tasks() {
+        match task.kind() {
+            fluxheim_runtime::BackgroundTaskKind::LoadBalancerRefresh => {}
+            fluxheim_runtime::BackgroundTaskKind::AcmeRenewal
+            | fluxheim_runtime::BackgroundTaskKind::CertificateReload
+                if !certificate_reloader_available =>
+            {
+                return Err(format!(
+                    "native runtime does not yet support {} background task",
+                    task.name()
+                )
+                .into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct BackgroundReadiness {
     waiters: Vec<(String, oneshot::Receiver<()>)>,
 }

@@ -315,6 +315,9 @@ jobs:
           python3 scripts/smoke_snapshot_examples.py --binary target/debug/fluxheim
           cargo build --locked --no-default-features --features profile-development --bin fluxheim-config-tester
           python3 scripts/smoke_cli_examples.py --binary target/debug/fluxheim --tester target/debug/fluxheim-config-tester
+          python3 scripts/test_service_lifecycle.py
+          python3 scripts/smoke_service_lifecycle.py --tester
+          python3 scripts/smoke_native_handoff.py
           python3 scripts/smoke_log_file_rotation.py --binary target/debug/fluxheim
           python3 scripts/smoke_operational_backpressure.py --binary target/debug/fluxheim
           cargo build --locked --no-default-features --features profile-observability,stream-proxy,udp-proxy --bin fluxheim
@@ -618,6 +621,9 @@ jobs:
           python3 scripts/smoke_snapshot_examples.py --binary target/debug/fluxheim
           cargo build --locked --no-default-features --features profile-development --bin fluxheim-config-tester
           python3 scripts/smoke_cli_examples.py --binary target/debug/fluxheim --tester target/debug/fluxheim-config-tester
+          python3 scripts/test_service_lifecycle.py
+          python3 scripts/smoke_service_lifecycle.py --tester
+          python3 scripts/smoke_native_handoff.py
           python3 scripts/smoke_log_file_rotation.py --binary target/debug/fluxheim
           python3 scripts/smoke_operational_backpressure.py --binary target/debug/fluxheim
           cargo build --locked --no-default-features --features profile-observability,stream-proxy,udp-proxy --bin fluxheim
@@ -771,6 +777,9 @@ jobs:
           python scripts/smoke_snapshot_examples.py --binary target/debug/fluxheim.exe
           cargo build --locked --no-default-features --features profile-development --bin fluxheim-config-tester
           python scripts/smoke_cli_examples.py --binary target/debug/fluxheim.exe --tester target/debug/fluxheim-config-tester.exe
+          python scripts/test_service_lifecycle.py
+          python scripts/smoke_service_lifecycle.py --tester
+          python scripts/smoke_native_handoff.py
           python scripts/smoke_log_file_rotation.py --binary target/debug/fluxheim.exe
 
       - name: Test Windows privacy guide

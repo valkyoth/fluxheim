@@ -308,7 +308,7 @@ The default native paths are:
 | `/var/lib/fluxheim` | ACME/snapshot state when configured there. |
 | `/var/cache/fluxheim` | Cache storage. |
 | `/var/log/fluxheim` | Optional file logs. |
-| `/run/fluxheim` | Runtime sockets, including the enabled certificate reload service. Native PID-file/upgrade-socket settings are currently inactive; see [process options](service-lifecycle.md#process-options). |
+| `/run/fluxheim` | Runtime sockets, including the enabled certificate reload service. Native PID tracking and worker replacement are separate opt-ins requiring a private directory; see [process options](service-lifecycle.md#process-options). |
 
 Keep private keys mode `0600` or stricter and owned by the runtime user when
 Fluxheim reads them directly:

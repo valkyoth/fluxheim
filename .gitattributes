@@ -1,5 +1,8 @@
 vendor/** linguist-vendored
 
+# These first-party capability sources are hashed as bytes on every builder.
+crates/fluxheim-windows-security/src/*.rs text eol=lf
+
 # Prometheus wire-format fixtures must retain LF on Windows checkouts.
 tests/fixtures/observability/*.prom text eol=lf
 

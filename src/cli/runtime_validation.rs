@@ -5,6 +5,10 @@ use crate::config::Config;
 pub fn validate_compiled_module_config(
     config: &Config,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    #[cfg(not(feature = "proxy"))]
+    if config.server.process.write_pid_file || config.server.process.handoff_slot.is_some() {
+        return Err("native process control requires the proxy runtime".into());
+    }
     #[cfg(all(feature = "web", feature = "cache", feature = "php-fpm"))]
     let _ = config;
     #[cfg(not(feature = "web"))]
@@ -119,6 +123,7 @@ fn validate_php_module_absent(config: &Config) -> Result<(), Box<dyn Error + Sen
 pub fn validate_runtime_config(config: &Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     config.validate()?;
     validate_compiled_module_config(config)?;
+    crate::runtime::handoff::validate_install(config)?;
     validate_fips_runtime_config(config)?;
     #[cfg(feature = "web")]
     validate_web_runtime_config(config)?;

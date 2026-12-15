@@ -10,10 +10,7 @@ daemon = false
 pid_file = "/run/fluxheim/fluxheim.pid"
 upgrade_sock = "/run/fluxheim/fluxheim-upgrade.sock"
 threads = 2
-listener_tasks_per_fd = 1
-work_stealing = true
 upstream_keepalive_pool_size = 256
-max_retries = 16
 
 [admin]
 enabled = false

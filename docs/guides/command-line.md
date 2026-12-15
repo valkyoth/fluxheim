@@ -84,6 +84,18 @@ can accompany `process-upgrade`: the comparison succeeded, not the proposed
 hot reload. See [snapshot apply/recovery](config-snapshots.md) for the actual
 authenticated apply workflow and current recovery limitations.
 
+## Switch The Active Worker
+
+```sh
+fluxheim --config /etc/fluxheim/fluxheim.toml upgrade
+```
+
+This is a live command, not a check. It requires an already running [native
+handoff supervisor](zero-downtime-upgrades.md#native-worker-handoff) and a
+configured inactive slot. The supervisor reads its own configuration source.
+Success means the replacement reported ready, not that every old connection
+has finished. Check the service before retrying an unknown outcome.
+
 ## Standalone Configuration Tester
 
 The tester requires `--config` (or `FLUXHEIM_CONFIG`) and never starts the

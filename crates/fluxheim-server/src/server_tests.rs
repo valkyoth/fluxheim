@@ -14,6 +14,58 @@ impl ShutdownView for StaticShutdown {
 
 struct RecordingRunner;
 
+#[test]
+fn native_process_plan_rejects_unsupported_programmatic_settings() {
+    let defaults = Config::default();
+    assert!(ServerPlan::from_config(&defaults).is_ok());
+    for field in [
+        "daemon",
+        "error_log",
+        "listener_tasks_per_fd",
+        "work_stealing",
+        "max_retries",
+    ] {
+        let mut config = defaults.clone();
+        let process = &mut config.server.process;
+        match field {
+            "daemon" => process.daemon = true,
+            "error_log" => process.error_log = Some("unused.log".into()),
+            "listener_tasks_per_fd" => process.listener_tasks_per_fd = 2,
+            "work_stealing" => process.work_stealing = false,
+            _ => process.max_retries = 0,
+        }
+        let error = ServerPlan::from_config(&config).unwrap_err();
+        assert!(matches!(
+            error,
+            ServerPlanError::UnsupportedProcessSetting { .. }
+        ));
+        assert!(error.to_string().contains(field));
+    }
+}
+
+#[test]
+fn native_process_plan_preserves_opt_ins_and_rejects_conflicting_listeners() {
+    let mut config = Config::default();
+    let plan = ServerPlan::from_config(&config).unwrap();
+    assert!(!plan.process().write_pid_file());
+    assert_eq!(plan.process().handoff_slot(), None);
+    let slot = Some(fluxheim_config::HandoffSlot::B);
+    config.server.process.write_pid_file = true;
+    config.server.process.handoff_slot = slot;
+    let base = std::env::current_dir().unwrap();
+    config.server.process.pid_file = base.join("gateway.pid");
+    config.server.process.upgrade_sock = base.join("upgrade.sock");
+    config.server.listen = vec!["127.0.0.1:8080".into()];
+    let plan = ServerPlan::from_config(&config).unwrap();
+    assert!(plan.process().write_pid_file());
+    assert_eq!(plan.process().handoff_slot(), slot);
+    config.admin.enabled = true;
+    assert!(matches!(
+        ServerPlan::from_config(&config),
+        Err(ServerPlanError::UnsupportedProcessSetting { .. })
+    ));
+}
+
 impl ServerRunner for RecordingRunner {
     type Error = &'static str;
 

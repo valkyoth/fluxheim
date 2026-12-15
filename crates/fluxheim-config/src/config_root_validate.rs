@@ -57,6 +57,7 @@ impl Config {
             validate_runtime_paths,
             self.stream.enabled || self.udp.enabled,
         )?;
+        self.validate_process_control(validate_runtime_paths)?;
         self.admin.validate()?;
         self.metrics.validate()?;
         self.tracing.validate()?;

@@ -42,6 +42,108 @@ This drain contract improves normal restarts. Inherited public HTTP/HTTPS TCP
 listeners let an external socket owner remove connection refusal during
 replacement.
 
+## Native Worker Handoff
+
+Use this option to replace the HTTP/HTTPS worker **without changing the
+listening ports**. It works in the foreground on Linux, macOS and Windows
+with local AF_UNIX support. The supervisor owns the public sockets. Workers
+inherit duplicates via descriptor passing on Unix or Winsock duplication on
+Windows. No external load balancer is needed for this particular switch.
+
+### Prepare Two Slots
+
+1. Install the trusted supervisor as `fluxheim` and the initial, compatible
+   server as `fluxheim-worker-a` beside it. Use the same build for both to
+   try this locally. Append `.exe` to each name on Windows. The installer,
+   not the running server, supplies both files. Use a protected binary
+   directory, regular files, and no symlinks, set-ID bits or writable shared
+   directories. Validate packages before installation.
+2. Start with the [local example](../../examples/service-lifecycle/fluxheim.toml)
+   and its `site` directory. Create a private `run` directory beside the
+   TOML file, owned by the service account (Unix mode `0700` or private
+   inherited Windows ACL). Keep the absolute socket path short.
+3. Replace its process table with the following. Both opt-ins are independent.
+   Remove `write_pid_file` to run a handoff without a PID file. Remove
+   `handoff_slot` instead for single-process service.
+
+```toml
+[server.process]
+threads = 2
+write_pid_file = true
+pid_file = "run/fluxheim.pid"
+upgrade_sock = "run/upgrade.sock"
+certificate_reload_sock = "run/reload.sock"
+handoff_slot = "a"
+graceful_shutdown_timeout_seconds = 30
+```
+
+From your installation directory, run as the service account:
+
+```sh
+./fluxheim --config gateway.toml --validate-config
+./fluxheim --config gateway.toml
+```
+
+On Windows use `./fluxheim.exe`. Pass an explicit configuration file or
+directory. Validation checks the selected worker file and control address;
+it does not launch a candidate. The PID belongs to the supervisor and stays
+the same through a successful switch. Leave the adjacent lease files in
+place; see [PID ownership](service-lifecycle.md#track-a-process).
+
+### Switch And Roll Back
+
+Install the next trusted build as `fluxheim-worker-b` in the same directory.
+Use a worker that understands this bootstrap protocol, the same effective
+configuration and the enabled features. Change `handoff_slot` to `"b"` in the
+original source. From another terminal under the same service identity:
+
+```sh
+./fluxheim --config gateway.toml --validate-config
+./fluxheim --config gateway.toml upgrade
+curl --fail -H 'Host: lifecycle.example.test' http://127.0.0.1:8080/
+```
+
+The command sends only the selected slot. The supervisor reads its own
+source again. It rejects a listener, proxy-protocol, trusted-proxy or control
+path change, a duplicate active slot, or a request while another worker is
+draining. During startup the candidate must confirm the same effective
+configuration and prepare its routes, TLS material and background services
+before accepting traffic. The startup handshake has a 30-second limit.
+
+Success means the new worker reported serving. The old worker drains
+established connections without the normal shutdown grace delay; a brief
+overlap is possible. Existing keep-alive requests can still see the previous
+version. Budget enough memory and connections for **both** workers. Their
+memory caches, limits and application state are independent. Drain timeout
+can still interrupt long sessions. The supervisor enforces an additional
+ten-second teardown allowance after the worker's shutdown budget.
+
+- **Declined:** the existing generation remains selected. Correct the
+  candidate, or restore the original configuration before a restart. If a
+  previous worker is still draining, wait until it exits before switching.
+- **Unknown outcome:** a missing acknowledgement does not undo activation.
+  Inspect the logs and probe the live deployment before issuing a new command.
+- **Roll back:** after draining, restore the previous source including slot
+  `"a"` and run the same validation and upgrade commands. Keep the old binary
+  until you have verified the new one. Do not overwrite an active worker.
+- **Worker failure after activation:** the supervisor exits on unexpected
+  loss of the active worker. Configure external restart and monitoring.
+  A retiring worker's failure does not stop the replacement. To replace the
+  supervisor itself, use a separate service manager or fronting layer.
+
+### When To Use Another Supervisor
+
+Handoff requires fixed numeric TCP addresses and nonzero ports. It supports
+public HTTP and HTTPS with stderr logs. Use external certificates and, for
+PHP, externally supervised FastCGI. It excludes admin and metrics listeners,
+local ops sockets, TCP stream and UDP services, automatic ACME, managed PHP,
+disk caching, cache purgers, active backend health checks, persisted pool
+state, file/crash logs and stdout logging. Other process settings that cannot
+be changed live need a restart. For workloads needing shared budgets, a
+separate functional probe **before** cutover, or independent release rollback,
+use an external load balancer. This feature does not switch host-port
+publishing between containers.
+
 ## Native Binary And systemd Design
 
 The supported native design uses systemd socket activation:
@@ -63,8 +165,8 @@ process serving. It is not automatic blue/green deployment.
 A separate two-generation supervisor can keep the old process until the new
 one signals readiness, then ask the old generation to drain. The native upgrade
 smoke below implements that sequence. It is not supplied as a production
-supervisor by the packaged systemd service, nor does Fluxheim's inactive
-`server.process.upgrade_sock` implement it.
+supervisor by the packaged systemd service. The [native option](#native-worker-handoff)
+is separate and requires an explicit slot.
 
 The inherited descriptor environment is part of the trusted process-launch
 boundary. Fluxheim must fail closed on missing, duplicate, unexpected, or

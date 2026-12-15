@@ -65,6 +65,12 @@ pub struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
+    /// Ask the running native supervisor to activate the configured worker slot.
+    #[cfg(feature = "proxy")]
+    Upgrade,
+    #[cfg(feature = "proxy")]
+    #[command(hide = true)]
+    HandoffWorker,
     /// Store the validated effective config as a versioned snapshot.
     Snapshot {
         /// Snapshot store directory.

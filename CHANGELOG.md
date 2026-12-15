@@ -11,6 +11,13 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Add opt-in PID publication (`write_pid_file`) and readiness-gated HTTP/HTTPS
+  worker replacement (`handoff_slot`, `fluxheim upgrade`) on Linux, macOS and
+  Windows. Existing PID and socket paths alone remain inactive. Remove
+  `server.process.error_log`, `daemon = true` and non-default worker-task,
+  work-stealing and process retry overrides before upgrading. See
+  [process settings and migration](docs/guides/service-lifecycle.md).
+
 - Preserve omitted fields in global metrics, tracing, logging, header, GeoIP,
   UDP and nested server configuration fragments. Specify resets explicitly;
   supplied lists and maps in those policies replace earlier collections.

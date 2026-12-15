@@ -3,6 +3,13 @@ use std::error::Error;
 use crate::config::Config;
 
 #[cfg(feature = "proxy")]
+#[path = "handoff/mod.rs"]
+pub(crate) mod handoff;
+#[cfg(feature = "proxy")]
+#[path = "runtime_process_files.rs"]
+mod process_files;
+
+#[cfg(feature = "proxy")]
 #[path = "runtime_background.rs"]
 mod runtime_background;
 #[cfg(all(feature = "proxy", feature = "acme-client"))]
@@ -66,8 +73,26 @@ use runtime_shutdown::{
 };
 #[cfg(feature = "proxy")]
 pub fn run(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
+    run_process(config, None)
+}
+
+#[cfg(feature = "proxy")]
+fn run_process(
+    config: Config,
+    worker: Option<handoff::Worker>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     config.validate()?;
     crate::cli::validate_compiled_module_config(&config)?;
+    if worker.is_some() != config.server.process.handoff_slot.is_some() {
+        return Err(
+            "native handoff requires supervisor startup with a configuration source".into(),
+        );
+    }
+    let _pid = if worker.is_none() {
+        process_files::PidFile::acquire(&config.server.process)?
+    } else {
+        None
+    };
     let _logging = init_logging(&config)?;
     #[cfg(feature = "acme")]
     if fluxheim_acme::reconcile_managed_challenges(&config).is_err() {
@@ -109,7 +134,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         server_plan.native_runtime_target_adapter(),
         fluxheim_server::RuntimeAdapterKind::NativeRuntime
     ) {
-        return run_native_runtime(config, server_plan);
+        return run_native_runtime(config, server_plan, worker);
     }
     let blockers = server_plan
         .native_runtime_cutover_summary()
@@ -128,6 +153,7 @@ const NATIVE_RUNTIME_MAX_BLOCKING_THREADS: usize = 384;
 fn run_native_runtime(
     config: Config,
     server_plan: fluxheim_server::ServerPlan,
+    worker: Option<handoff::Worker>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     log_native_runtime_cutover_summary(&server_plan);
     log_native_runtime_manifest_preview(&server_plan);
@@ -140,13 +166,14 @@ fn run_native_runtime(
         .max_blocking_threads(NATIVE_RUNTIME_MAX_BLOCKING_THREADS)
         .enable_all()
         .build()?;
-    runtime.block_on(run_native_runtime_async(config, server_plan))
+    runtime.block_on(run_native_runtime_async(config, server_plan, worker))
 }
 
 #[cfg(feature = "proxy")]
 async fn run_native_runtime_async(
     config: Config,
     server_plan: fluxheim_server::ServerPlan,
+    mut worker: Option<handoff::Worker>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let launch_plan = server_plan.native_runtime_launch_plan()?;
 
@@ -164,7 +191,14 @@ async fn run_native_runtime_async(
         .service(fluxheim_server::ServiceKind::ProxyHttp)
         .is_some()
     {
-        Some(runtime_socket_activation::bind_native_proxy_runtime(&config, &server_plan).await?)
+        Some(
+            runtime_socket_activation::bind_native_proxy_runtime(
+                &config,
+                &server_plan,
+                worker.as_mut().map(handoff::Worker::take_listeners),
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -375,6 +409,10 @@ async fn run_native_runtime_async(
         }
     }
     let watchdog = supervisor.spawn_critical_watchdog(critical_handles);
+    let control = match worker {
+        Some(worker) => Some(worker.prepared().await?),
+        None => None,
+    };
     let proxy_runtime = native_proxy_runtime.map(|runtime| runtime.start(&supervisor));
     let admin_tasks = admin_runtime
         .map_or_else(runtime_admin::NativeAdminListenerTasks::new, |runtime| {
@@ -397,10 +435,19 @@ async fn run_native_runtime_async(
         return Err(error.into());
     }
     log::info!("native runtime started");
-    wait_native_runtime_shutdown_signal().await;
+    let normal_shutdown = if let Some(control) = control {
+        control.ready()?;
+        tokio::select! {
+            () = wait_native_runtime_shutdown_signal() => true,
+            normal = control.wait() => normal,
+        }
+    } else {
+        wait_native_runtime_shutdown_signal().await;
+        true
+    };
     runtime_readiness::notify_stopping();
 
-    if let Some(grace) = native_runtime_shutdown_grace(launch_plan.process()) {
+    if normal_shutdown && let Some(grace) = native_runtime_shutdown_grace(launch_plan.process()) {
         log::info!(
             "native runtime shutdown signal received; grace period={}s",
             grace.as_secs()
@@ -420,28 +467,7 @@ async fn run_native_runtime_async(
 }
 
 #[cfg(feature = "proxy")]
-fn reject_unsupported_native_background_tasks(
-    launch_plan: &fluxheim_server::NativeRuntimeLaunchPlan,
-    certificate_reloader_available: bool,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    for task in launch_plan.background_tasks() {
-        match task.kind() {
-            fluxheim_runtime::BackgroundTaskKind::LoadBalancerRefresh => {}
-            fluxheim_runtime::BackgroundTaskKind::AcmeRenewal
-            | fluxheim_runtime::BackgroundTaskKind::CertificateReload
-                if !certificate_reloader_available =>
-            {
-                return Err(format!(
-                    "native runtime does not yet support {} background task",
-                    task.name()
-                )
-                .into());
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
+use runtime_readiness::reject_unsupported_native_background_tasks;
 
 #[cfg(all(
     feature = "proxy",

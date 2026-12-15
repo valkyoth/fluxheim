@@ -499,7 +499,6 @@ trusted_proxies = []
 pid_file = "$originTlsRuntimeToml/fluxheim.pid"
 upgrade_sock = "$originTlsRuntimeToml/fluxheim-upgrade.sock"
 certificate_reload_sock = "$originTlsRuntimeToml/fluxheim-cert-reload.sock"
-max_retries = 1
 
 [logging]
 level = "warn"
@@ -545,7 +544,6 @@ pid_file = "$runtimeToml/fluxheim.pid"
 upgrade_sock = "$runtimeToml/fluxheim-upgrade.sock"
 certificate_reload_sock = "$runtimeToml/fluxheim-cert-reload.sock"
 graceful_shutdown_timeout_seconds = 5
-max_retries = 1
 
 [admin]
 enabled = true

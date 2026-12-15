@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     AccessLoggingConfig, ByteSize, CorsPolicyConfig, CrossOriginEmbedderPolicy,
     CrossOriginOpenerPolicy, CrossOriginResourcePolicy, ForwardedClientIpHeaderMode, GeoIpConfig,
-    GeoIpDatabaseConfig, HeaderOperationsConfig, HeaderPolicyConfig, HeaderValues,
+    GeoIpDatabaseConfig, HandoffSlot, HeaderOperationsConfig, HeaderPolicyConfig, HeaderValues,
     HostRoutingConfig, HttpsRedirectConfig, LoggingConfig, LoggingFileConfig, LoggingFormat,
     LoggingLevel, LoggingTarget, MetricsConfig, MetricsOtlpExportConfig, OtlpTraceExportConfig,
     PermittedCrossDomainPolicies, RequestHeaderPolicyConfig, ResponseHardeningConfig,
@@ -66,6 +66,7 @@ policy_fragment!(LimitsFragment => ServerLimitsConfig {
 
 policy_fragment!(ProcessFragment => ServerProcessConfig {
     values {
+        write_pid_file: bool,
         daemon: bool,
         pid_file: PathBuf,
         upgrade_sock: PathBuf,
@@ -77,6 +78,7 @@ policy_fragment!(ProcessFragment => ServerProcessConfig {
         max_retries: usize,
     }
     optional {
+        handoff_slot: HandoffSlot,
         error_log: PathBuf,
         grace_period_seconds: u64,
         graceful_shutdown_timeout_seconds: u64,

@@ -17,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 mod file_mutation;
+pub mod listener;
 mod path_handles;
 mod relative_open;
 /// Inspect the directory entry itself, not the target of a reparse point.

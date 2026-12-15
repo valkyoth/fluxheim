@@ -109,18 +109,14 @@ max_request_body_bytes = "16MiB"
 max_buffered_request_body_bytes = "1GiB"
 
 [server.process]
-# Legacy accepted fields below do not implement daemon/PID/upgrade/log behavior.
+# Fluxheim runs in the foreground. Use [logging.file] for managed logs.
 # See the service lifecycle guide before relying on any process setting.
 daemon = false
-# Use [logging.file] instead of the inactive error_log field.
 pid_file = "/run/fluxheim/fluxheim.pid"
 upgrade_sock = "/run/fluxheim/fluxheim-upgrade.sock"
 certificate_reload_sock = "/run/fluxheim/fluxheim-cert-reload.sock"
 threads = 1
-listener_tasks_per_fd = 1
-work_stealing = true
 upstream_keepalive_pool_size = 128
-max_retries = 16
 grace_period_seconds = 10
 graceful_shutdown_timeout_seconds = 30
 
@@ -205,10 +201,10 @@ Notes:
   LOCAL/UNSPEC frames, skips bounded TLV payloads, and rejects unsupported
   address families, oversized v1/v2 input, or a v2 payload whose byte length
   differs from the frame header.
-- `[server.process]` is retained in the process plan. Not every field is wired
-  to the native runtime: `daemon`, `error_log`, `pid_file`, `upgrade_sock`,
-  `listener_tasks_per_fd`, `work_stealing` and `max_retries` are currently
-  inactive. See [all process settings](../guides/service-lifecycle.md#process-options)
+- `[server.process]` rejects `daemon = true`, `error_log` and non-default
+  `listener_tasks_per_fd`, `work_stealing` and `max_retries` values. Use
+  `[logging.file]` for logs and `[proxy.load_balance.retry]` for HTTP retries.
+  See [all process settings](../guides/service-lifecycle.md#process-options)
   for defaults, limits and supported alternatives. Process-plan changes require
   a process upgrade, not a live snapshot reload. `threads` controls Tokio async
   workers, not total process threads or admission limits.
@@ -219,8 +215,12 @@ Notes:
   effective 30-second timeout. This is not a whole-process exit deadline; allow
   teardown headroom beyond grace plus drain in the supervisor stop timeout.
   The shipped systemd budget currently needs an override.
-- `pid_file`, `upgrade_sock`, `certificate_reload_sock`, and optional
-  `error_log` must not contain parent traversal, must not be below symlinked
+- Set `write_pid_file = true` for [PID publication](../guides/service-lifecycle.md#track-a-process)
+  or `handoff_slot = "a"` / `"b"` for [worker replacement](../guides/zero-downtime-upgrades.md#native-worker-handoff).
+  Both are off by default. A path alone does not opt in. Active controls use a
+  private service directory and simple `.pid` / `.sock` names.
+- `pid_file`, `upgrade_sock` and `certificate_reload_sock`
+  must not contain parent traversal, must not be below symlinked
   existing parent directories, and on Unix must not use a group- or
   world-writable existing parent such as `/tmp`. Use a dedicated runtime
   directory such as `/run/fluxheim`.

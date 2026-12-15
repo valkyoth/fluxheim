@@ -29,9 +29,9 @@ See [configuration loading](configuration.md) before splitting it into files.
 ## Process Options
 
 Every current `[server.process]` field is listed below. These are process-wide
-settings, not per-vhost limits. Validating a field does not mean the native
-runtime implements its requested behavior: the inactive fields are explicitly
-marked. **Current limitation:** tracks this mismatch in the local follow-up.
+settings, not per-vhost limits. Use the supported controls directly. Old
+configuration files can still name the fixed defaults, but changing those
+defaults is rejected rather than silently ignored.
 
 | Setting | Default / accepted values | Actual native behavior |
 | --- | --- | --- |
@@ -40,19 +40,71 @@ marked. **Current limitation:** tracks this mismatch in the local follow-up.
 | `grace_period_seconds` | Omitted; positive integer seconds when set | Wait before asking listeners/background services to stop. New requests can still arrive during this delay. Omit it for no delay; `0` is rejected. |
 | `graceful_shutdown_timeout_seconds` | Omitted means effective `30`; positive integer seconds when set | Bounds the tracked async task drain after the grace delay. Ongoing work is aborted on timeout. It is not a total process-exit deadline. |
 | `certificate_reload_sock` | `/run/fluxheim/fluxheim-cert-reload.sock`; nonempty safe path | Unix ACME certificate-reload endpoint when that service is enabled. Not an HTTP socket or general config-reload endpoint. Windows does not provide this Unix endpoint. |
-| `daemon` | `false`; boolean | Accepted but inactive: even `true` keeps the native process in the foreground. Use your supervisor. |
-| `error_log` | Omitted; optional safe path | Accepted but inactive. Use `[logging]` / `[logging.file]`, not this field, for output. |
-| `pid_file` | `/run/fluxheim/fluxheim.pid`; nonempty safe path | Validated and retained, but the native runtime does not create a PID file. Use the supervisor's process identity. |
-| `upgrade_sock` | `/run/fluxheim/fluxheim-upgrade.sock`; nonempty safe path | Validated and retained, but no native upgrade socket is opened. It cannot trigger a handoff. |
-| `listener_tasks_per_fd` | `1`; integer `1..1024` | Accepted but inactive; does not change the native accept-task count. |
-| `work_stealing` | `true`; boolean | Accepted but inactive; setting `false` does not reconfigure Tokio's scheduler. |
-| `max_retries` | `16`; integer `0..1024` | Accepted but inactive in the native request path. Not an enforced origin retry limit. The separate [load-balancer retry finding](load-balancer.md) also remains open. |
+| `daemon` | `false` only | Run in the foreground. Configure the service manager to start and restart Fluxheim. |
+| `error_log` | Must be omitted | Use `[logging]` or `[logging.file]` as shown below. |
+| `write_pid_file` | `false`; boolean | When true, publish the foreground PID on startup. It is the stable supervisor PID when handoff is active. |
+| `pid_file` | `/run/fluxheim/fluxheim.pid`; safe path | Active only with `write_pid_file = true`. Use a private directory and a simple name ending in `.pid`. |
+| `handoff_slot` | Omitted; `"a"` or `"b"` | Select a preinstalled HTTP/HTTPS worker. Omit for a single foreground server. See [native handoff](zero-downtime-upgrades.md#native-worker-handoff). |
+| `upgrade_sock` | `/run/fluxheim/fluxheim-upgrade.sock`; safe path | Only with a slot selected: private local control socket for the `upgrade` command, not the admin API. Use a short path ending in `.sock`. |
+| `listener_tasks_per_fd` | `1` only | The native accept loop is not configurable. |
+| `work_stealing` | `true` only | The runtime controls worker scheduling. |
+| `max_retries` | `16` only, for compatibility | Does not enable retries or set an origin retry limit. Configure [HTTP retries](load-balancer.md) in the proxy policy. |
 
-Keep the inactive settings at defaults except for safe path overrides needed
-by your deployment. Paths are still checked even when no file/socket is created;
+Naming a path alone never activates either feature. Paths are still checked even when no file/socket is created;
 an unsafe PID path can therefore fail validation. Relative paths use the defining
 configuration file's directory, not the working directory. These fields do not
 create missing runtime directories or relax filesystem ownership requirements.
+
+### Track A Process
+
+Prefer the supervisor's process identity when available. If an external tool
+needs a numeric PID, merge these keys into your existing process table:
+
+```toml
+[server.process]
+write_pid_file = true
+pid_file = "run/gateway.pid"
+```
+
+Create `run` next to the configuration first. Use a local, service-owned
+directory (mode `0700` on Unix, a private, inheritable ACL on Windows), not
+shared temporary storage. Use simple ASCII filenames starting with a letter
+or digit, followed by letters, digits, dots, underscores or hyphens, at most
+100 bytes including the suffix. Socket paths also have a platform length limit.
+
+Fluxheim writes its decimal PID and a newline; **this is not readiness**.
+Startup refuses an unrelated existing PID file or a second owner. A normal
+exit removes its own file. The adjacent `.fluxheim.lock` file stays in
+place so all instances lock the same file. After a forced exit a matching
+record can be reclaimed on restart. If a file was changed, or a publication
+was interrupted, stop all users of the path, verify the owner and contents,
+then quarantine mismatched files before restarting. Never signal a process
+based only on a stale number or remove a lease while a service is running.
+
+### Migrating Legacy Settings
+
+For 1.9, remove `error_log` and any tuning overrides that differ from the
+fixed values above. These checks apply to the server, config tester (even with
+`--no-runtime-paths`) and saved snapshots. Validate configuration before
+replacing the running binary. If a previously saved snapshot contains an
+unsupported value, correct the source and publish a new snapshot; do not edit
+a signed snapshot in place. Certificate-only ACME commands still check their
+own configuration and the certificate reload endpoint independently.
+
+For a file instead of the supervisor's standard error stream, prepare a private
+log directory and use [managed logging](logging.md):
+
+```toml
+[logging.file]
+enabled = true
+path = "/var/log/fluxheim/events.log"
+append = true
+```
+
+For HTTP origin retries, use a build with load balancing and set an explicit
+per-pool budget. Do not copy the legacy value of 16 into the proxy policy.
+See the [retry recipe](../../examples/load-balancer/retry-contract.toml) for
+a complete policy and its separate attempt and time limits.
 
 The runtime also has a fixed maximum of 384 Tokio blocking threads; this is not
 a TOML tuning option. Additional components can have their own workers. Use
@@ -120,13 +172,14 @@ For replacement, see [zero-downtime upgrades](zero-downtime-upgrades.md).
 Ordinary `systemctl restart` stops the old service before starting its
 replacement. A persistent socket can queue new connections during the gap, but
 does not preserve old connections or provide automatic old-generation rollback.
-Readiness-gated overlap needs a separate supervisor/fronting layer, independent
-generation paths and a tested state-sharing policy.
+For eligible HTTP/HTTPS-only services, opt in to [native worker
+handoff](zero-downtime-upgrades.md#native-worker-handoff). Other deployments
+need a separate supervisor or fronting layer and independent generation paths.
 
 Use the [admin/snapshot workflow](config-snapshots.md) for documented live config
 changes and [ACME](acme.md) for certificate activation. Do not assume every
-process field can be changed live or use the inactive `upgrade_sock` as a reload
-API. Partial `[server.process]` fragments retain omitted paths and settings in
+process field can be changed live. The upgrade socket is only for worker
+replacement, never snapshot reload. Partial `[server.process]` fragments retain omitted paths and settings in
 1.9. Keep the table in one authoritative fragment during a mixed-version rollout.
 
 ## Reproduce The Checks
@@ -135,13 +188,17 @@ API. Partial `[server.process]` fragments retain omitted paths and settings in
 python3 scripts/test_service_lifecycle.py
 cargo build --locked --no-default-features --features profile-static-site
 python3 scripts/smoke_service_lifecycle.py
+cargo build --locked --no-default-features --features profile-development --bin fluxheim
+python3 scripts/smoke_native_handoff.py
 sh scripts/smoke_systemd_socket_activation.sh
 sh scripts/smoke_zero_downtime_upgrade.sh
 ```
 
-The lifecycle smoke is Linux-only and runs the trusted local binary with private
-fixtures, loopback HTTP and bounded child cleanup. It checks readiness/stopping,
-grace-period requests, established-connection drain, timeout termination and
-inactive path/daemon settings. The activation and handoff smokes emulate the
-supervisor; they do not test an installed systemd unit. No new native macOS or
-Windows shutdown qualification is implied by these Linux results.
+Add `--tester` when `target/debug/fluxheim-config-tester` is available. The
+smoke checks the supported defaults and individual invalid overrides on all
+platforms. On Linux and macOS it also tests signals, grace-period requests,
+established-connection drain and timeout termination. Linux checks readiness
+and stopping notifications. The native handoff smoke uses a real supervisor,
+two worker binaries, HTTP and HTTPS. The shell smokes emulate a separate
+supervisor, not an installed unit. The [native Windows smoke](../../scripts/smoke_windows_native.ps1)
+uses a dedicated console for CTRL_BREAK.

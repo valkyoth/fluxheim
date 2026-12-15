@@ -120,7 +120,6 @@ trusted_proxies = []
 pid_file = "$runtimeToml/fluxheim.pid"
 upgrade_sock = "$runtimeToml/fluxheim-upgrade.sock"
 certificate_reload_sock = "$runtimeToml/fluxheim-cert-reload.sock"
-max_retries = 1
 graceful_shutdown_timeout_seconds = 5
 
 [logging]

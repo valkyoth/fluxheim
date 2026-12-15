@@ -199,7 +199,6 @@ fn nested_server_fragments_preserve_paths_and_accept_explicit_defaults() {
 [server.process]
 threads = 3
 work_stealing = false
-error_log = "operator.log"
 pid_file = "early.pid"
 certificate_reload_sock = "early.sock"
 grace_period_seconds = 22
@@ -226,7 +225,7 @@ max_request_headers = 100
 "#,
     );
     let process = &cfg.server.process;
-    assert_eq!(process.error_log, Some(dir.child("operator.log")));
+    assert_eq!(process.error_log, None);
     assert_eq!(process.certificate_reload_sock, dir.child("early.sock"));
     assert_eq!(process.pid_file, dir.child("conf.d/override.pid"));
     assert_eq!(process.upgrade_sock, dir.child("conf.d/later.sock"));

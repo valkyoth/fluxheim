@@ -22,6 +22,21 @@ pub fn existing_path_or_parent_has_insecure_write_permissions(
     existing_path_has_insecure_write_permissions(path)
 }
 
+pub fn check_process_directory(path: &Path) -> std::io::Result<()> {
+    let opened = fluxheim_windows_security::inspect_absolute_path(&absolute_path(path)?)?;
+    if !opened.target_exists()
+        || !opened.target()?.metadata()?.is_dir()
+        || retained_handles_have_insecure_permissions(
+            opened.handles(),
+            InspectedPathRole::CreationParent,
+            TrustPolicy::ConfidentialSecret,
+        )?
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 pub fn opened_file_has_insecure_owner_or_write_permissions(
     file: &std::fs::File,
 ) -> std::io::Result<bool> {

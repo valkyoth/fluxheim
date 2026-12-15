@@ -169,7 +169,7 @@ fn resolves_relative_server_process_paths_from_config_file() {
         dir.child("fluxheim.toml"),
         r#"
             [server.process]
-            error_log = "logs/error.log"
+            certificate_reload_sock = "run/certificate.sock"
             pid_file = "run/fluxheim.pid"
             upgrade_sock = "run/fluxheim-upgrade.sock"
             "#,
@@ -179,8 +179,8 @@ fn resolves_relative_server_process_paths_from_config_file() {
     let config = Config::load(Some(&dir.child("fluxheim.toml"))).unwrap();
 
     assert_eq!(
-        config.server.process.error_log,
-        Some(dir.child("logs/error.log"))
+        config.server.process.certificate_reload_sock,
+        dir.child("run/certificate.sock")
     );
     assert_eq!(
         config.server.process.pid_file,

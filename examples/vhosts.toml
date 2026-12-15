@@ -17,14 +17,10 @@ max_request_body_bytes = "16MiB"
 
 [server.process]
 daemon = false
-# error_log = "/run/fluxheim/error.log"
 pid_file = "/run/fluxheim/fluxheim.pid"
 upgrade_sock = "/run/fluxheim/fluxheim-upgrade.sock"
 threads = 1
-listener_tasks_per_fd = 1
-work_stealing = true
 upstream_keepalive_pool_size = 128
-max_retries = 16
 
 [logging]
 level = "info"

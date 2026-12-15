@@ -103,7 +103,7 @@ pub(crate) fn native_load_balancer_from_config(
     let Some((name, vhost, route)) = scope else {
         return Ok(None);
     };
-    if !native_load_balancer_pool_configured(proxy) {
+    if !proxy.has_load_balancer_pool() {
         return Ok(None);
     }
     if proxy.load_balance.health_check.enabled || proxy_uses_dynamic_upstream_discovery(proxy) {
@@ -122,7 +122,7 @@ pub(crate) fn proxy_requires_advanced_load_balancer(
     proxy: &fluxheim_config::ProxyConfig,
     native_load_balancer_enabled: bool,
 ) -> bool {
-    if !native_load_balancer_pool_configured(proxy) {
+    if !proxy.has_load_balancer_pool() {
         return false;
     }
     if native_load_balancer_enabled {
@@ -168,13 +168,6 @@ pub(crate) fn proxy_requires_advanced_upstream_transport(
 
 pub(crate) fn native_http1_static_failover_method_allowed(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
-}
-
-fn native_load_balancer_pool_configured(proxy: &fluxheim_config::ProxyConfig) -> bool {
-    proxy.upstreams.len() >= 2
-        || proxy.upstreams_file.is_some()
-        || proxy.upstreams_http_url.is_some()
-        || proxy.upstream_dns_refresh_secs.is_some()
 }
 
 fn native_static_load_balance_config_supported(

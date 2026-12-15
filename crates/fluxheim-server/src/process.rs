@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use fluxheim_config::Config;
+use fluxheim_config::{Config, HandoffSlot};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessSpec {
+    write_pid_file: bool,
+    handoff_slot: Option<HandoffSlot>,
     daemon: bool,
     error_log: Option<PathBuf>,
     pid_file: PathBuf,
@@ -21,6 +23,8 @@ pub struct ProcessSpec {
 impl Default for ProcessSpec {
     fn default() -> Self {
         Self {
+            write_pid_file: false,
+            handoff_slot: None,
             daemon: false,
             error_log: None,
             pid_file: PathBuf::from("/run/fluxheim/fluxheim.pid"),
@@ -41,6 +45,8 @@ impl ProcessSpec {
     pub(crate) fn from_config(config: &Config) -> Self {
         let process = &config.server.process;
         Self {
+            write_pid_file: process.write_pid_file,
+            handoff_slot: process.handoff_slot,
             daemon: process.daemon,
             error_log: process.error_log.clone(),
             pid_file: process.pid_file.clone(),
@@ -56,12 +62,22 @@ impl ProcessSpec {
         }
     }
 
+    /// Compatibility value only. Non-default requests are rejected at plan construction.
     pub const fn daemon(&self) -> bool {
         self.daemon
     }
 
+    /// Compatibility value only. Non-default requests are rejected at plan construction.
     pub fn error_log(&self) -> Option<&Path> {
         self.error_log.as_deref()
+    }
+
+    pub const fn write_pid_file(&self) -> bool {
+        self.write_pid_file
+    }
+
+    pub const fn handoff_slot(&self) -> Option<HandoffSlot> {
+        self.handoff_slot
     }
 
     pub fn pid_file(&self) -> &Path {
@@ -80,10 +96,12 @@ impl ProcessSpec {
         self.threads
     }
 
+    /// Compatibility value only. Non-default requests are rejected at plan construction.
     pub const fn listener_tasks_per_fd(&self) -> usize {
         self.listener_tasks_per_fd
     }
 
+    /// Compatibility value only. Non-default requests are rejected at plan construction.
     pub const fn work_stealing(&self) -> bool {
         self.work_stealing
     }
@@ -92,6 +110,7 @@ impl ProcessSpec {
         self.upstream_keepalive_pool_size
     }
 
+    /// Compatibility value only. Non-default requests are rejected at plan construction.
     pub const fn max_retries(&self) -> usize {
         self.max_retries
     }

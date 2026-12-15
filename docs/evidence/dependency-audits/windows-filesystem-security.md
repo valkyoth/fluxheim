@@ -52,16 +52,34 @@ account. Any change to that value requires a fresh ACL-policy review.
 `crates/fluxheim-windows-security` is the only first-party crate permitted to
 use unsafe Rust for handle-relative Windows path traversal and mutation. The
 reviewed source digest is
-`8c79684b74e086eeb0533c9fd2cebac33fdca2f0e20d304c4dc2caa41416b5bc`.
+`90c12bc95f7d168c7d1b63b3fb727ad8878960ebde0f369c950c9ac127302223`.
 It covers, in this order, each UTF-8 path, a NUL delimiter, the complete file,
 and another NUL delimiter for:
 
 - `crates/fluxheim-windows-security/src/lib.rs`;
-- `crates/fluxheim-windows-security/src/file_mutation.rs`; and
-- `crates/fluxheim-windows-security/src/path_handles.rs`; and
-- `crates/fluxheim-windows-security/src/relative_open.rs`.
+- `crates/fluxheim-windows-security/src/file_mutation.rs`;
+- `crates/fluxheim-windows-security/src/path_handles.rs`;
+- `crates/fluxheim-windows-security/src/relative_open.rs`; and
+- `crates/fluxheim-windows-security/src/listener.rs`.
 
 First-party unsafe operations and their reviewed invariants are:
+
+- The optional foreground handoff supervisor passes the PID of the child it
+  just started to [WSADuplicateSocketW](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaduplicatesocketw).
+  It borrows a live listener and supplies a fully initialized, aligned
+  `WSAPROTOCOL_INFOW`. Only the private child pipe carries this record. The
+  public upgrade command cannot supply protocol records, PIDs or binary paths.
+  The compile-time layout assertion checks the sum of all fixed-width
+  integer fields (628 bytes, no pointers or padding). The receiver validates
+  the address family, TCP stream type, protocol chain and terminated name.
+- [WSASocketW](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketw)
+  receives the local aligned record, after Winsock initialization. An invalid
+  socket takes the immediate last-error path; a valid socket transfers
+  exactly once to a non-inheritable, overlapped `TcpListener`. The two
+  `getsockopt` outputs are initialized and sized for `SO_ACCEPTCONN`; both
+  the returned length and listening flag are checked. The worker checks the
+  configured local address before activation. Rust drops rejected listeners.
+  Native tests cover original-handle closure and a live two-listener switch.
 
 - The ACME socket probe uses `FindFirstFileW` on the fixed socket name in
   the private publication directory. The UTF-16 input is NUL-terminated;

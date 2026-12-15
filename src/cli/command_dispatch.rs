@@ -18,6 +18,10 @@ pub(super) fn run_command(
     config_path: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     match command {
+        #[cfg(feature = "proxy")]
+        CliCommand::Upgrade => crate::runtime::handoff::upgrade(Config::load(config_path)?),
+        #[cfg(feature = "proxy")]
+        CliCommand::HandoffWorker => crate::runtime::handoff::worker(Config::load(config_path)?),
         CliCommand::Snapshot {
             store,
             integrity_key_file,

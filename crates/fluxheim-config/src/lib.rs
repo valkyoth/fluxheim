@@ -60,6 +60,7 @@ pub mod config_php_preset;
 mod config_php_types;
 pub mod config_php_validation;
 mod config_policy_fragment;
+mod config_process_control;
 pub mod config_proxy;
 pub mod config_proxy_auth;
 pub mod config_proxy_discovery;

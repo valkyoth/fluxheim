@@ -13,10 +13,7 @@ daemon = false
 pid_file = "/run/fluxheim/fluxheim-privacy.pid"
 upgrade_sock = "/run/fluxheim/fluxheim-privacy-upgrade.sock"
 threads = 1
-listener_tasks_per_fd = 1
-work_stealing = true
 upstream_keepalive_pool_size = 128
-max_retries = 16
 
 [admin]
 enabled = false

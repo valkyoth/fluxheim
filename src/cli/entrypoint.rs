@@ -21,6 +21,17 @@ where
     let cli = Cli::parse_from(args);
 
     if let Some(command) = &cli.command {
+        #[cfg(feature = "proxy")]
+        if matches!(
+            command,
+            super::CliCommand::Upgrade | super::CliCommand::HandoffWorker
+        ) && (cli.check_config
+            || cli.validate_config
+            || cli.check_tls_storage
+            || cli.reload_from.is_some())
+        {
+            return Err("handoff cannot be combined with inspection options".into());
+        }
         return run_command(command, cli.config.as_deref());
     }
 
@@ -63,5 +74,9 @@ where
         return check_tls_storage(&config);
     }
 
+    #[cfg(feature = "proxy")]
+    if config.server.process.handoff_slot.is_some() {
+        return crate::runtime::handoff::run(config, cli.config.as_deref());
+    }
     crate::runtime::run(config)
 }

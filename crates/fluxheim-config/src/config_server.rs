@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{ByteSize, ConfigError, validate_config_list_len};
 use crate::config_net::{trusted_proxy_ipv6_prefix_broader_than_32, valid_trusted_proxy};
-use crate::config_path::{validate_optional_process_path, validate_required_process_path};
+use crate::config_path::validate_required_process_path;
 use crate::config_policy_fragment::{
     HostRoutingFragment, LimitsFragment, ProcessFragment, RedirectFragment,
 };
@@ -262,6 +262,10 @@ impl HttpsRedirectConfig {
 #[serde(deny_unknown_fields)]
 pub struct ServerProcessConfig {
     #[serde(default)]
+    pub write_pid_file: bool,
+    #[serde(default)]
+    pub handoff_slot: Option<HandoffSlot>,
+    #[serde(default)]
     pub daemon: bool,
     #[serde(default)]
     pub error_log: Option<PathBuf>,
@@ -290,6 +294,8 @@ pub struct ServerProcessConfig {
 impl Default for ServerProcessConfig {
     fn default() -> Self {
         Self {
+            write_pid_file: false,
+            handoff_slot: None,
             daemon: false,
             error_log: None,
             pid_file: default_process_pid_file(),
@@ -306,15 +312,59 @@ impl Default for ServerProcessConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoffSlot {
+    A,
+    B,
+}
+
 impl ServerProcessConfig {
+    /// Also used by callers constructing a native server plan without a file loader.
+    pub fn validate_native_settings(&self) -> Result<(), ConfigError> {
+        let (field, migration) = if self.daemon {
+            (
+                "server.process.daemon",
+                "run in the foreground under a supervisor",
+            )
+        } else if self.error_log.is_some() {
+            (
+                "server.process.error_log",
+                "remove it and configure [logging] or [logging.file]",
+            )
+        } else if self.listener_tasks_per_fd != default_process_listener_tasks_per_fd() {
+            (
+                "server.process.listener_tasks_per_fd",
+                "remove it; the native accept loop is not configurable",
+            )
+        } else if !self.work_stealing {
+            (
+                "server.process.work_stealing",
+                "remove it; the runtime manages scheduling",
+            )
+        } else if self.max_retries != default_process_max_retries() {
+            (
+                "server.process.max_retries",
+                "remove it; configure HTTP retries in [proxy.load_balance.retry]",
+            )
+        } else {
+            return Ok(());
+        };
+        Err(ConfigError::UnsupportedProcessSetting { field, migration })
+    }
+
     fn validate_with_runtime_path_validation(
         &self,
         validate_runtime_paths: bool,
     ) -> Result<(), ConfigError> {
+        self.validate_native_settings()?;
         if validate_runtime_paths {
-            validate_optional_process_path("server.process.error_log", self.error_log.as_deref())?;
             validate_required_process_path("server.process.pid_file", &self.pid_file)?;
-            validate_required_process_path("server.process.upgrade_sock", &self.upgrade_sock)?;
+            // An active Windows AF_UNIX socket is a reparse point. Validate
+            // its private directory here and its socket type at bind/connect.
+            if self.handoff_slot.is_none() {
+                validate_required_process_path("server.process.upgrade_sock", &self.upgrade_sock)?;
+            }
             validate_required_process_path(
                 "server.process.certificate_reload_sock",
                 &self.certificate_reload_sock,
@@ -322,18 +372,11 @@ impl ServerProcessConfig {
         }
         validate_process_usize("server.process.threads", self.threads, 1, 1024)?;
         validate_process_usize(
-            "server.process.listener_tasks_per_fd",
-            self.listener_tasks_per_fd,
-            1,
-            1024,
-        )?;
-        validate_process_usize(
             "server.process.upstream_keepalive_pool_size",
             self.upstream_keepalive_pool_size,
             1,
             MAX_PROCESS_UPSTREAM_KEEPALIVE_POOL_SIZE,
         )?;
-        validate_process_usize("server.process.max_retries", self.max_retries, 0, 1024)?;
         validate_process_optional_duration(
             "server.process.grace_period_seconds",
             self.grace_period_seconds,

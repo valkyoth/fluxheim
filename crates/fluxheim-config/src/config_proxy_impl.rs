@@ -193,6 +193,13 @@ impl ProxyConfig {
         }
     }
 
+    pub fn has_load_balancer_pool(&self) -> bool {
+        self.upstreams.len() >= 2
+            || self.upstreams_file.is_some()
+            || self.upstreams_http_url.is_some()
+            || self.upstream_dns_refresh_secs.is_some()
+    }
+
     pub fn has_configured_upstream(&self) -> bool {
         self.upstream.is_some()
             || !self.upstreams.is_empty()

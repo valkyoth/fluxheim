@@ -110,7 +110,7 @@ pub use crate::config_route::{
     GrpcRouteConfig, RouteConfig, RouteRedirectConfig, VhostRedirectConfig,
 };
 pub use crate::config_server::{
-    DownstreamProxyProtocol, HostRoutingConfig, HttpsRedirectConfig, ServerConfig,
+    DownstreamProxyProtocol, HandoffSlot, HostRoutingConfig, HttpsRedirectConfig, ServerConfig,
     ServerLimitsConfig, ServerProcessConfig,
 };
 #[cfg(test)]

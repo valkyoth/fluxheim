@@ -8,8 +8,13 @@ const MAX_SYSTEMD_LISTENERS: usize = 128;
 pub(super) async fn bind_native_proxy_runtime(
     config: &crate::config::Config,
     plan: &fluxheim_server::ServerPlan,
+    handoff: Option<Vec<TcpListener>>,
 ) -> Result<fluxheim_server::NativeHttp1ProxyRuntime, Box<dyn Error + Send + Sync>> {
-    match take_systemd_tcp_listeners()? {
+    let inherited = match handoff {
+        Some(listeners) => Some(listeners),
+        None => take_systemd_tcp_listeners()?,
+    };
+    match inherited {
         Some(listeners) => Ok(
             fluxheim_server::NativeHttp1ProxyRuntime::bind_from_config_with_inherited_listeners(
                 config, plan, listeners,
