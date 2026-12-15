@@ -63,6 +63,9 @@ mod php_body;
 #[cfg(feature = "php-fpm")]
 #[path = "native_http1_route_proxy_tests/php_cache.rs"]
 mod php_cache;
+#[cfg(feature = "php-fpm")]
+#[path = "native_http1_route_proxy_tests/php_deadlines.rs"]
+mod php_deadlines;
 #[path = "native_http1_route_proxy_tests/php_fpm.rs"]
 mod php_fpm_tests;
 #[cfg(feature = "php-fpm")]

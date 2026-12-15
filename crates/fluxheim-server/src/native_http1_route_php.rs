@@ -15,8 +15,8 @@ mod offload_tests;
 mod paths;
 
 use crate::native_http1_php::{
-    NativePhpRequestPlan, NativePhpResponsePlan, NativePhpScriptResolve, native_php_execute_fpm,
-    native_php_request_body, native_php_request_plan,
+    NativePhpRequestPlan, NativePhpResponsePlan, NativePhpScriptResolve, PhpDeadline,
+    native_php_execute_fpm, native_php_request_body, native_php_request_plan,
 };
 use crate::native_http1_route_proxy::NativeHttp1RouteProxyConfigError;
 use crate::native_http1_route_rewrite::request_path_and_query;
@@ -253,7 +253,13 @@ impl NativePhpFpmRoute {
                 false,
             );
         };
-        let body = match native_php_request_body(request, &self.config).await {
+        let deadline = PhpDeadline::new(std::time::Duration::from_secs(
+            self.config.request_timeout_secs,
+        ));
+        let body = match deadline
+            .run(native_php_request_body(request, &self.config))
+            .await
+        {
             Ok(body) => body,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 fluxheim_observability::operational::security(
@@ -266,6 +272,16 @@ impl NativePhpFpmRoute {
                 );
             }
             Err(error) => {
+                if error.kind() == io::ErrorKind::TimedOut {
+                    use fluxheim_observability::{
+                        event::{EventData, FailureReason},
+                        operational::emit,
+                    };
+                    emit(EventData::Error {
+                        reason: FailureReason::PhpTimeout,
+                        attempt: None,
+                    });
+                }
                 log::warn!(
                     target: "fluxheim::native_http1",
                     "native php-fpm request body planning failed: {error}"
@@ -283,6 +299,7 @@ impl NativePhpFpmRoute {
             body,
             &self.pools,
             self.next_endpoint.as_ref(),
+            deadline,
         )
         .await
         {

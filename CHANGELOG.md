@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Applied one PHP execution deadline across replay setup, connection and
+  all FastCGI attempts. A configured retry window now stops an in-progress
+  retry without shortening the initial attempt.
+
 - With `php.pass_request_body = false`, FastCGI now receives a zero
   `CONTENT_LENGTH` and empty STDIN without creating replay storage. HTTP
   upload limits, the original method and retry eligibility still apply.

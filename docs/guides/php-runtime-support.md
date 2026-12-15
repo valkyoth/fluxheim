@@ -50,23 +50,29 @@ FastCGI transport errors/timeouts discard the checked-out connection. Applicatio
 response validation happens after collection; do not assume every rejected CGI
 header or retryable status discards a successfully collected connection.
 
-## Timeouts Are Currently Phase Budgets
+## PHP Deadlines
 
-`php.request_timeout_secs` defaults to 30. The native implementation uses:
+`php.request_timeout_secs` (default 30) is one execution budget per request.
+It starts when the PHP handler gets an execution slot, after the HTTP upload,
+script selection and any cache wait. It includes preparing the replay body,
+checking out or opening a connection, sending input, collecting FastCGI output
+and retrying. Changing pools or endpoints does not restart this clock.
 
 - Connect budget: the smaller of request timeout and configured connect timeout.
 - Exchange budget: the smallest of request timeout, read timeout and write
   timeout. This covers sending FastCGI input and collecting the complete output,
   not separate idle read/write timers.
-- Retry window: checked before starting an additional attempt. It does not
-  interrupt an attempt already running.
+- Optional `retry_timeout_secs`: a second clock starting with the first
+  FastCGI attempt. It limits **additional** attempts, including one in
+  progress. It does not shorten the first attempt or extend the total.
 
-Connect and exchange have separate timeout wrappers. Upload collection, spooling
-and a sequence of retries are not covered by one PHP-specific total deadline.
-**Current limitation:** tracks the misleading total-deadline contract. The
-wire smoke demonstrates a 200 response after a one-second retry window expires.
-Use outer HTTP limits and conservative attempt counts; do not size resources
-assuming `request_timeout_secs` is an end-to-end elapsed-time ceiling.
+For example, with a 10-second PHP budget and the 5-second retry window below,
+an initial retryable response after 4 seconds leaves at most 1 second for all
+retries. If the first response arrives after 6 seconds, Fluxheim returns it
+without retrying. An exchange that runs out of time returns 502 and its
+connection is discarded. Timing out does not stop work already running in PHP.
+HTTP upload and handler deadlines, downstream response delivery and managed
+pool startup remain separate. The PHP setting is not a browser latency limit.
 
 ## Retries And Application Side Effects
 

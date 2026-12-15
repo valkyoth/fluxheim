@@ -4384,9 +4384,11 @@ discarded before reuse. `pool_max_idle` must be between 1 and 1024 when
 keepalive is enabled. `php.fpm.max_retries` defaults to `0`; when set,
 Fluxheim retries only connection failures and connect timeouts for configured
 `php.fpm.retry_methods` before php-fpm has returned a response.
-`php.fpm.retry_timeout_secs` limits when another attempt may start, but does not
-interrupt an already running attempt. Connect and exchange budgets also restart
-per attempt; there is no single PHP end-to-end deadline. With
+`php.request_timeout_secs` covers replay preparation after PHP admission and
+all attempts together. An optional `php.fpm.retry_timeout_secs` starts with
+the first FastCGI attempt and limits both starting and completing retries,
+without shortening the original attempt. See [PHP deadlines](../guides/php-runtime-support.md#php-deadlines).
+With
 `tcp_upstreams`, Fluxheim tries enough endpoints to cover the configured list
 for safe methods even when `max_retries = 0`. Request timeouts are not retried
 to avoid duplicating side effects. `php.fpm.retry_invalid_response` and

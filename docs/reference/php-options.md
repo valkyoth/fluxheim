@@ -46,7 +46,7 @@ to a browser URL. Examples use absolute paths to avoid deployment ambiguity.
 
 | Field | Default | Meaning and constraints |
 | --- | --- | --- |
-| `request_timeout_secs` | `30` | Positive PHP phase budget, not currently one total deadline. |
+| `request_timeout_secs` | `30` | Total PHP execution budget from admission through replay preparation, connect and all FastCGI attempts. |
 | `max_in_flight` | `8` | 1-4096 active PHP dispatches per handler; does not bound pre-dispatch HTTP collection or all downstream response memory. |
 | `max_request_body_bytes` | Unset | Optional positive PHP request limit, in addition to outer HTTP limits. |
 | `request_body_spool_threshold_bytes` | Unset | Positive threshold for replay storage, paired with spool directory and lower than explicit PHP body limit. |
@@ -98,7 +98,7 @@ Put these in `[vhosts.php.fpm]` or `[vhosts.routes.php.fpm]`.
 | `read_timeout_secs` | Unset | Combined exchange cap, minimum of request/read/write budgets. Not an idle read timer. |
 | `write_timeout_secs` | Unset | Same combined exchange cap, not an independent write phase timer. |
 | `max_retries` | `0` | 0-10 explicit retries; multiple endpoints can still trigger retries at zero. |
-| `retry_timeout_secs` | Unset | Positive retry-start window; does not interrupt an in-progress attempt. |
+| `retry_timeout_secs` | Unset | Additional deadline measured from first dispatch, enforced during all retries but not the original attempt. |
 | `retry_methods` | `["GET", "HEAD", "OPTIONS"]` | At most 16 entries, only uppercase GET/HEAD/OPTIONS/TRACE; `[]` disables retries. No POST replay. |
 | `retry_invalid_response` | `false` | Allow eligible-method retry after invalid CGI or matching STDERR; application work may already have happened. |
 | `retry_statuses` | `[]` | Distinct 500-599 statuses eligible for configured safe-method retry. |

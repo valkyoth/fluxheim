@@ -376,6 +376,7 @@ async fn native_php_execute_fpm_rejects_missing_endpoint() {
         fluxheim_php_fpm::PhpRequestBody::memory(Vec::new()),
         &[],
         &AtomicUsize::new(0),
+        super::PhpDeadline::new(std::time::Duration::from_secs(5)),
     )
     .await;
     let Err(error) = result else {

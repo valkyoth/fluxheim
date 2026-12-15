@@ -17,6 +17,8 @@ use sanitization::SecretVec;
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
 
+mod deadline;
+pub(crate) use deadline::PhpDeadline;
 mod response;
 pub(crate) use response::{NativePhpOffload, native_php_response_plan};
 
@@ -98,6 +100,7 @@ pub(crate) async fn native_php_execute_fpm(
     body: PhpRequestBody,
     pools: &[Arc<PhpFpmPool>],
     next_endpoint: &AtomicUsize,
+    deadline: PhpDeadline,
 ) -> io::Result<NativePhpResponsePlan> {
     let endpoints = fluxheim_php_fpm::php_fpm_endpoints_from_config(&php.fpm);
     if endpoints.is_empty() {
@@ -115,13 +118,18 @@ pub(crate) async fn native_php_execute_fpm(
         native_php_request_method(plan).unwrap_or("GET"),
         endpoints.len(),
     );
-    let retry_deadline = fluxheim_php_fpm::php_fpm_retry_deadline(php.fpm.retry_timeout_secs);
+    let retry_deadline = deadline.for_retries(php.fpm.retry_timeout_secs);
     let start_index = native_php_select_endpoint_index(next_endpoint, endpoints.len());
     let mut attempts = 0_u8;
     loop {
         let endpoint_index = (start_index + usize::from(attempts)) % endpoints.len();
+        let attempt_deadline = if attempts == 0 {
+            deadline
+        } else {
+            retry_deadline
+        };
         let result = crate::native_request_telemetry::transport_attempt(
-            async {
+            attempt_deadline.run(async {
                 fluxheim_php_fpm::execute_php_fpm_once(
                     pools.get(endpoint_index).map(Arc::as_ref),
                     &endpoints[endpoint_index],
@@ -132,7 +140,7 @@ pub(crate) async fn native_php_execute_fpm(
                     php.max_response_bytes.as_u64(),
                 )
                 .await
-            },
+            }),
             |_| None,
         )
         .await
@@ -165,7 +173,7 @@ pub(crate) async fn native_php_execute_fpm(
                 Ok(response)
                     if native_php_response_retryable(php, &response)
                         && attempts < max_retries
-                        && fluxheim_php_fpm::php_fpm_retry_deadline_allows(retry_deadline) =>
+                        && retry_deadline.open() =>
                 {
                     attempts += 1;
                     continue;
@@ -174,7 +182,7 @@ pub(crate) async fn native_php_execute_fpm(
                 Err(error)
                     if php.fpm.retry_invalid_response
                         && attempts < max_retries
-                        && fluxheim_php_fpm::php_fpm_retry_deadline_allows(retry_deadline) =>
+                        && retry_deadline.open() =>
                 {
                     attempts += 1;
                     log::debug!(
@@ -187,7 +195,7 @@ pub(crate) async fn native_php_execute_fpm(
             Err(error)
                 if attempts < max_retries
                     && fluxheim_php_fpm::php_fpm_retryable_error(&error)
-                    && fluxheim_php_fpm::php_fpm_retry_deadline_allows(retry_deadline) =>
+                    && retry_deadline.open() =>
             {
                 attempts += 1;
                 log::debug!(

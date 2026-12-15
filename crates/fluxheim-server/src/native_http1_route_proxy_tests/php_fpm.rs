@@ -69,7 +69,7 @@ pub(super) async fn capture_fastcgi(
 }
 
 #[cfg(feature = "php-fpm")]
-async fn read_fastcgi_record(stream: &mut TcpStream) -> (u8, u16, Vec<u8>) {
+pub(super) async fn read_fastcgi_record(stream: &mut TcpStream) -> (u8, u16, Vec<u8>) {
     let mut header = [0_u8; 8];
     stream.read_exact(&mut header).await.unwrap();
     assert_eq!(header[0], 1, "unexpected FastCGI version");
@@ -89,7 +89,7 @@ async fn read_fastcgi_record(stream: &mut TcpStream) -> (u8, u16, Vec<u8>) {
 }
 
 #[cfg(feature = "php-fpm")]
-async fn write_fastcgi_record(
+pub(super) async fn write_fastcgi_record(
     stream: &mut TcpStream,
     record_type: u8,
     request_id: u16,
