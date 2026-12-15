@@ -32,71 +32,14 @@ pub fn accept_encoding_quality<'a>(
     header_values: impl IntoIterator<Item = &'a str>,
     expected: &str,
 ) -> Option<u16> {
-    let mut specific = None;
-    let mut wildcard = None;
-
-    for header in header_values {
-        for item in header.split(',') {
-            let (coding, quality) = parse_accept_encoding_item(item)?;
-            if coding.eq_ignore_ascii_case(expected) {
-                specific = Some(specific.map_or(quality, |current: u16| current.min(quality)));
-            } else if coding == "*" {
-                wildcard = Some(wildcard.map_or(quality, |current: u16| current.min(quality)));
-            }
-        }
-    }
-
-    specific.or(wildcard).filter(|quality| *quality > 0)
+    fluxheim_protocol::AcceptEncoding::parse(header_values).quality(expected)
 }
 
 pub fn accept_encoding_allows(header: &str, expected: &str) -> bool {
     accept_encoding_quality(std::iter::once(header), expected).is_some()
 }
 
-fn parse_accept_encoding_item(item: &str) -> Option<(&str, u16)> {
-    let mut parts = item.split(';');
-    let coding = parts.next()?.trim();
-    if coding.is_empty() || !fluxheim_protocol::http_token_valid(coding) {
-        return None;
-    }
-
-    let mut quality = 1000u16;
-    let mut saw_quality = false;
-    for parameter in parts {
-        let (name, value) = parameter.trim().split_once('=')?;
-        if saw_quality || !name.trim().eq_ignore_ascii_case("q") {
-            return None;
-        }
-        quality = parse_accept_encoding_qvalue(value.trim())?;
-        saw_quality = true;
-    }
-    Some((coding, quality))
-}
-
-pub fn parse_accept_encoding_qvalue(value: &str) -> Option<u16> {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    match whole {
-        "0" => {
-            if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            let mut per_mille = 0u16;
-            let mut scale = 100u16;
-            for byte in fraction.bytes() {
-                per_mille = per_mille.saturating_add(u16::from(byte - b'0') * scale);
-                scale /= 10;
-            }
-            Some(per_mille)
-        }
-        "1" => {
-            if fraction.len() > 3 || !fraction.bytes().all(|byte| byte == b'0') {
-                return None;
-            }
-            Some(1000)
-        }
-        _ => None,
-    }
-}
+pub use fluxheim_protocol::parse_accept_encoding_qvalue;
 
 pub fn cache_control_directive_blocks_compression(directive: &str) -> bool {
     let name = directive

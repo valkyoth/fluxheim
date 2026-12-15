@@ -1,7 +1,7 @@
 use fluxheim_compression::{
-    ResponseCompressionEncoder, accept_encoding_quality,
-    cache_control_directive_blocks_compression, content_encoding_value_is_active,
-    content_type_is_compressible, input_length_within_compression_bounds,
+    ResponseCompressionEncoder, cache_control_directive_blocks_compression,
+    content_encoding_value_is_active, content_type_is_compressible,
+    input_length_within_compression_bounds,
 };
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
@@ -23,30 +23,31 @@ pub(crate) fn apply_native_response_compression(
     response: &mut NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
 ) {
-    if !representation_can_vary(request, response, config) {
-        return;
-    }
-    append_vary_accept_encoding(response);
-    let Some(mut encoder) = selected_route_compression(request, response, config) else {
+    let Some(policy) = request.encoding_preferences() else {
         return;
     };
-    match encoder.encode_chunk(Some(response.body()), true) {
-        Ok(encoded) => {
-            response.remove_header("content-encoding");
-            response.remove_header("content-length");
-            response.remove_header("etag");
-            response.remove_header("content-digest");
-            response.remove_header("repr-digest");
-            response.push_header("content-encoding", encoder.encoding);
-            response.replace_body(encoded);
-        }
-        Err(error) => {
-            log::debug!(
-                target: "fluxheim::native",
-                "native route response compression skipped: {error}"
-            );
+    if representation_can_vary(request, response, config) {
+        response.vary_on_encoding();
+        if let Some(encoding) = selected_route_compression(request, response, config, &policy)
+            && let Some(mut encoder) = route_compression_encoder(encoding, config)
+        {
+            match encoder.encode_chunk(Some(response.body()), true) {
+                Ok(encoded) => {
+                    response.remove_header("content-encoding");
+                    response.remove_header("content-length");
+                    response.remove_header("etag");
+                    response.remove_header("content-digest");
+                    response.remove_header("repr-digest");
+                    response.push_header("content-encoding", encoder.encoding);
+                    response.replace_body(encoded);
+                }
+                Err(error) => {
+                    log::debug!(target: "fluxheim::native", "native route response compression skipped: {error}");
+                }
+            }
         }
     }
+    response.enforce_content_coding(&policy);
 }
 
 // A shared cache must know how to select the representation even on the
@@ -98,7 +99,8 @@ fn selected_route_compression(
     request: &NativeHttp1Request,
     response: &NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
-) -> Option<ResponseCompressionEncoder> {
+    policy: &fluxheim_protocol::AcceptEncoding,
+) -> Option<&'static str> {
     if request.method != "GET"
         || response.status() != 200
         || request_has_header(request, "authorization")
@@ -108,34 +110,18 @@ fn selected_route_compression(
         return None;
     }
 
-    let mut candidates = Vec::new();
-    #[cfg(feature = "compression-brotli")]
-    if config.brotli
-        && let Some(quality) = request_accept_encoding_quality(request, "br")
-    {
-        candidates.push((quality, 0u8, "br"));
-    }
-    #[cfg(feature = "compression-zstd")]
-    if config.zstd
-        && let Some(quality) = request_accept_encoding_quality(request, "zstd")
-    {
-        candidates.push((quality, 1u8, "zstd"));
-    }
-    #[cfg(feature = "compression-gzip")]
-    if config.gzip
-        && let Some(quality) = request_accept_encoding_quality(request, "gzip")
-    {
-        candidates.push((quality, 2u8, "gzip"));
-    }
-    candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-
-    for (_, _, encoding) in candidates {
-        if let Some(encoder) = route_compression_encoder(encoding, config) {
-            return Some(encoder);
-        }
-    }
-
-    None
+    // max_by_key takes the last equal match: prefer br, then zstd, then gzip.
+    [
+        ("gzip", cfg!(feature = "compression-gzip") && config.gzip),
+        ("zstd", cfg!(feature = "compression-zstd") && config.zstd),
+        ("br", cfg!(feature = "compression-brotli") && config.brotli),
+    ]
+    .into_iter()
+    .filter(|(_, enabled)| *enabled)
+    .filter_map(|(name, _)| Some((name, policy.quality(name)?)))
+    .max_by_key(|(_, q)| *q)
+    .filter(|(_, q)| *q >= policy.identity_quality().unwrap_or_default())
+    .map(|(name, _)| name)
 }
 
 fn route_compression_encoder(
@@ -165,17 +151,6 @@ fn route_compression_encoder(
 
 fn compression_max_output_bytes(config: &fluxheim_config::CompressionConfig) -> usize {
     usize::try_from(config.max_output_bytes.as_u64()).unwrap_or(usize::MAX)
-}
-
-fn request_accept_encoding_quality(request: &NativeHttp1Request, expected: &str) -> Option<u16> {
-    accept_encoding_quality(
-        request
-            .headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
-            .map(|(_, value)| value.as_str()),
-        expected,
-    )
 }
 
 fn response_has_content_encoding(response: &NativeHttp1Response) -> bool {
@@ -230,16 +205,4 @@ fn response_content_length_in_compression_bounds(
         config.min_bytes.as_u64(),
         config.max_input_bytes.as_u64(),
     )
-}
-
-fn append_vary_accept_encoding(response: &mut NativeHttp1Response) {
-    let has_accept_encoding = response
-        .headers()
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
-        .flat_map(|(_, value)| value.split(','))
-        .any(|field| field.trim() == "*" || field.trim().eq_ignore_ascii_case("accept-encoding"));
-    if !has_accept_encoding {
-        response.push_header("vary", "accept-encoding");
-    }
 }

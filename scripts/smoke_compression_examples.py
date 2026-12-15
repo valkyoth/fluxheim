@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise compression recipes against a real binary and bounded loopback origin."""
 
+import argparse
 from contextlib import contextmanager
 import gzip
 import http.client
@@ -47,11 +48,16 @@ def origin():
                 self.send_header("Vary", "Accept-Language")
             if self.path.endswith("/vary-star"):
                 self.send_header("Vary", "*")
+            body = BODY
+            if self.path.endswith("/preencoded"):
+                body = gzip.compress(BODY, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             if not self.path.endswith("/unknown-length"):
-                self.send_header("Content-Length", str(len(BODY)))
+                self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(BODY)
+            self.wfile.write(body)
 
         def log_message(self, *_args):
             pass
@@ -122,8 +128,14 @@ def gateway(source, upstream):
 def request(port, path, encoding="gzip", extra=None, method="GET"):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        connection.request(method, path, headers={"Host": "compress.example.test",
-                           "Accept-Encoding": encoding, **(extra or {})})
+        connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        connection.putheader("Host", "compress.example.test")
+        if encoding is not None:
+            for field in (encoding if isinstance(encoding, tuple) else (encoding,)):
+                connection.putheader("Accept-Encoding", field)
+        for name, value in (extra or {}).items():
+            connection.putheader(name, value)
+        connection.endheaders()
         response = connection.getresponse()
         body = response.read(8193)
         assert len(body) <= 8192
@@ -144,6 +156,16 @@ def gzip_response(result):
     assert int(headers["content-length"]) == len(body)
     with gzip.GzipFile(fileobj=io.BytesIO(body)) as decoder:
         assert decoder.read(len(BODY) + 1) == BODY
+
+
+def unacceptable(result):
+    status, headers, body = result
+    assert status == 406 and not body, (status, len(body))
+    assert headers["content-length"] == "0"
+    assert headers["cache-control"] == "private, no-store"
+    assert "accept-encoding" in headers["vary"].lower()
+    assert not set(headers).intersection({"content-encoding", "content-type", "etag",
+                                          "content-range", "last-modified", "set-cookie"})
 
 
 def checks(port):
@@ -167,13 +189,31 @@ def checks(port):
     for encoding in ("gzip;q=0, *;q=1", "gzip;q=invalid", "gzip;other=1", "gzip,,br"):
         assert "content-encoding" not in request(port, "/asset.txt", encoding)[1]
 
-    # Forbidden identity negotiation is tested independently from variation.
-    for encoding in ("identity", "gzip;q=0, identity;q=0, *;q=0", "*;q=0"):
+    for encoding in (None, "", "identity", "identity;q=1, gzip;q=0.1",
+                     ("gzip", "gzip;q=0"), ("*;q=0", "identity;q=0.5"),
+                     "gzip;q=typo, identity;q=0"):
         status, headers, body = request(port, "/asset.txt", encoding)
         assert status == 200 and body == BODY and headers["vary"].lower() == "accept-encoding"
+    for encoding in ("gzip;q=0, identity;q=0, *;q=0", "*;q=0", ("*;q=0", "identity;q=1, identity;q=0")):
+        unacceptable(request(port, "/asset.txt", encoding))
+    gzip_response(request(port, "/asset.txt", "gzip, identity;q=0"))
+    for path in ("/small.txt", "/plain/asset.txt", "/origin/image", "/origin/no-transform",
+                 "/origin/private", "/origin/cookie", "/origin/no-store"):
+        unacceptable(request(port, path, "gzip, identity;q=0"))
+    for extra in ({"Range": "bytes=0-9"}, {"Cookie": "example=1"},
+                  {"Authorization": "Bearer fixture"}, {"Cache-Control": "no-transform"}):
+        unacceptable(request(port, "/asset.txt", "gzip, identity;q=0", extra))
+    unacceptable(request(port, "/asset.txt", "gzip, identity;q=0", method="HEAD"))
+    for encoding in ("gzip", None, "gzip;q=1, identity;q=0"):
+        status, headers, body = request(port, "/origin/preencoded", encoding)
+        assert status == 200 and headers["content-encoding"] == "gzip"
+        assert body == gzip.compress(BODY, mtime=0) and headers["etag"] == '"origin-tag"'
+    for encoding in ("identity", "gzip;q=0", "", "*;q=0"):
+        unacceptable(request(port, "/origin/preencoded", encoding))
     etag = request(port, "/asset.txt", "identity")[1]["etag"]
     status, headers, _ = request(port, "/asset.txt", extra={"If-None-Match": etag})
     assert status == 304 and headers["vary"].lower() == "accept-encoding"
+    unacceptable(request(port, "/asset.txt", "identity;q=0", {"If-None-Match": etag}))
     print("compression: gzip roundtrip, scopes, buffered origin, Vary and exclusions: ok")
 
 
@@ -207,9 +247,39 @@ enabled = true
     print("compression: local and origin cache hits negotiate per request: ok")
 
 
+def partial_profile(source, upstream, codec):
+    if codec != "gzip":
+        source = replace_once(source, "gzip = true", "gzip = false")
+    if codec == "none":
+        source = replace_once(source, "[compression]\nenabled = true", "[compression]\nenabled = false")
+    if codec in ("br", "zstd"):
+        setting = "brotli" if codec == "br" else "zstd"
+        source = replace_once(source, setting + " = false", setting + " = true")
+    with gateway(source, upstream) as port:
+        assert request(port, "/asset.txt", None)[2] == BODY
+        for coding in ("gzip", "br", "zstd"):
+            result = request(port, "/asset.txt", coding + ", identity;q=0")
+            if coding != codec:
+                unacceptable(result)
+                continue
+            status, headers, body = result
+            assert status == 200 and headers["content-encoding"] == coding
+            assert int(headers["content-length"]) == len(body) and 0 < len(body) < len(BODY)
+            assert headers["vary"].lower() == "accept-encoding"
+        unacceptable(request(port, "/plain/asset.txt", "*;q=0"))
+        unacceptable(request(port, "/origin/preencoded", "gzip;q=0"))
+    print(f"compression: {codec} profile negotiation: ok")
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only-codec", choices=("gzip", "zstd", "br", "none"))
+    args = parser.parse_args()
     source = EXAMPLE.read_text()
     with origin() as upstream:
+        if args.only_codec:
+            partial_profile(source, upstream, args.only_codec)
+            return
         with gateway(source, upstream) as port:
             checks(port)
         cache_checks(source, upstream)
@@ -224,7 +294,8 @@ def main():
         small_output = replace_once(source, 'min_bytes = "1KiB"', "min_bytes = 1")
         small_output = replace_once(small_output, 'max_output_bytes = "2MiB"', "max_output_bytes = 1")
         with gateway(small_output, upstream) as port:
-            status, headers, body = request(port, "/asset.txt", "gzip, identity;q=0")
+            unacceptable(request(port, "/asset.txt", "gzip, identity;q=0"))
+            status, headers, body = request(port, "/asset.txt", "gzip")
             assert status == 200 and body == BODY and "content-encoding" not in headers
             assert headers["vary"].lower() == "accept-encoding"
         print("compression: three-codec wire selection and bounded-output identity fallback: ok")

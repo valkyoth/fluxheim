@@ -184,12 +184,18 @@ described in [RFC 9111 section 5.2.1.6](https://www.rfc-editor.org/rfc/rfc9111.h
 All Accept-Encoding field values are considered. Quality values range from 0
 to 1 with up to three decimal places. Explicit coding entries override wildcards;
 duplicate entries for a coding use the lowest quality. At equal quality the
-preference is `br`, then `zstd`, then `gzip`.
+preference is `br`, then `zstd`, then `gzip`, then explicitly requested
+`identity` (no coding). When identity has no explicit quality, Fluxheim uses
+it as the fallback, unless excluded.
 
 ```text
 Accept-Encoding: br, zstd, gzip                 -> br when all are enabled
 Accept-Encoding: br;q=0.1, gzip;q=1             -> gzip
 Accept-Encoding: gzip;q=0, *;q=1                -> no gzip
+Accept-Encoding: gzip;q=0.1, identity;q=1       -> identity
+Accept-Encoding: gzip, identity;q=0             -> gzip or 406
+Accept-Encoding: *;q=0, identity;q=0.5         -> identity
+Accept-Encoding: *;q=0                          -> 406
 ```
 
 No field, an empty field, malformed quality, unknown parameter, duplicate quality
@@ -210,13 +216,34 @@ A pre-existing `Vary: *` remains a wildcard. An existing Accept-Encoding is
 not duplicated. An opted-out route does not receive automatic variation.
 This also applies to the vhost's PHP-FPM fallback, not just explicit routes.
 
-**Current limitation:** identity is not included in the acceptability decision.
-  Even `identity;q=0` or `*;q=0` can receive identity 200 when no codec is
-  chosen or encoding fails. This contradicts the identity-exclusion rule in
-  [RFC 9110 section 12.5.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3).
+### When Fluxheim Returns 406
 
-Falling back
-to identity is not universally safe merely because the bytes remain intact.
+`identity;q=0` excludes plain content. So does `*;q=0` unless an explicit
+identity preference overrides it. On GET and HEAD, Fluxheim checks successful
+200, 203, 206 and 304 representations even in a binary without codecs.
+An unacceptable result becomes **406 Not Acceptable** with an empty body
+and `Cache-Control: private, no-store`. This includes small files, skipped
+or sensitive responses, byte ranges, routes with compression switched off,
+and encoder failures. The server never overrides a no-transform or privacy
+rule just because the client insists on compression. HEAD and 304 do not
+run a compressor, so allow identity for these requests. Redirects and
+application errors retain their own status.
+
+For example, the following route disables compression. The first request
+can use plain bytes; the second explicitly rejects them:
+
+```sh
+curl -i -H 'Host: compress.example.test' -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/plain/asset.txt
+curl -i -H 'Host: compress.example.test' -H 'Accept-Encoding: gzip, identity;q=0' http://127.0.0.1:8080/plain/asset.txt
+```
+
+If an origin already encoded the response, each coding must be acceptable.
+A missing Accept-Encoding allows an existing coding, whereas an empty or
+malformed preference list only allows identity. Fluxheim neither decodes
+nor transcodes an existing coding. In addition to its built-in names it
+tracks at most 32 distinct extension coding names of up to 128 bytes each.
+If that budget overflows, wildcard acceptance is not inferred for untracked
+extension names.
 
 ## Caches And Validators
 
@@ -239,8 +266,9 @@ Content-Encoding, MIME and caching.
 ## Resource And Security Boundaries
 
 The input cap is 64 MiB and encoded-output cap is 128 MiB. The bounded sink
-rejects writes before crossing its logical output limit. Encoding failure leaves
-the original response intact, not partial encoded output. Encoded output can
+rejects writes before crossing its logical output limit. Encoding failure returns
+the original response if acceptable, otherwise an empty 406. There is no
+partial encoded output. Encoded output can
 be larger than input; no saving is required.
 
 These are not RSS or CPU budgets. Original body, encoded output, allocator
@@ -265,13 +293,14 @@ listeners are separate control surfaces, not public compression examples.
 | Route unexpectedly uses default levels | A child block replaces the policy; repeat intended fields |
 | Curl prints readable text | It decodes with --compressed; inspect headers |
 | Compression without origin Content-Length | Body was collected first; this is current native behavior |
+| 406 Not Acceptable | Check identity and wildcard exclusions, active codecs, no-transform and upstream Content-Encoding |
 | Identity after a codec attempt | Output cap or encoder failure; diagnose without logging bodies |
 | CPU spikes / delayed unrelated requests | Synchronous encoding and concurrent pressure; the documented limitation |
 
 The live smoke verifies gzip byte-for-byte decoding and encoded length,
 static/proxy inheritance, route opt-out, exclusions, missing-origin-length
-handling, three-codec wire selection and the two negotiation gaps. Existing
-codec tests independently decode gzip, Brotli and Zstandard streams and exercise
-output-limit failures. This is not fresh Windows/macOS, H2 or container
-qualification. See [coverage](../reference/documentation-coverage.md) and the
-[correction plan](../roadmap/observability-commit-plan.md) before release.
+handling, variation on cache hits, pre-encoded origins and identity exclusions.
+Codec tests independently decode gzip, Brotli and Zstandard streams and exercise
+output-limit failures. To test a binary with a single codec or none, pass
+`--only-codec gzip`, `--only-codec br`, `--only-codec zstd` or
+`--only-codec none` to the smoke script.

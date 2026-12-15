@@ -149,7 +149,7 @@ an automatic fallback. Configuration and examples: [CORS](../guides/cors.md).
 | `If-Range` | Conditional range validator | Read by supported static/cache range paths; [range limits](../guides/cache-ranges.md) |
 | `Accept-Ranges` | Advertised range unit | Static responses advertise `bytes`; [static files](../guides/static-files.md) |
 | `Content-Range` | Returned byte interval | Write partial/static range metadata; validate range-cache responses; suppress compression for partial content; [ranges](../guides/cache-ranges.md) |
-| `Accept-Encoding` | Accepted body encodings and priorities | Read by enabled compiled codecs; review identity/negotiation limits; [compression](../guides/compression.md) |
+| `Accept-Encoding` | Accepted body encodings and priorities | Rank enabled codecs and identity. GET/HEAD can return 406 if no acceptable representation is available; [compression](../guides/compression.md) |
 | `Content-Encoding` | Body encoding | Set after compression; already encoded origin bodies are not transparently decoded/recompressed; [compression](../guides/compression.md) |
 | `Cookie` | Application session/state | Pass to the application subject to policy; excludes compression. Not a universal cache bypass: configure cookie rules; [cache](../guides/cache.md) |
 | `Set-Cookie` | Set application session/state | Pass or configured domain/path rewrite; excludes ordinary cache admission and compression; [response rewriting](../guides/response-headers.md#redirect-and-cookie-rewriting) |

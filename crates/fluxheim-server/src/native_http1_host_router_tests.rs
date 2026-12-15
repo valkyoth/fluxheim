@@ -564,3 +564,51 @@ fn native_host_router_constructs_geoip_runtime_fail_closed() {
         Err(NativeHttp1HostRouterConfigError::GeoIp { .. })
     ));
 }
+
+#[tokio::test]
+async fn host_router_enforces_accept_encoding_without_a_compressor_on_http2() {
+    use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
+    let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;
+    let root = TempDir::new().unwrap();
+    std::fs::write(root.path().join("asset.txt"), b"plain").unwrap();
+    let config = fluxheim_config::Config {
+        proxy: fluxheim_config::ProxyConfig::disabled(),
+        web: fluxheim_config::WebConfig {
+            root: Some(root.path().to_path_buf()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let router =
+        NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
+    let adapter =
+        NativeHttp2RouteAdapter::new(std::sync::Arc::new(router), None, Default::default());
+    for (method, second, status) in [
+        ("GET", "identity;q=0", 406),
+        ("HEAD", "identity;q=0", 406),
+        ("GET", "*;q=0", 406),
+        ("GET", "identity;q=1, *;q=0", 200),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.append("accept-encoding", "gzip".parse().unwrap());
+        headers.append("accept-encoding", second.parse().unwrap());
+        let response = adapter
+            .handle(NativeHttp2Request {
+                method: method.parse().unwrap(),
+                uri: "https://route.test/asset.txt".parse().unwrap(),
+                headers,
+                body: Default::default(),
+                trailers: None,
+            })
+            .await;
+        assert_eq!(response.status, status);
+        if status == 406 {
+            assert!(response.body.is_empty());
+            assert_eq!(response.headers["vary"], "accept-encoding");
+            assert_eq!(response.headers["cache-control"], "private, no-store");
+            assert!(!response.headers.contains_key("etag"));
+        } else {
+            assert_eq!(response.body.as_ref(), b"plain");
+        }
+    }
+}

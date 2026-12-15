@@ -4,6 +4,7 @@
     deny(clippy::expect_used, clippy::panic, clippy::unwrap_used)
 )]
 
+mod accept_encoding;
 mod http1;
 mod http1_chunked;
 mod http1_connection;
@@ -18,6 +19,7 @@ mod http1_security_tests;
 #[cfg(test)]
 mod http1_tests;
 
+pub use accept_encoding::{AcceptEncoding, parse_accept_encoding_qvalue};
 pub use http1::{
     DEFAULT_HTTP1_MAX_HEAD_BYTES, DEFAULT_HTTP1_MAX_HEADER_COUNT,
     DEFAULT_HTTP1_MAX_HEADER_LINE_BYTES, DEFAULT_HTTP1_MAX_START_LINE_BYTES, Http1BodyFraming,

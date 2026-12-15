@@ -148,6 +148,64 @@ impl NativeHttp1Response {
         self.headers.push((name.into(), value.into()));
     }
 
+    pub(crate) fn vary_on_encoding(&mut self) {
+        let covered = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .any(|field| {
+                field.trim() == "*" || field.trim().eq_ignore_ascii_case("accept-encoding")
+            });
+        if !covered {
+            self.push_header("vary", "accept-encoding");
+        }
+    }
+
+    pub(crate) fn enforce_content_coding(&mut self, policy: &fluxheim_protocol::AcceptEncoding) {
+        if !matches!(self.status, 200 | 203 | 206 | 304) || self.grpc.is_some() {
+            return;
+        }
+        let mut encoded = false;
+        let acceptable = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+            .flat_map(|(_, value)| value.split(','))
+            .all(|coding| {
+                encoded = true;
+                policy.permits(coding.trim())
+            });
+        if acceptable && (encoded || policy.permits("identity")) {
+            return;
+        }
+        // Never expose the rejected payload, its validators, cookies or framing.
+        self.status = 406;
+        self.reason = "Not Acceptable".into();
+        self.body = Vec::new();
+        self.body_sha256 = None;
+        self.content_length = Some(0);
+        self.trailers = None;
+        self.cache_status = None;
+        self.retain_headers(|name| {
+            name.eq_ignore_ascii_case("vary")
+                || name
+                    .get(..15)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("access-control-"))
+                || [
+                    "content-security-policy",
+                    "strict-transport-security",
+                    "referrer-policy",
+                    "x-frame-options",
+                    "x-content-type-options",
+                ]
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        });
+        self.vary_on_encoding();
+        self.push_header("cache-control", "private, no-store");
+    }
+
     pub(crate) fn set_cache_status(&mut self, cache_status: NativeCacheStatus) {
         self.cache_status = Some(cache_status);
     }

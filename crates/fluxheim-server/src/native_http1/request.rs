@@ -178,6 +178,17 @@ impl Drop for NativeHttp1RequestBody {
 }
 
 impl NativeHttp1Request {
+    pub(crate) fn encoding_preferences(&self) -> Option<fluxheim_protocol::AcceptEncoding> {
+        matches!(self.method.as_str(), "GET" | "HEAD").then(|| {
+            fluxheim_protocol::AcceptEncoding::parse(
+                self.headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+                    .map(|(_, value)| value.as_str()),
+            )
+        })
+    }
+
     #[must_use]
     pub(crate) fn take_body(&mut self) -> NativeHttp1RequestBody {
         std::mem::take(&mut self.body)

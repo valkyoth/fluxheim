@@ -41,21 +41,19 @@ fn identity_and_compressed_variants_both_vary() {
     assert_eq!(header(&encoded, "content-encoding"), Some("gzip"));
 }
 
-// documented contract: invert when identity is included in the negotiation decision.
 #[test]
-fn explicitly_forbidden_identity_is_still_served() {
+fn explicitly_forbidden_identity_returns_empty_406() {
     for value in ["gzip;q=0, identity;q=0, *;q=0", "*;q=0"] {
         let mut req = request();
         req.headers.push(("accept-encoding".into(), value.into()));
         let mut actual = response();
-        let expected = actual.clone().with_header("vary", "accept-encoding");
         apply_native_response_compression(&req, &mut actual, &policy());
-        assert_eq!(actual, expected);
+        assert_unacceptable(&actual);
     }
 }
 
 #[test]
-fn output_limit_failure_preserves_the_entire_identity_response() {
+fn output_limit_failure_respects_identity_permission() {
     let mut req = request();
     req.headers
         .push(("accept-encoding".into(), "gzip, identity;q=0".into()));
@@ -65,7 +63,29 @@ fn output_limit_failure_preserves_the_entire_identity_response() {
     config.max_output_bytes = ByteSize::from_bytes(1);
     config.validate().unwrap();
     apply_native_response_compression(&req, &mut actual, &config);
+    assert_unacceptable(&actual);
+    req.headers.pop();
+    req.headers.push(("accept-encoding".into(), "gzip".into()));
+    actual = response().with_header("etag", "\"plain\"");
+    apply_native_response_compression(&req, &mut actual, &config);
     assert_eq!(actual, expected);
+}
+
+fn assert_unacceptable(actual: &NativeHttp1Response) {
+    assert_eq!(actual.status(), 406);
+    assert_eq!(actual.content_length(), Some(0));
+    assert!(actual.body().is_empty());
+    assert_eq!(header(actual, "cache-control"), Some("private, no-store"));
+    assert_eq!(header(actual, "vary"), Some("accept-encoding"));
+    for field in [
+        "content-encoding",
+        "etag",
+        "content-type",
+        "content-range",
+        "set-cookie",
+    ] {
+        assert_eq!(header(actual, field), None);
+    }
 }
 
 #[test]
@@ -158,5 +178,51 @@ async fn route_compression_keeps_http2_head_and_validation_variation() {
         assert!(response.body.is_empty());
         assert_eq!(response.headers["vary"], "accept-encoding");
         assert!(response.headers.contains_key("etag"));
+    }
+}
+
+#[test]
+fn identity_quality_precedes_a_lower_ranked_codec_and_cannot_override_exclusions() {
+    for (encoding, expected) in [
+        ("gzip;q=0.3, identity;q=1", None),
+        ("gzip;q=0.5, identity;q=0.5", Some("gzip")),
+        ("gzip, *;q=0", Some("gzip")),
+        ("*;q=0, identity;q=1", None),
+    ] {
+        let mut req = request();
+        req.headers
+            .push(("accept-encoding".into(), encoding.into()));
+        let mut actual = response();
+        apply_native_response_compression(&req, &mut actual, &policy());
+        assert_eq!(actual.status(), 200);
+        assert_eq!(header(&actual, "content-encoding"), expected);
+    }
+    let mut req = request();
+    req.headers
+        .push(("accept-encoding".into(), "gzip, identity;q=0".into()));
+    let mut excluded = response().with_header("set-cookie", "fixture=1");
+    apply_native_response_compression(&req, &mut excluded, &policy());
+    assert_unacceptable(&excluded);
+    let mut range = NativeHttp1Response::new(206, "Partial Content", b"part")
+        .with_header("content-range", "bytes 0-3/10");
+    apply_native_response_compression(&req, &mut range, &policy());
+    assert_unacceptable(&range);
+}
+
+#[test]
+fn existing_content_coding_chain_requires_every_member() {
+    for (value, status) in [("br,gzip", 200), ("gzip", 406), ("*;q=1,br;q=0", 406)] {
+        let mut req = request();
+        req.headers.push(("accept-encoding".into(), value.into()));
+        let mut coded = response().with_header("content-encoding", "gzip, br");
+        let body = coded.body().to_vec();
+        apply_native_response_compression(&req, &mut coded, &policy());
+        assert_eq!(coded.status(), status);
+        if status == 200 {
+            assert_eq!(coded.body(), body);
+            assert_eq!(header(&coded, "content-encoding"), Some("gzip, br"));
+        } else {
+            assert_unacceptable(&coded);
+        }
     }
 }

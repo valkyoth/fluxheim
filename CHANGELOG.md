@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- GET and HEAD reject unacceptable content codings with an empty, non-cacheable
+  406. An explicit identity preference can outrank compression. If using a
+  range, HEAD or protected route, allow identity unless the origin supplies an
+  acceptable encoded representation.
+
 - Compression varies eligible responses on Accept-Encoding even for identity,
   HEAD and 304 responses. It honors request no-transform and the configured
   PHP fallback policy. Clear downstream caches of older unvaried responses.

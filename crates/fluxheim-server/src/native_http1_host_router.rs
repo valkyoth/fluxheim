@@ -415,8 +415,11 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
     ) -> Pin<Box<dyn Future<Output = NativeHttp1Response> + Send + 'a>> {
         let selected = self.select_request(&request).cloned();
         Box::pin(async move {
+            // Keep the client's original exclusions across header rewrites,
+            // codec-free profiles, route opt-outs and pre-encoded origins.
+            let codings = request.encoding_preferences();
             let completion = self.telemetry.begin(&mut request);
-            let response = completion
+            let mut response = completion
                 .scope(async move {
                     match selected {
                         Ok(proxy) => proxy.handle(request).await,
@@ -427,6 +430,9 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
                     }
                 })
                 .await;
+            if let Some(policy) = &codings {
+                response.enforce_content_coding(policy);
+            }
             completion.attach(response)
         })
     }

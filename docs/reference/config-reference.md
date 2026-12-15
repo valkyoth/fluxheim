@@ -2538,8 +2538,10 @@ unknown, duplicate, or empty parameter/list forms select identity rather than
 enabling an encoding. For potentially compressible public responses, `Vary:
 Accept-Encoding` is applied before encoding, including identity, HEAD and
 304 responses. Other Vary fields and wildcards are preserved. Request and
-response `no-transform` both suppress encoding. Identity exclusion is not yet
-enforced.
+response `no-transform` both suppress encoding. GET and HEAD enforce explicit identity exclusions even
+without a compressor. If a 200, 203, 206 or 304 representation is unacceptable,
+the result is an empty, uncacheable 406. Existing origin codings are checked,
+not transcoded. See [negotiation examples](../guides/compression.md#when-fluxheim-returns-406).
 
 `min_bytes` and `max_input_bytes` bound the original response size.
 `max_output_bytes` bounds the encoded response size with a codec sink that
@@ -2550,7 +2552,7 @@ output-limit or allocation failure. The configured input maximum cannot exceed
 64 MiB and the output maximum cannot exceed 128 MiB. Native full-body encoding
 runs synchronously on the request executor; dedicated CPU admission and worker
 isolation remain unimplemented. On encoding failure the original
-response is retained, including the forbidden-identity limitation above.
+response is retained only when identity is acceptable.
 `gzip_level` must be between `0` and `9`, `zstd_level` between `1` and `19`,
 and `brotli_quality` between `0` and `11`.
 
