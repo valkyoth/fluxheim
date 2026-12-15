@@ -23,6 +23,10 @@ pub(crate) fn apply_native_response_compression(
     response: &mut NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
 ) {
+    if !representation_can_vary(request, response, config) {
+        return;
+    }
+    append_vary_accept_encoding(response);
     let Some(mut encoder) = selected_route_compression(request, response, config) else {
         return;
     };
@@ -34,7 +38,6 @@ pub(crate) fn apply_native_response_compression(
             response.remove_header("content-digest");
             response.remove_header("repr-digest");
             response.push_header("content-encoding", encoder.encoding);
-            append_vary_accept_encoding(response);
             response.replace_body(encoded);
         }
         Err(error) => {
@@ -46,23 +49,61 @@ pub(crate) fn apply_native_response_compression(
     }
 }
 
+// A shared cache must know how to select the representation even on the
+// very first identity response, a validator refresh, or an encoder failure.
+fn representation_can_vary(
+    request: &NativeHttp1Request,
+    response: &NativeHttp1Response,
+    config: &fluxheim_config::CompressionConfig,
+) -> bool {
+    if !config.enabled
+        || !(cfg!(feature = "compression-gzip") && config.gzip
+            || cfg!(feature = "compression-brotli") && config.brotli
+            || cfg!(feature = "compression-zstd") && config.zstd)
+        || !matches!(request.method.as_str(), "GET" | "HEAD")
+        || !matches!(response.status(), 200 | 206 | 304)
+        || response.trailers.is_some()
+        || response_has_header(response, "set-cookie")
+        || response_cache_control_blocks_compression(response)
+    {
+        return false;
+    }
+    // A HEAD/304 or a partial response may omit information about the
+    // complete representation. Do not infer ineligibility from an empty body.
+    if request.method == "HEAD" || response.status() != 200 {
+        return !response_has_header(response, "content-type")
+            || response_content_type_is_compressible(response);
+    }
+    !response_has_content_encoding(response)
+        && !response_has_header(response, "content-range")
+        && response_content_type_is_compressible(response)
+        && response_content_length_in_compression_bounds(response, config)
+}
+
+fn request_forbids_transform(request: &NativeHttp1Request) -> bool {
+    request
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("cache-control"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|value| {
+            value
+                .split('=')
+                .next()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("no-transform"))
+        })
+}
+
 fn selected_route_compression(
     request: &NativeHttp1Request,
     response: &NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
 ) -> Option<ResponseCompressionEncoder> {
-    if !(config.enabled
-        && response.trailers.is_none()
-        && request.method == "GET"
-        && response.status() == 200
-        && !response_has_content_encoding(response)
-        && !response_has_header(response, "content-range")
-        && !response_has_header(response, "set-cookie")
-        && !request_has_header(request, "authorization")
-        && !request_has_header(request, "cookie")
-        && !response_cache_control_blocks_compression(response)
-        && response_content_type_is_compressible(response)
-        && response_content_length_in_compression_bounds(response, config))
+    if request.method != "GET"
+        || response.status() != 200
+        || request_has_header(request, "authorization")
+        || request_has_header(request, "cookie")
+        || request_forbids_transform(request)
     {
         return None;
     }
@@ -197,7 +238,7 @@ fn append_vary_accept_encoding(response: &mut NativeHttp1Response) {
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
         .flat_map(|(_, value)| value.split(','))
-        .any(|field| field.trim().eq_ignore_ascii_case("accept-encoding"));
+        .any(|field| field.trim() == "*" || field.trim().eq_ignore_ascii_case("accept-encoding"));
     if !has_accept_encoding {
         response.push_header("vary", "accept-encoding");
     }

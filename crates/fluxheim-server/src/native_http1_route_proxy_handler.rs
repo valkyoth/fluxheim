@@ -294,43 +294,16 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 return response;
             }
             #[cfg(feature = "php-fpm")]
-            if let Some(php) = &self.fallback_php
-                && let Some(resolved) = php.resolve_for_fallback(&path)
+            let php_resolution = self
+                .fallback_php
+                .as_ref()
+                .and_then(|php| php.resolve_for_fallback(&path));
+            #[cfg(feature = "php-fpm")]
+            let try_static = php_resolution.is_none();
+            #[cfg(not(feature = "php-fpm"))]
+            let try_static = true;
+            if try_static && let Some(response) = self.fallback_web_response(&request, &path).await
             {
-                let cors_origin = self
-                    .fallback_response_headers
-                    .cors_response_origin(&request);
-                #[cfg(feature = "wasm")]
-                let wasm_response_context = NativeWasmHeaderContext::from_path(&path);
-                #[cfg(feature = "wasm")]
-                if let Some(response) = wasm_request_header_rejection(
-                    &self.wasm_hooks,
-                    &mut request,
-                    wasm_response_context,
-                )
-                .await
-                {
-                    return response;
-                }
-                let response_metadata_method = request.method.clone();
-                let mut response = php.handle_resolved(request, path, resolved).await;
-                self.fallback_response_headers
-                    .apply_with_cors_origin(cors_origin.as_deref(), &mut response);
-                #[cfg(feature = "wasm")]
-                if let Some(failure) = wasm_response_header_failure(
-                    &self.wasm_hooks,
-                    wasm_response_context,
-                    &mut response,
-                )
-                .await
-                {
-                    return failure;
-                }
-                self.fallback_response_headers
-                    .apply_digests_for_method(&response_metadata_method, &mut response);
-                return response;
-            }
-            if let Some(response) = self.fallback_web_response(&request, &path).await {
                 return self.apply_wasm_response_headers(request, response).await;
             }
             #[cfg(feature = "php-fpm")]
@@ -351,9 +324,31 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     return response;
                 }
                 let response_metadata_method = request.method.clone();
-                let mut response = php.handle(request).await;
+                #[cfg(any(
+                    feature = "compression-brotli",
+                    feature = "compression-gzip",
+                    feature = "compression-zstd"
+                ))]
+                let compression_request = self
+                    .fallback_compression
+                    .as_ref()
+                    .map(|_| request.metadata_snapshot());
+                let mut response = match php_resolution {
+                    Some(resolved) => php.handle_resolved(request, path, resolved).await,
+                    None => php.handle(request).await,
+                };
                 self.fallback_response_headers
                     .apply_with_cors_origin(cors_origin.as_deref(), &mut response);
+                #[cfg(any(
+                    feature = "compression-brotli",
+                    feature = "compression-gzip",
+                    feature = "compression-zstd"
+                ))]
+                if let (Some(compression), Some(metadata)) =
+                    (&self.fallback_compression, compression_request.as_ref())
+                {
+                    apply_native_response_compression(metadata, &mut response, compression);
+                }
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
                     &self.wasm_hooks,

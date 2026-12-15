@@ -344,3 +344,65 @@ async fn native_route_proxy_vhost_php_denied_paths_do_not_fall_through_to_static
     assert!(static_response.ends_with("body{}"));
     capture.assert_reason("path_rejected", 1);
 }
+
+#[cfg(all(feature = "php-fpm", feature = "compression-gzip"))]
+#[tokio::test]
+async fn vhost_php_and_static_compression_vary_on_http2_identity_and_gzip() {
+    use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
+    use std::{io::Read, sync::Arc};
+    let _fixture = crate::native_http1_route_static_web_tests::static_fixture_slot().await;
+    let root = tempfile::TempDir::new().unwrap();
+    std::fs::write(root.path().join("index.php"), b"not the response").unwrap();
+    std::fs::write(root.path().join("site.css"), b"style").unwrap();
+    for coding in ["identity", "gzip"] {
+        let fpm = fastcgi_responder(
+            b"Content-Type: text/plain\r\nCache-Control: public, max-age=60\r\n\r\nphp",
+        )
+        .await;
+        let mut vhost = native_route_proxy_test_vhost();
+        vhost.web.root = Some(root.path().to_path_buf());
+        vhost.php.enabled = true;
+        vhost.php.root = vhost.web.root.clone();
+        vhost.php.fpm.tcp = Some(fpm.to_string());
+        vhost.php.fpm.allow_private_tcp_upstreams = true;
+        vhost.compression = Some(fluxheim_config::CompressionConfig {
+            enabled: true,
+            min_bytes: fluxheim_config::ByteSize::from_bytes(1),
+            ..Default::default()
+        });
+        let router = NativeHttp1RouteProxy::from_vhost_config(
+            &vhost,
+            &Default::default(),
+            None,
+            DownstreamHttp1Policy::default(),
+            0,
+        )
+        .unwrap();
+        let adapter = NativeHttp2RouteAdapter::new(Arc::new(router), None, Default::default());
+        for (path, expected) in [("/index.php", "php"), ("/site.css", "style")] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert("accept-encoding", coding.parse().unwrap());
+            let response = adapter
+                .handle(NativeHttp2Request {
+                    method: http::Method::GET,
+                    uri: format!("https://route.test{path}").parse().unwrap(),
+                    headers,
+                    body: Default::default(),
+                    trailers: None,
+                })
+                .await;
+            assert_eq!(response.status, 200);
+            assert_eq!(response.headers["vary"], "accept-encoding");
+            if coding == "gzip" {
+                assert_eq!(response.headers["content-encoding"], coding);
+                let mut decoded = String::new();
+                flate2::read::GzDecoder::new(response.body.as_ref())
+                    .read_to_string(&mut decoded)
+                    .unwrap();
+                assert_eq!(decoded, expected);
+            } else {
+                assert_eq!(response.body.as_ref(), expected.as_bytes());
+            }
+        }
+    }
+}

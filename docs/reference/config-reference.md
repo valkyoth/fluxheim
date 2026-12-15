@@ -2529,15 +2529,17 @@ private` and `no-store` also suppress compression, including qualified forms
 such as `private="Set-Cookie"`. Fluxheim prefers
 `br`, then `zstd`, then `gzip` when those codecs are enabled and accepted by
 the client (higher quality wins before that tie-break). Fluxheim removes original
-length, ETag, Content-Digest and Repr-Digest metadata and adds
-`Vary: Accept-Encoding` on successful compression; the HTTP/1 writer supplies
+length, ETag, Content-Digest and Repr-Digest metadata on successful compression;
+the HTTP/1 writer supplies
 the encoded body's new Content-Length. `Accept-Encoding` q-values are
 parsed as finite RFC-style values from `0` through `1` with at most three
 decimal digits. Explicit coding entries take precedence over `*`; malformed,
 unknown, duplicate, or empty parameter/list forms select identity rather than
-enabling an encoding. However, identity exclusion is not enforced,
-and identity/HEAD/304 can omit Vary despite encoding-dependent output
-. Neither behavior is a completed negotiation contract.
+enabling an encoding. For potentially compressible public responses, `Vary:
+Accept-Encoding` is applied before encoding, including identity, HEAD and
+304 responses. Other Vary fields and wildcards are preserved. Request and
+response `no-transform` both suppress encoding. Identity exclusion is not yet
+enforced.
 
 `min_bytes` and `max_input_bytes` bound the original response size.
 `max_output_bytes` bounds the encoded response size with a codec sink that

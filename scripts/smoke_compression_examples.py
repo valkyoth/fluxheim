@@ -14,6 +14,7 @@ import threading
 import time
 
 from smoke_geoip_examples import replace_once
+from smoke_log_file_rotation import fixture_parent, private_fixture, protect_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/compression/local.toml"
@@ -43,6 +44,9 @@ def origin():
                 self.send_header("Set-Cookie", "fixture=1")
             if self.path.endswith("/vary"):
                 self.send_header("Vary", "Origin")
+                self.send_header("Vary", "Accept-Language")
+            if self.path.endswith("/vary-star"):
+                self.send_header("Vary", "*")
             if not self.path.endswith("/unknown-length"):
                 self.send_header("Content-Length", str(len(BODY)))
             self.send_header("Connection", "close")
@@ -72,11 +76,9 @@ def origin():
 
 @contextmanager
 def gateway(source, upstream):
-    parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")],
-                                     text=True, timeout=10).strip()
-    with tempfile.TemporaryDirectory(prefix="compression-guide-", dir=parent) as directory:
-        root = Path(directory)
+    with private_fixture(fixture_parent(False)) as root:
         (root / "site").mkdir(mode=0o700)
+        protect_directory(root / "site")
         (root / "site/asset.txt").write_bytes(BODY)
         (root / "site/small.txt").write_bytes(b"small")
         with socket.socket() as reservation:
@@ -147,26 +149,62 @@ def gzip_response(result):
 def checks(port):
     for path in ("/asset.txt", "/origin/text", "/origin/unknown-length"):
         gzip_response(request(port, path))
-    _, headers, _ = request(port, "/origin/vary")
-    assert {part.strip().lower() for part in headers["vary"].split(",")} == {"origin", "accept-encoding"}
+    for encoding in ("gzip", "identity"):
+        _, headers, _ = request(port, "/origin/vary", encoding)
+        assert sorted(part.strip().lower() for part in headers["vary"].split(",")) == [
+            "accept-encoding", "accept-language", "origin"]
+        assert request(port, "/origin/vary-star", encoding)[1]["vary"] == "*"
+        for path in ("/asset.txt", "/origin/text", "/origin/unknown-length"):
+            assert request(port, path, encoding)[1]["vary"].lower() == "accept-encoding"
+    assert "content-encoding" not in request(port, "/asset.txt", extra={"Cache-Control": "no-transform"})[1]
     for path in ("/plain/asset.txt", "/small.txt", "/origin/private", "/origin/no-store",
                  "/origin/no-transform", "/origin/cookie", "/origin/image", "/origin/error"):
         assert "content-encoding" not in request(port, path)[1], path
     for extra in ({"Cookie": "fixture=1"}, {"Authorization": "Bearer fixture"}, {"Range": "bytes=0-9"}):
         assert "content-encoding" not in request(port, "/asset.txt", extra=extra)[1]
     _, headers, body = request(port, "/asset.txt", method="HEAD")
-    assert body == b"" and "content-encoding" not in headers and "vary" not in headers
+    assert body == b"" and "content-encoding" not in headers and headers["vary"].lower() == "accept-encoding"
     for encoding in ("gzip;q=0, *;q=1", "gzip;q=invalid", "gzip;other=1", "gzip,,br"):
         assert "content-encoding" not in request(port, "/asset.txt", encoding)[1]
 
-    # documented contract/002 characterize open gaps, not desired cache/client policy.
+    # Forbidden identity negotiation is tested independently from variation.
     for encoding in ("identity", "gzip;q=0, identity;q=0, *;q=0", "*;q=0"):
         status, headers, body = request(port, "/asset.txt", encoding)
-        assert status == 200 and body == BODY and "vary" not in headers
+        assert status == 200 and body == BODY and headers["vary"].lower() == "accept-encoding"
     etag = request(port, "/asset.txt", "identity")[1]["etag"]
     status, headers, _ = request(port, "/asset.txt", extra={"If-None-Match": etag})
-    assert status == 304 and "vary" not in headers
-    print("compression: gzip roundtrip, scopes, buffered origin, safety exclusions and known gaps: ok")
+    assert status == 304 and headers["vary"].lower() == "accept-encoding"
+    print("compression: gzip roundtrip, scopes, buffered origin, Vary and exclusions: ok")
+
+
+def cache_checks(source, upstream):
+    cache_config = """
+enabled = true
+status_header = "x-cache"
+extensions = ["txt"]
+content_types = ["text/plain"]
+"""
+    source = replace_once(source, "[vhosts.web]", "[vhosts.cache]" + cache_config + """
+local_static = true
+[vhosts.cache.memory]
+enabled = true
+[vhosts.web]""")
+    source = replace_once(source, "[vhosts.routes.proxy]", "[vhosts.routes.cache]" + cache_config + """
+[vhosts.routes.cache.memory]
+enabled = true
+[vhosts.routes.proxy]""")
+    with gateway(source, upstream) as port:
+        for path, first in (("/asset.txt", "identity"), ("/origin/file.txt", "gzip")):
+            for index, value in enumerate((first, "identity", "gzip", "identity", "gzip")):
+                result = request(port, path, value)
+                status, headers, body = result
+                assert headers.get("x-cache") == ("MISS" if index == 0 else "HIT"), (path, headers)
+                assert headers["vary"].lower() == "accept-encoding"
+                if value == "gzip":
+                    gzip_response(result)
+                else:
+                    assert status == 200 and body == BODY and "content-encoding" not in headers
+    print("compression: local and origin cache hits negotiate per request: ok")
 
 
 def main():
@@ -174,6 +212,7 @@ def main():
     with origin() as upstream:
         with gateway(source, upstream) as port:
             checks(port)
+        cache_checks(source, upstream)
         all_codecs = replace_once(source, "zstd = false", "zstd = true")
         all_codecs = replace_once(all_codecs, "brotli = false", "brotli = true")
         with gateway(all_codecs, upstream) as port:
@@ -187,6 +226,7 @@ def main():
         with gateway(small_output, upstream) as port:
             status, headers, body = request(port, "/asset.txt", "gzip, identity;q=0")
             assert status == 200 and body == BODY and "content-encoding" not in headers
+            assert headers["vary"].lower() == "accept-encoding"
         print("compression: three-codec wire selection and bounded-output identity fallback: ok")
 
 

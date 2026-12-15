@@ -28,7 +28,7 @@ codec features. This is a compile-time boundary, not a runtime toggle.
 For the complete local tests below:
 
 ```sh
-cargo build --locked --bin fluxheim --no-default-features --features proxy,web,tls-rustls,compression-gzip,compression-zstd,compression-brotli
+cargo build --locked --bin fluxheim --no-default-features --features cache,proxy,web,tls-rustls,compression-gzip,compression-zstd,compression-brotli
 ```
 
 Config validation alone does not prove a selected codec exists in the binary.
@@ -174,9 +174,9 @@ collection; unknown origin length does not imply streaming or exclusion.
 A range response with status 206 is skipped; an origin ignoring Range and
 returning a full eligible 200 can still be compressed.
 
-Response `no-transform` is enforced. Request `no-transform` is not inspected
-by this filter; do not use it as the application's only opt-out. Set the origin
-response directive or disable the route. The advisory request directive is
+Both request and response `Cache-Control: no-transform` prevent Fluxheim from
+encoding a response. An application that never wants transformation should
+set the response directive or disable compression for the route. The advisory request directive is
 described in [RFC 9111 section 5.2.1.6](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.1.6).
 
 ## Negotiation And Metadata
@@ -197,23 +197,25 @@ parameter or empty list member currently leaves the response uncompressed.
 Unknown valid coding names are not themselves malformed.
 
 Successful compression removes original ETag, Content-Digest and Repr-Digest,
-sets Content-Encoding and adds Accept-Encoding to Vary without removing other
-Vary fields. The native HTTP/1 writer emits a fresh Content-Length for the
+sets Content-Encoding and keeps existing Vary fields. The native HTTP/1 writer emits a fresh Content-Length for the
 completed encoded body, not the original length. Configured digest generation
 on the proxy finishing path can calculate fresh metadata after encoding.
 
-Two open correctness gaps:
+For public resources that can be compressed, Fluxheim adds
+`Vary: Accept-Encoding` **before** choosing the encoding. This includes an
+identity response, an encoder falling back to identity, and HEAD or 304
+responses, even if those responses omit the usual size or type information.
+Existing field names such as `Origin` and `Accept-Language` are preserved.
+A pre-existing `Vary: *` remains a wildcard. An existing Accept-Encoding is
+not duplicated. An opted-out route does not receive automatic variation.
+This also applies to the vhost's PHP-FPM fallback, not just explicit routes.
 
-- **Current limitation:** Vary is added only after successful compression. Identity,
-  HEAD and static 304 responses can lack Accept-Encoding variation even when
-  another request to that URL receives gzip. A downstream cache can reuse an
-  identity response without considering the next client's preferences.
-- **Current limitation:** identity is not included in the acceptability decision.
+**Current limitation:** identity is not included in the acceptability decision.
   Even `identity;q=0` or `*;q=0` can receive identity 200 when no codec is
   chosen or encoding fails. This contradicts the identity-exclusion rule in
   [RFC 9110 section 12.5.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3).
 
-These are queued corrections, not accepted protocol guarantees. Falling back
+Falling back
 to identity is not universally safe merely because the bytes remain intact.
 
 ## Caches And Validators
@@ -223,11 +225,11 @@ compression applies to returned responses, including cache hits. It is not a
 persistent precompressed-variant store. Origin-supplied encodings, Vary admission,
 personalized responses and keys still require the [cache policies](cache.md).
 
-Until the documented limitation is corrected, operators can explicitly include Accept-Encoding
-in response Vary policy for affected resources. Preserve all other variation
-fields: replacing Vary: Origin with only Accept-Encoding creates another problem.
-This workaround does not fix forbidden identity fallback, representation
-validators or [static conditional gaps](static-files.md#validators-and-byte-ranges).
+No manual Vary override is needed for Fluxheim's own compression. If an
+upstream chooses the representation itself it must supply its own correct
+`Vary`. In particular, do not replace `Vary: Origin` with just
+`Vary: Accept-Encoding`. Clear downstream caches of older responses lacking
+the variation field when enabling this behavior.
 
 Files such as `app.js.br` or `app.js.gz` are not automatically selected.
 There is no precompressed-sidecar mapping or hardware-accelerator selection.

@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Compression varies eligible responses on Accept-Encoding even for identity,
+  HEAD and 304 responses. It honors request no-transform and the configured
+  PHP fallback policy. Clear downstream caches of older unvaried responses.
+
 - Directory listings return a private 500 instead of a partial page when over
   4,096 names (including hidden entries) or 1 MiB of displayed name bytes.
   Configured index files still take precedence.
