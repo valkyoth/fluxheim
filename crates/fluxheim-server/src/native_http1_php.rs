@@ -39,6 +39,7 @@ pub(crate) struct NativePhpResponsePlan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct NativePhpScriptResolution {
     pub(crate) local_path: std::path::PathBuf,
+    pub(crate) directory_index: bool,
     pub(crate) script_name: String,
     pub(crate) path_info: String,
 }
@@ -46,7 +47,6 @@ pub(crate) struct NativePhpScriptResolution {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum NativePhpScriptResolve {
     Execute(NativePhpScriptResolution),
-    RedirectDirectorySlash,
     Decline,
     NotFound,
     Forbidden,
@@ -269,30 +269,38 @@ pub(crate) fn native_php_request_plan(
     php: &PhpConfig,
     root: &Path,
     fpm_root: &Path,
-    local_script: &Path,
+    script: &NativePhpScriptResolution,
     vhost_name: &str,
     server_port: &str,
 ) -> io::Result<NativePhpRequestPlan> {
     let target = http1_request_target(&request.method, &request.target)
         .map_err(|_| invalid_php_request("invalid request target"))?;
     let (request_uri, request_path, query) = native_php_request_target_parts(target)?;
-    let script = fluxheim_php_fpm::php_script_name_for_request(
-        request_path,
-        &php.index,
-        php.path_info,
-        &php.allowed_extensions,
-    )
-    .ok_or_else(|| invalid_php_request("invalid PHP script path"))?;
+    if !fluxheim_common::path_safety::safe_forward_path(request_path)
+        || fluxheim_php_fpm::php_static_file_script_name(
+            root,
+            &script.local_path,
+            &php.allowed_extensions,
+        )
+        .as_deref()
+            != Some(&script.script_name)
+        || (!script.path_info.is_empty()
+            && (php.path_info != fluxheim_config::PhpPathInfoMode::Split
+                || !script.path_info.starts_with('/')
+                || script.path_info.contains('%')))
+    {
+        return Err(invalid_php_request("invalid resolved PHP script"));
+    }
     if fluxheim_php_fpm::php_script_name_denied(&php.deny_path_prefixes, &script.script_name) {
         return Err(invalid_php_request("PHP script path is denied"));
     }
 
     let document_root = fpm_root
         .to_str()
-        .ok_or_else(|| invalid_php_request("PHP fpm_root is not valid UTF-8"))?
-        .to_owned();
+        .and_then(fluxheim_php_fpm::php_fpm_wire_root)
+        .ok_or_else(|| invalid_php_request("invalid PHP fpm_root"))?;
     let script_filename =
-        fluxheim_php_fpm::php_fpm_script_filename(root, fpm_root, local_script)
+        fluxheim_php_fpm::php_fpm_script_filename(root, fpm_root, &script.local_path)
             .ok_or_else(|| invalid_php_request("PHP script path is outside php.root"))?;
     let path_translated = if script.path_info.is_empty() {
         None
@@ -374,8 +382,8 @@ pub(crate) fn native_php_request_plan(
     }
 
     Ok(NativePhpRequestPlan {
-        script_name: script.script_name,
-        path_info: script.path_info,
+        script_name: script.script_name.clone(),
+        path_info: script.path_info.clone(),
         script_filename,
         path_translated,
         params,

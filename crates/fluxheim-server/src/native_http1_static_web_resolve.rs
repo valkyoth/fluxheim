@@ -9,7 +9,7 @@ use super::{NativeHttp1StaticWeb, NativeStaticFile, NativeStaticResolve};
 // PHP-FPM needs a checked script path, not read access to the script contents.
 pub(super) struct StaticPath {
     pub(super) path: PathBuf,
-    directory_index: bool,
+    pub(super) directory_index: bool,
 }
 
 impl NativeHttp1StaticWeb {
@@ -227,43 +227,53 @@ impl NativeStaticResolve {
             target = url;
             (target.0.as_str(), target.1.as_deref())
         };
-        // Preserve the original wire spelling. Decode only to reject ambiguous
-        // separators/dot segments and to display a readable, HTML-escaped title.
-        let Ok(display) = percent_decode_str(path).decode_utf8() else {
-            return Some(invalid());
-        };
-        if !path.starts_with('/')
-            || display.starts_with("//")
-            || display.contains('\\')
-            || display.chars().any(char::is_control)
-            || display.split('/').any(|part| matches!(part, "." | ".."))
-            || [path, query.unwrap_or_default()].iter().any(|value| {
-                value
-                    .bytes()
-                    .any(|b| !b.is_ascii_graphic() || matches!(b, b'#' | b'\\'))
-            })
-        {
-            return Some(invalid());
-        }
-        if !path.ends_with('/') {
-            let mut location = format!("{path}/");
-            if let Some(query) = query {
-                location.push('?');
-                location.push_str(query);
-            }
-            return Some(
-                crate::NativeHttp1Response::new(308, "Permanent Redirect", b"")
-                    .with_header("location", location)
-                    .with_header("cache-control", "private, no-store"),
-            );
-        }
-        if let Some(listing) = listing {
-            // Reserve room for two HTML-escaped copies in the bounded page.
-            if display.len() > 1024 * 1024 {
-                return Some(invalid());
-            }
-            listing.path = display.into_owned();
-        }
-        None
+        directory_url_response(path, query, listing)
     }
+}
+
+pub(crate) fn directory_url_response(
+    path: &str,
+    query: Option<&str>,
+    listing: Option<&mut fluxheim_web::DirectoryListing>,
+) -> Option<crate::NativeHttp1Response> {
+    let invalid =
+        || crate::NativeHttp1Response::new(400, "Bad Request", b"invalid directory URL\n");
+    // Preserve the original wire spelling. Decode only to reject ambiguous
+    // separators/dot segments and to display a readable, HTML-escaped title.
+    let Ok(display) = percent_decode_str(path).decode_utf8() else {
+        return Some(invalid());
+    };
+    if !path.starts_with('/')
+        || display.starts_with("//")
+        || display.contains('\\')
+        || display.chars().any(char::is_control)
+        || display.split('/').any(|part| matches!(part, "." | ".."))
+        || [path, query.unwrap_or_default()].iter().any(|value| {
+            value
+                .bytes()
+                .any(|b| !b.is_ascii_graphic() || matches!(b, b'#' | b'\\'))
+        })
+    {
+        return Some(invalid());
+    }
+    if !path.ends_with('/') {
+        let mut location = format!("{path}/");
+        if let Some(query) = query {
+            location.push('?');
+            location.push_str(query);
+        }
+        return Some(
+            crate::NativeHttp1Response::new(308, "Permanent Redirect", b"")
+                .with_header("location", location)
+                .with_header("cache-control", "private, no-store"),
+        );
+    }
+    if let Some(listing) = listing {
+        // Reserve room for two HTML-escaped copies in the bounded page.
+        if display.len() > 1024 * 1024 {
+            return Some(invalid());
+        }
+        listing.path = display.into_owned();
+    }
+    None
 }

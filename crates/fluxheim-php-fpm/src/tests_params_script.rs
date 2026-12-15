@@ -374,7 +374,12 @@ fn php_static_file_script_names_are_rooted_and_hidden_safe() {
 }
 
 #[test]
-fn php_directory_index_redirect_policy_matches_runtime() {
+fn php_directory_index_redirect_compares_decoded_script_paths() {
+    assert!(php_should_redirect_directory_index(
+        "/news desk",
+        "/news desk/start.php",
+        "start.php"
+    ));
     assert!(php_should_redirect_directory_index(
         "/blog",
         "/blog/index.php",

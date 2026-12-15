@@ -55,7 +55,7 @@ fn php_fpm_join_wire_path<'a>(
     Some(translated)
 }
 
-fn php_fpm_wire_root(root: &str) -> Option<String> {
+pub fn php_fpm_wire_root(root: &str) -> Option<String> {
     // php-cgi expects DOS/UNC paths and rejects the Win32 verbatim namespace.
     let Some(verbatim) = root.strip_prefix(r#"\\?\"#) else {
         return (!root.starts_with(r#"\\.\"#)).then(|| root.to_owned());
@@ -89,7 +89,8 @@ pub fn php_script_name_for_request(
     let decoded = percent_encoding::percent_decode_str(request_path)
         .decode_utf8()
         .ok()?;
-    if !decoded.starts_with('/') || decoded.chars().any(char::is_control) {
+    // The decoded script name is a filesystem identity, never another encoded URL.
+    if !decoded.starts_with('/') || decoded.contains('%') || decoded.chars().any(char::is_control) {
         return None;
     }
 
@@ -146,6 +147,8 @@ pub fn php_script_name_denied(deny_path_prefixes: &[String], script_name: &str) 
     })
 }
 
+/// Compare a decoded, application-relative path to an already selected index.
+/// Construct the actual redirect from the original public URL, not this path.
 pub fn php_should_redirect_directory_index(
     request_path: &str,
     script_name: &str,

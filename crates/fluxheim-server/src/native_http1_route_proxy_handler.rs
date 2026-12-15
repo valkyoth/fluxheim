@@ -283,10 +283,7 @@ impl NativeHttp1RouteProxy {
                     .fallback_compression
                     .as_ref()
                     .map(|_| request.metadata_snapshot());
-                let mut response = match php_resolution {
-                    Some(resolved) => php.handle_resolved(request, path, resolved).await,
-                    None => php.handle(request).await,
-                };
+                let mut response = php.handle(request, (&path, query.as_deref()), php_resolution).await;
                 self.fallback_response_headers
                     .apply_with_cors_origin(cors_origin.as_deref(), &mut response);
                 #[cfg(any(

@@ -4342,8 +4342,10 @@ falls back to its generated error response. Use this for NGINX-style
 never expose backend details. PHP error-page lists are capped at 64 entries and
 cannot contain duplicate statuses.
 When a slashless request resolves to a directory PHP index, Fluxheim returns a
-canonical `308` redirect before executing the script, for example `/blog` to
-`/blog/` when `/blog/index.php` exists.
+canonical `308` redirect before executing the script, for example `/blog?x=1`
+to `/blog/?x=1` when `/blog/index.php` exists. The redirect preserves the
+public path; CGI `REQUEST_URI` includes route rewrites. `SCRIPT_NAME` and
+`DOCUMENT_URI` name the selected script, including its directory.
 `max_response_bytes` defaults to `64MiB`; set a smaller value on
 memory-constrained or high-assurance edge nodes. Because PHP responses are
 currently buffered, the configured value is capped at `64MiB`. Serve large

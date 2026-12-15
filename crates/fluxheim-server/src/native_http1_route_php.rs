@@ -123,27 +123,15 @@ impl NativePhpFpmRoute {
         self.config.request_timeout_secs
     }
 
-    pub(crate) async fn handle(&self, request: NativeHttp1Request) -> NativeHttp1Response {
-        self.dispatch(request, None).await
-    }
-
-    pub(crate) async fn handle_resolved(
+    pub(crate) async fn handle(
         &self,
         request: NativeHttp1Request,
-        path: String,
-        resolved: io::Result<NativePhpScriptResolve>,
-    ) -> NativeHttp1Response {
-        self.dispatch(request, Some((path, resolved))).await
-    }
-
-    async fn dispatch(
-        &self,
-        request: NativeHttp1Request,
-        resolved: Option<(String, io::Result<NativePhpScriptResolve>)>,
+        public_url: (&str, Option<&str>),
+        resolved: Option<io::Result<NativePhpScriptResolve>>,
     ) -> NativeHttp1Response {
         let metrics =
             crate::native_php_metrics::PhpRequestMetrics::start(&self.vhost_name, &request.method);
-        let response = self.handle_inner(request, resolved).await;
+        let response = self.handle_inner(request, public_url, resolved).await;
         metrics.finish(response.status());
         response
     }
@@ -151,7 +139,8 @@ impl NativePhpFpmRoute {
     async fn handle_inner(
         &self,
         request: NativeHttp1Request,
-        resolved: Option<(String, io::Result<NativePhpScriptResolve>)>,
+        public_url: (&str, Option<&str>),
+        resolved: Option<io::Result<NativePhpScriptResolve>>,
     ) -> NativeHttp1Response {
         if !self.config.allowed_methods.contains(&request.method) {
             let body = if request.method == "HEAD" {
@@ -163,24 +152,18 @@ impl NativePhpFpmRoute {
                 .with_header("allow", self.config.allowed_methods.join(", "))
                 .close_connection();
         }
-        let (path, resolved) = match resolved {
-            Some(parts) => parts,
+        let resolved = match resolved {
+            Some(result) => result,
             None => {
                 let Some((path, _)) = request_path_and_query(&request) else {
                     return NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                         .close_connection();
                 };
-                let resolved = self.files.resolve_php_script(&self.config, &path, true);
-                (path, resolved)
+                self.files.resolve_php_script(&self.config, &path, true)
             }
         };
         let script = match resolved {
             Ok(NativePhpScriptResolve::Execute(script)) => script,
-            Ok(NativePhpScriptResolve::RedirectDirectorySlash) => {
-                return NativeHttp1Response::new(308, "Permanent Redirect", Vec::new())
-                    .with_header("location", format!("{path}/"))
-                    .close_connection();
-            }
             Ok(NativePhpScriptResolve::Decline | NativePhpScriptResolve::NotFound) => {
                 return NativeHttp1Response::new(404, "Not Found", b"not found\n")
                     .close_connection();
@@ -201,6 +184,18 @@ impl NativePhpFpmRoute {
                     .close_connection();
             }
         };
+        if script.directory_index {
+            if !fluxheim_common::path_safety::safe_forward_path(public_url.0) {
+                return NativeHttp1Response::new(400, "Bad Request", Vec::new()).close_connection();
+            }
+            if let Some(response) = crate::native_http1_static_web::directory_url_response(
+                public_url.0,
+                public_url.1,
+                None,
+            ) {
+                return response.close_connection();
+            }
+        }
         let Ok(_permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
             fluxheim_observability::operational::security(
                 fluxheim_observability::event::SecurityReason::AdmissionRejected,
@@ -234,7 +229,7 @@ impl NativePhpFpmRoute {
             &self.config,
             &self.root,
             &self.fpm_root,
-            &script.local_path,
+            &script,
             &self.vhost_name,
             &server_port,
         ) {
@@ -281,11 +276,14 @@ impl NativePhpFpmRoute {
     ) -> Option<io::Result<NativePhpScriptResolve>> {
         let resolved = self.files.resolve_php_script(&self.config, path, true);
         match &resolved {
-            Ok(
-                NativePhpScriptResolve::Execute(_)
-                | NativePhpScriptResolve::RedirectDirectorySlash
-                | NativePhpScriptResolve::Forbidden,
-            ) => Some(resolved),
+            Ok(NativePhpScriptResolve::Execute(_) | NativePhpScriptResolve::Forbidden) => {
+                Some(resolved)
+            }
+            Ok(NativePhpScriptResolve::NotFound)
+                if self.resolution_error_requires_php_fail_closed(path) =>
+            {
+                Some(resolved)
+            }
             Ok(NativePhpScriptResolve::Decline | NativePhpScriptResolve::NotFound) => None,
             Err(error) if self.resolution_error_requires_php_fail_closed(path) => {
                 log::warn!(
@@ -405,10 +403,10 @@ mod tests {
         };
 
         let response = php
-            .handle_resolved(
+            .handle(
                 request,
-                "/index.php".to_owned(),
-                Ok(NativePhpScriptResolve::Forbidden),
+                ("/index.php", None),
+                Some(Ok(NativePhpScriptResolve::Forbidden)),
             )
             .await;
 

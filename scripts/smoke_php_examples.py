@@ -37,6 +37,9 @@ file_put_contents($counter, (string)($n + 1));
 echo json_encode([
     'method' => $_SERVER['REQUEST_METHOD'],
     'script' => $_SERVER['SCRIPT_NAME'],
+    'document_uri' => $_SERVER['DOCUMENT_URI'],
+    'document_root' => $_SERVER['DOCUMENT_ROOT'],
+    'translated' => $_SERVER['PATH_TRANSLATED'] ?? '',
     'filename' => $_SERVER['SCRIPT_FILENAME'],
     'uri' => $_SERVER['REQUEST_URI'],
     'query' => $_SERVER['QUERY_STRING'],
@@ -163,16 +166,27 @@ def method_checks(root, listen, allowed=PHP_METHODS):
             assert decoded["body"] == (body or b"").decode()
 
 
+def directory_checks(listen, prefix=""):
+    for path in ("/blog", "/news%20desk"):
+        for suffix in ("?keep=1&next=%2Fpath%2Bv", "?", ""):
+            target = prefix + path
+            status, fields, _ = request(listen, target + suffix)
+            assert status == 308 and fields["location"] == target + "/" + suffix, fields
+            assert fields["cache-control"] == "private, no-store"
+        data = json.loads(request(listen, target + "/?keep=1")[2])
+        script = path.replace("%20", " ") + "/index.php"
+        assert data["script"] == data["document_uri"] == script
+        assert data["uri"] == path + "/?keep=1" and data["query"] == "keep=1"
+        assert Path(data["filename"]).parts[-2:] == (script.split("/")[1], "index.php")
+        assert data["path_info"] == ""
+    assert json.loads(request(listen, prefix + "/")[2])["script"] == "/index.php"
+
+
 def characterize(root, source, listen):
     with gateway(root, source, listen):
         common_checks(listen)
         method_checks(root, listen)
-        # documented contract: redirect loses query, and directory CGI names use root index.
-        status, fields, _ = request(listen, "/blog?keep=1")
-        assert status == 308 and fields["location"] == "/blog/"
-        data = json.loads(request(listen, "/blog/")[2])
-        assert Path(data["filename"]).parts[-2:] == ("blog", "index.php")
-        assert data["script"] == "/index.php"
+        directory_checks(listen)
         # documented contract: no offload; internal headers are removed, PHP body retained.
         for mode in ("accel", "sendfile", "expiry"):
             status, fields, data = request(listen, "/index.php?offload=" + mode)
@@ -189,6 +203,19 @@ def characterize(root, source, listen):
         assert request(listen)[0] == 200
         method_checks(root, listen)
         assert request(listen, "/style.css")[0] == 404
+        directory_checks(listen)
+
+    mounted = replace_once(route, 'path_prefix = "/"', 'path_prefix = "/app"\nstrip_prefix = "/app"')
+    with gateway(root, mounted, listen):
+        directory_checks(listen, "/app")
+        assert request(listen, "/app?mounted")[1]["location"] == "/app/?mounted"
+
+    mapped = replace_once(mounted, 'strip_prefix = "/app"', 'strip_prefix = "/app"\nrewrite_prefix = "/blog"')
+    with gateway(root, mapped, listen):
+        assert request(listen, "/app?keep=1")[1]["location"] == "/app/?keep=1"
+        data = json.loads(request(listen, "/app/?keep=1")[2])
+        assert data["script"] == "/blog/index.php"
+        assert data["uri"] == "/blog/?keep=1"
 
     for recipe in (source, route):
         restricted = replace_once(recipe, 'enabled = true', 'enabled = true\nallowed_methods = ["GET", "POST"]')
@@ -199,10 +226,30 @@ def characterize(root, source, listen):
     with gateway(root, split, listen):
         data = json.loads(request(listen, "/index.php/user/1?x=2")[2])
         assert data["path_info"] == "/user/1" and data["query"] == "x=2"
+        assert Path(data["translated"]).parts[-2:] == ("user", "1")
+        assert data["document_uri"] == data["script"] == "/index.php"
+        data = json.loads(request(listen, "/blog/index.php/user%20name?info=2")[2])
+        assert data["script"] == "/blog/index.php" and data["path_info"] == "/user name"
+        assert Path(data["translated"]).name == "user name"
     strict = replace_once(source, 'preset = "wordpress"', 'try_files = "strict"')
     with gateway(root, strict, listen):
         assert request(listen, "/article/hello")[0] == 404
         assert request(listen)[0] == 200
+
+    custom = replace_once(strict, 'index = "index.php"', 'index = "start.php"')
+    with gateway(root, custom, listen):
+        data = json.loads(request(listen, "/blog/")[2])
+        assert data["script"] == data["document_uri"] == "/blog/start.php"
+        assert Path(data["filename"]).parts[-2:] == ("blog", "start.php")
+    alternate = root / "fpm"
+    (alternate / "blog").mkdir(parents=True)
+    (alternate / "blog/index.php").write_text(PHP)
+    split_root = replace_once(source, '[vhosts.php]\n', '[vhosts.php]\nfpm_root = "fpm"\n')
+    with gateway(root, split_root, listen):
+        data = json.loads(request(listen, "/blog/")[2])
+        assert data["script"] == "/blog/index.php"
+        assert Path(data["filename"]).parts[-3:] == ("fpm", "blog", "index.php")
+        assert Path(data["document_root"]).name == "fpm"
 
     cached = source + '''\n[vhosts.cache]
 preset = "wordpress"
@@ -238,6 +285,9 @@ def main():
     with private_fixture(fixture_parent(False)) as root:
         site = root / "public"
         (site / "blog").mkdir(parents=True)
+        (site / "news desk").mkdir()
+        (site / "news desk/index.php").write_text(PHP)
+        (site / "blog/start.php").write_text(PHP)
         (site / "wp-content/uploads").mkdir(parents=True)
         for name in ("index.php", "extra.phtml", "blog/index.php", "wp-content/uploads/payload.php"):
             (site / name).write_text(PHP)

@@ -58,13 +58,23 @@ async fn php_handler_metrics_cover_direct_fallback_rejection_and_cancellation_on
     let canonical_root = std::fs::canonicalize(root.path()).unwrap();
     let mut php = super::tests::test_php_route(&canonical_root);
     php.vhost_name = "php-handler-metrics-test".to_owned();
-    assert_eq!(php.handle(request("GET")).await.status(), 404);
-    assert_eq!(php.handle(request("ATTACKER-METHOD")).await.status(), 405);
     assert_eq!(
-        php.handle_resolved(
+        php.handle(request("GET"), ("/index.php", None), None)
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        php.handle(request("ATTACKER-METHOD"), ("/index.php", None), None)
+            .await
+            .status(),
+        405
+    );
+    assert_eq!(
+        php.handle(
             request("POST"),
-            "/index.php".into(),
-            Ok(NativePhpScriptResolve::Forbidden)
+            ("/index.php", None),
+            Some(Ok(NativePhpScriptResolve::Forbidden))
         )
         .await
         .status(),
@@ -76,7 +86,7 @@ async fn php_handler_metrics_cover_direct_fallback_rejection_and_cancellation_on
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     php.config.fpm.tcp = Some(listener.local_addr().unwrap().to_string());
     php.config.fpm.allow_private_tcp_upstreams = true;
-    let mut handler = Box::pin(php.handle(request("GET")));
+    let mut handler = Box::pin(php.handle(request("GET"), ("/index.php", None), None));
     let accepted = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::select! {
             result = listener.accept() => result.unwrap(),

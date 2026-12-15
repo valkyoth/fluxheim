@@ -220,7 +220,9 @@ opt-in. Coordinate both roots and FPM's visible root during deployment/reload.
 
 Route rewrites change the URI passed to PHP. Do not add strip_prefix merely to
 make a filesystem path resolve: the application also sees changed URI/CGI data.
-Directory SCRIPT_NAME consistency and lost redirect queries are the documented limitation.
+For example, stripping `/app` redirects `/app/blog?x=1` to `/app/blog/?x=1`
+and supplies `REQUEST_URI=/blog/?x=1` and `SCRIPT_NAME=/blog/index.php`
+to the selected directory index. See [CGI variables](php.md#directory-urls-and-cgi-variables).
 Subpath applications need their generated links, cookies and redirects tested,
 not only a successful script response.
 

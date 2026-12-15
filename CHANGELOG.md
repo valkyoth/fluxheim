@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Preserve public directory queries on PHP redirects. FastCGI now receives
+  the selected script's full name, including nested indexes, split path info
+  and the worker's document root. Missing PHP scripts do not fall through to
+  a different static root.
+
 - Align PHP method admission for explicit routes and vhost fallbacks. Both
   accept GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS by default. Set
   `allowed_methods = ["GET", "HEAD", "POST"]` in a PHP table to preserve

@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicUsize;
 use fluxheim_protocol::Http1Version;
 
 use super::{
-    NativeHttp1Request, native_php_execute_fpm, native_php_request_body, native_php_request_plan,
-    native_php_response_plan,
+    NativeHttp1Request, NativePhpScriptResolution, native_php_execute_fpm, native_php_request_body,
+    native_php_request_plan, native_php_response_plan,
 };
 
 fn request(target: &str) -> NativeHttp1Request {
@@ -50,23 +50,51 @@ fn php_config() -> fluxheim_config::PhpConfig {
     }
 }
 
+fn resolved(name: &str, path_info: &str) -> NativePhpScriptResolution {
+    NativePhpScriptResolution {
+        local_path: Path::new("/srv/www").join(name.trim_start_matches('/')),
+        script_name: name.to_owned(),
+        path_info: path_info.to_owned(),
+        directory_index: false,
+    }
+}
+
 #[test]
-fn php_directory_cgi_identity_currently_uses_root_index_contract_gap() {
-    // documented contract: characterize, then invert when planning uses the resolved script.
+fn php_directory_cgi_identity_uses_resolved_nested_index() {
     let plan = native_php_request_plan(
         &request("/blog/?keep=1"),
         &php_config(),
         Path::new("/srv/www"),
         Path::new("/var/www/html"),
-        Path::new("/srv/www/blog/index.php"),
+        &resolved("/blog/index.php", ""),
         "fallback.example",
         "443",
     )
     .unwrap();
     assert_eq!(plan.script_filename, "/var/www/html/blog/index.php");
-    assert_eq!(plan.param("SCRIPT_NAME"), Some("/index.php"));
-    assert_eq!(plan.param("DOCUMENT_URI"), Some("/index.php"));
+    assert_eq!(plan.param("SCRIPT_NAME"), Some("/blog/index.php"));
+    assert_eq!(plan.param("DOCUMENT_URI"), Some("/blog/index.php"));
     assert_eq!(plan.param("QUERY_STRING"), Some("keep=1"));
+}
+
+#[test]
+fn php_resolved_name_must_match_local_file_and_allowed_extensions() {
+    for name in ["/other.php", "/not-php.txt", "/hidden/.file.php"] {
+        let mut script = resolved("/blog/index.php", "");
+        script.script_name = name.into();
+        assert!(
+            native_php_request_plan(
+                &request("/blog/"),
+                &php_config(),
+                Path::new("/srv/www"),
+                Path::new("/var/www/html"),
+                &script,
+                "fallback.example",
+                "443",
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -97,7 +125,7 @@ fn native_php_request_plan_maps_core_fastcgi_params() {
         &php_config(),
         Path::new("/srv/www"),
         Path::new("/var/www/html"),
-        Path::new("/srv/www/index.php"),
+        &resolved("/index.php", "/user"),
         "fallback.example",
         "443",
     )
@@ -144,7 +172,7 @@ fn php_disabled_body_keeps_original_content_length_contract_gap() {
         &php,
         Path::new("/srv/www"),
         Path::new("/srv/www"),
-        Path::new("/srv/www/index.php"),
+        &resolved("/index.php", ""),
         "app.example",
         "443",
     )
@@ -187,7 +215,7 @@ fn native_php_request_plan_rejects_denied_scripts() {
         &php,
         Path::new("/srv/www"),
         Path::new("/var/www/html"),
-        Path::new("/srv/www/admin/index.php"),
+        &resolved("/admin/index.php", ""),
         "fallback.example",
         "443",
     )
@@ -208,7 +236,7 @@ fn native_php_request_plan_rejects_unsafe_path_info() {
         &php,
         Path::new("/srv/www"),
         Path::new("/var/www/html"),
-        Path::new("/srv/www/index.php"),
+        &resolved("/index.php", "/../secret"),
         "fallback.example",
         "443",
     )
@@ -306,7 +334,7 @@ async fn native_php_execute_fpm_rejects_missing_endpoint() {
         &php,
         Path::new("/srv/www"),
         Path::new("/var/www/html"),
-        Path::new("/srv/www/index.php"),
+        &resolved("/index.php", ""),
         "fallback.example",
         "443",
     )

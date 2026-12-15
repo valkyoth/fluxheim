@@ -79,7 +79,7 @@ impl NativeHttp1RouteAction {
             Self::AcmeHttp01(store) => native_acme_http_01_response(&request, store).await,
             Self::Proxy(proxy) => proxy.handle(request).await,
             #[cfg(feature = "php-fpm")]
-            Self::PhpFpm(php) => php.handle(request).await,
+            Self::PhpFpm(php) => php.handle(request, public_url, None).await,
             Self::Redirect(redirect) => redirect_response(&request, redirect),
             Self::StaticWeb(web) => {
                 let Some((path, _)) = request_path_and_query(&request) else {

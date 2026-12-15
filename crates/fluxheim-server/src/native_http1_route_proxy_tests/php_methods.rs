@@ -2,7 +2,7 @@ use super::protocol_request::{exchange, exchange_with_body};
 use super::*;
 use crate::NativeHttp1HostRouter;
 
-fn config(
+pub(super) fn config(
     root: &std::path::Path,
     upstream: std::net::SocketAddr,
     explicit: bool,

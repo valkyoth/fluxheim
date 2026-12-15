@@ -222,7 +222,34 @@ configuration or backup directories; see [static files](static-files.md).
 | `/style.css` when it exists | Serve through `web.root` |
 | `/index.php/user` with default `path_info` | Reject, rather than split implicitly |
 | A denied upload `.php` script | 403, not PHP source |
-| `/blog` with `blog/index.php` | 308 to `/blog/`; query-loss caveat below |
+| `/blog?tag=a&tag=b` with `blog/index.php` | 308 to `/blog/?tag=a&tag=b` before executing PHP |
+
+### Directory URLs and CGI variables
+
+The slash redirect keeps the public path and the original query, including
+repeated fields and percent escapes. For example, `/news%20desk?q=a%2Fb`
+redirects to `/news%20desk/?q=a%2Fb`. The redirected request runs the
+directory's own index, not the site's top-level index.
+
+| For `/blog/?tag=a` | Value with the default index |
+| --- | --- |
+| `REQUEST_URI` | `/blog/?tag=a` |
+| `QUERY_STRING` | `tag=a` |
+| `SCRIPT_NAME`, `DOCUMENT_URI` | `/blog/index.php` |
+| `SCRIPT_FILENAME` | `blog/index.php` under the FPM-visible document root |
+
+If you set `index = "start.php"`, the script variables point to
+`/blog/start.php`. With a separate `fpm_root`, `DOCUMENT_ROOT`,
+`SCRIPT_FILENAME` and `PATH_TRANSLATED` use the worker's filesystem.
+For example, with `path_info = "split"`, `/blog/index.php/user/1` still
+selects `/blog/index.php`; `PATH_INFO` is `/user/1` and `PATH_TRANSLATED`
+is the FPM-visible root followed by `user/1`.
+
+Route prefixes affect what PHP sees. A route that strips `/app` and rewrites
+to `/blog` redirects `/app?x=1` to `/app/?x=1`, but PHP receives
+`REQUEST_URI=/blog/?x=1`. Set the application's public base URL accordingly.
+
+### Missing files and path info
 
 `try_files` defaults to `front-controller`. `wordpress` has the same native
 selection behavior; `strict` disables missing-path front-controller fallback,
@@ -322,9 +349,6 @@ the advanced transport settings, not an assumption of streaming end to end.
 
 These are **pending corrections**, not supported alternatives:
 
-- **Current limitation:** a directory-slash redirect drops the query, and
-  `/blog/` can execute `blog/index.php` while sending `SCRIPT_NAME=/index.php`.
-  Use explicit script URLs where CGI script identity matters until corrected.
 - **Current limitation:** the native adapter strips `X-Accel-Redirect`,
   `X-Sendfile` and `X-Accel-Expires`, but neither serves the offload target nor
   translates the expiry. Keep downloads within the bounded PHP response or use

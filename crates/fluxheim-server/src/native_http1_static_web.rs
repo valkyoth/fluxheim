@@ -25,6 +25,8 @@ use crate::{NativeHttp1Request, NativeHttp1Response};
 
 #[path = "native_http1_static_web_resolve.rs"]
 mod resolve;
+#[cfg(feature = "php-fpm")]
+pub(crate) use resolve::directory_url_response;
 #[path = "native_http1_static_web_response.rs"]
 mod response;
 
@@ -480,16 +482,15 @@ impl NativeHttp1StaticWeb {
     }
 
     #[cfg(feature = "php-fpm")]
-    #[allow(
-        dead_code,
-        reason = "native PHP-FPM script resolution is staged before route runtime wiring"
-    )]
     pub(crate) fn resolve_php_script(
         &self,
         php: &fluxheim_config::PhpConfig,
         request_path: &str,
         decline_existing_static: bool,
     ) -> io::Result<NativePhpScriptResolve> {
+        if !fluxheim_common::path_safety::safe_forward_path(request_path) {
+            return Ok(NativePhpScriptResolve::Forbidden);
+        }
         let Some(parsed_script) = fluxheim_php_fpm::php_script_name_for_request(
             request_path,
             &php.index,
@@ -513,13 +514,6 @@ impl NativeHttp1StaticWeb {
                         &file.path,
                         &php.allowed_extensions,
                     ) {
-                        if fluxheim_php_fpm::php_should_redirect_directory_index(
-                            request_path,
-                            &script_name,
-                            &php.index,
-                        ) {
-                            return Ok(NativePhpScriptResolve::RedirectDirectorySlash);
-                        }
                         if fluxheim_php_fpm::php_script_name_denied(
                             &php.deny_path_prefixes,
                             &script_name,
@@ -528,6 +522,7 @@ impl NativeHttp1StaticWeb {
                         }
                         return Ok(NativePhpScriptResolve::Execute(NativePhpScriptResolution {
                             local_path: file.path,
+                            directory_index: file.directory_index,
                             script_name,
                             path_info: parsed_script.path_info,
                         }));
@@ -558,6 +553,7 @@ impl NativeHttp1StaticWeb {
                 }
                 Ok(NativePhpScriptResolve::Execute(NativePhpScriptResolution {
                     local_path: file.path,
+                    directory_index: file.directory_index,
                     script_name,
                     path_info: parsed_script.path_info,
                 }))
