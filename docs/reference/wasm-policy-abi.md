@@ -217,11 +217,11 @@ packaged/TLS smokes and acceptance remain required; local TCP tests alone do
 not close those gates. Use independent origin authorization or equivalent
 native ACLs when deploying older binaries without this correction.
 
-### WebSocket Restriction: the documented limitation
+### WebSocket Upgrades
 
 HTTP/1.1 WebSocket takeover runs native ACL and Wasm **access-decision** checks.
 Wasm **route-decision, request-headers and response-headers** are unsupported
-for upgrades. Configuration now rejects these attachments on a WebSocket-enabled
+for upgrades. Configuration rejects these attachments on a WebSocket-enabled
 proxy scope. A vhost attachment covers its fallback proxy and every named route;
 a named-route attachment is checked against that route. An HTTP-only named route
 can retain these hooks even when a different route enables WebSocket.
@@ -233,19 +233,15 @@ before its HTTP rate/concurrency checks.
 The runtime repeats the restriction for programmatic configurations: applicable
 vhost, raw-route and decoded-route hook sets are checked before origin contact
 or 101. Unsupported sets return 503, even if the module would return success.
-Real TCP tests cover both scopes, encoded paths, header fail modes and unchanged
-ordinary HTTP behavior. Access allow still permits 101; denial returns 403 and
-execution errors return 503. Cache hooks remain outside upgrade/tunnel traffic.
+Access allow permits the handshake to proceed; denial returns 403 and execution
+errors return 503. A permitted upgrade still needs to pass the remaining native
+checks and receive a valid 101 from the origin. Cache hooks do not run on
+upgrade or tunnel traffic. No phase inspects WebSocket frames.
 
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections)
-implements explicit rejection, not full upgrade hook execution. Native platform
-qualification, pentest and CI acceptance remain pending. Older binaries require
-WebSocket to remain disabled where these hooks are required, or independent
-origin enforcement. An access-decision
-module can deny the entire attachment scope but has no arbitrary request
-inspection capability and does not replace routing/header behavior. See the
-[WebSocket guide](../guides/websocket.md) for the separate authorization,
-handshake and tunnel-admission findings, which this correction does not close.
+An access-decision module can deny the entire attachment scope but has no
+arbitrary request inspection capability and does not replace routing or header
+behavior. See the [WebSocket example](../guides/websocket.md#wasm-handshake-policy).
+Ordinary HTTP/1.1 and HTTP/2 requests still use the applicable HTTP hooks.
 
 ## Loader And Execution Trust Boundaries
 

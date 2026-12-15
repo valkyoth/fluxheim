@@ -10,15 +10,6 @@ enabled, the handshake must pass it before Fluxheim contacts an origin. This
 does not authorize individual WebSocket messages. The application remains
 responsible for message permissions and for sessions revoked after upgrade.
 
-**Current limitation:** access-decision hooks run before
-takeover. Configuration rejects route-decision and request/response-header hooks
-on a WebSocket-enabled proxy scope, including vhost-wide hooks when any proxy
-route enables WebSocket. Keep those hooks on HTTP-only routes. This applies to
-both fail-open and fail-closed header policies. Programmatic configurations
-also receive a 503 before origin contact if an unsupported hook applies to the
-raw or decoded route.
-The [ABI reference](../reference/wasm-policy-abi.md) describes its scope.
-
 **Plan for simultaneous tunnels.** Each upgrade occupies the applicable
 vhost and route slots through the upstream handshake and until the relay ends.
 With `max_in_flight = 1` and `queue_timeout_ms = 0`, a second upgrade is
@@ -56,6 +47,28 @@ For public `wss://` service, configure the normal [TLS listener](tls.md). To
 encrypt the separate origin connection, configure [upstream TLS](upstream-tls.md).
 TLS on one side does not enable TLS on the other. HTTP/2 extended CONNECT
 WebSockets are not supported by this HTTP/1 upgrade path.
+
+## Wasm Handshake Policy
+
+To allow or deny an upgrade with a [Wasm policy](wasm-extensibility.md),
+attach just the access decision to the dedicated route. This fragment assumes
+that your enabled plugin `socket_access` declares that phase:
+
+```toml
+[[wasm.attachments]]
+plugin = "socket_access"
+vhost = "app"
+route = "socket"
+phases = ["access-decision"]
+```
+
+Omitting `phases` inherits **all** the plugin's phases. Fluxheim rejects
+route-decision and request/response-header hooks on WebSocket-enabled proxy
+scopes, including vhost-wide attachments when any proxy route enables
+WebSocket. Keep those hooks on HTTP-only routes, even in fail-open mode.
+An access denial returns 403 before origin contact; an execution error returns
+503. Allowing the handshake does not authorize later messages.
+See the [ABI reference](../reference/wasm-policy-abi.md#websocket-upgrades).
 
 ## Upgrade And Message Behavior
 

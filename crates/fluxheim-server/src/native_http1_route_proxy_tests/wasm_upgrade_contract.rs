@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_http1_route_proxy_tests::protocol_request;
 use fluxheim_config::WasmPluginPhase;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpStream;
@@ -81,16 +82,19 @@ async fn check_upgrade(
             } else {
                 config.vhosts[0].routes.clear();
             }
-            let router =
+            let router = Arc::new(
                 NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
-                    .unwrap();
+                    .unwrap(),
+            );
+            let (h2_status, _) = protocol_request::request(router.clone(), "/route", true).await;
+            assert_eq!(h2_status, expected_http, "ordinary HTTP/2 {phase:?}");
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tasks.spawn(async move {
                 let _ = serve_native_http1_listener(
                     listener,
                     DownstreamHttp1Policy::default(),
-                    Arc::new(router),
+                    router,
                     std::future::pending::<()>(),
                 )
                 .await;
@@ -104,7 +108,7 @@ async fn check_upgrade(
             let before = calls.load(Ordering::SeqCst);
             assert_eq!(
                 before,
-                usize::from(expected_http == 200 || phase == WasmPluginPhase::ResponseHeaders)
+                2 * usize::from(expected_http == 200 || phase == WasmPluginPhase::ResponseHeaders)
             );
 
             for (index, path) in ["/route", "/%72oute"].iter().enumerate() {

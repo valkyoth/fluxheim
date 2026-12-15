@@ -3,10 +3,13 @@
 
 import hashlib
 import os
+import socket
+import subprocess
 from pathlib import Path
 
 from smoke_log_file_rotation import fixture_parent, private_fixture, protect_directory
 from smoke_php_examples import gateway, port
+from smoke_protocol_examples import ACCEPT, FRAME, exact, head, origin_fixture, websocket_request
 from smoke_proxy_transport import request
 
 MODULES = Path(__file__).resolve().parents[1] / "target/wasm-policy-examples"
@@ -83,12 +86,100 @@ root = "site"
     print("Wasm: included limits, partial tables, explicit resets and delivery: ok")
 
 
+def websocket_config(listen, origin, module, route, *, selected=True):
+    # The named-route case has a WebSocket fallback too. Its encoded target
+    # has a distinct raw route and must still satisfy decoded-path policy.
+    scope = 'route = "socket"' if route else ""
+    phases = 'phases = ["access-decision"]' if selected else ""
+    proxy = f"""upstreams = ["127.0.0.1:{origin}"]
+upstream_http_version = "http1"
+websocket = true
+connect_timeout_secs = 2
+read_timeout_secs = 3
+"""
+    return server(listen) + f"""
+[[wasm.plugins]]
+name = "proof"
+path = "plugins/proof.wasm"
+sha256 = "{hashlib.sha256(module).hexdigest()}"
+phases = ["access-decision", "request-headers"]
+fail_mode = "fail-closed"
+[[wasm.attachments]]
+plugin = "proof"
+vhost = "app"
+{scope}
+{phases}
+[[vhosts]]
+name = "app"
+hosts = ["app.example.test"]
+[vhosts.proxy]
+{proxy}
+[[vhosts.routes]]
+name = "socket"
+path_prefix = "/socket/"
+[vhosts.routes.proxy]
+{proxy}
+"""
+
+
+def websocket(root, listen):
+    directory(root / "conf.d")
+    path = directory(root / "plugins") / "proof.wasm"
+    deny = (MODULES / "irules-access-policy.wasm").read_bytes()
+    allow = (MODULES / "limit-proof.wasm").read_bytes()
+    targets = ("/socket/echo", "/%73ocket/echo")
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        unused.listen(8)
+        unused.settimeout(0.25)
+        origin = unused.getsockname()[1]
+        path.write_bytes(deny)
+        for route in (False, True):
+            invalid = websocket_config(listen, origin, deny, route, selected=False)
+            config = root / "fluxheim.toml"
+            config.write_text(invalid)
+            binary = Path(__file__).resolve().parents[1] / "target/debug/fluxheim"
+            result = subprocess.run([str(binary), "--config", str(config), "--validate-config"],
+                                    timeout=20, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            assert result.returncode != 0 and b"WebSocket-enabled proxy scopes" in result.stderr
+            with gateway(root, websocket_config(listen, origin, deny, route), listen):
+                for target in targets:
+                    with socket.create_connection(("127.0.0.1", listen), timeout=5) as stream:
+                        stream.sendall(websocket_request(target) + FRAME)
+                        response = head(stream)
+                        assert response.startswith(b"HTTP/1.1 403 ") and ACCEPT not in response
+        # The kernel still queues an unexpected connection if the gateway has
+        # already closed its end. Check only after both gateways have exited.
+        try:
+            client, _ = unused.accept()
+        except TimeoutError:
+            pass
+        else:
+            client.close()
+            raise AssertionError("an origin connection preceded a denied upgrade")
+    path.write_bytes(allow)
+    with origin_fixture("websocket") as (origin, events):
+        for route in (False, True):
+            with gateway(root, websocket_config(listen, origin, allow, route), listen):
+                for target in targets:
+                    with socket.create_connection(("127.0.0.1", listen), timeout=5) as stream:
+                        stream.sendall(websocket_request(target) + FRAME)
+                        response = head(stream)
+                        assert response.startswith(b"HTTP/1.1 101 ") and ACCEPT in response
+                        assert exact(stream, 6) == b"\x81\x04pong"
+                        assert events.get(timeout=5) == b"echo"
+    print("Wasm: WebSocket vhost/route phases, denial before origin and buffered relay: ok")
+
+
 def main():
     if not __debug__:
         raise SystemExit("run with Python assertions enabled")
     os.umask(0o077)
     with private_fixture(fixture_parent(False)) as root:
         inheritance(root, port())
+    with private_fixture(fixture_parent(False)) as root:
+        websocket(root, port())
 
 
 if __name__ == "__main__":

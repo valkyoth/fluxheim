@@ -13,15 +13,14 @@ also describes the current symbolic host-call interface.
 Plugin authors should use the [exact ABI and ordering reference](../reference/wasm-policy-abi.md)
 for every host-call ID, chain precedence and protocol boundary.
 
-**Current limitation:** configuration now rejects route-decision
+**WebSocket policy:** configuration rejects route-decision
 and request/response-header hooks attached to a WebSocket-enabled proxy scope.
 Access-decision remains supported. Put header/routing hooks on an HTTP-only
 route, or disable `websocket` for that scope. A vhost-wide attachment also
 applies to its WebSocket routes, so move it to an HTTP-only named route when
 separating the two. The runtime also rejects unsupported upgrades from
-programmatically constructed configurations. This is an explicit restriction,
-not implementation of those hooks during upgrades. The
-[WebSocket guide](websocket.md) lists the separate upgrade-path blockers.
+programmatically constructed configurations. See the [WebSocket
+guide](websocket.md#wasm-handshake-policy) for an access-only attachment.
 
 For example, keep the header-policy example on its HTTP-only route:
 
@@ -53,8 +52,7 @@ origin authorization or equivalent native ACLs where affected.
 was implemented early at the owner's request; native qualification, pentest and
 GitHub acceptance remain gates. See the
 [ABI reference](../reference/wasm-policy-abi.md#decoded-route-gap-doc-wasm-004)
-for the regression coverage and its scope. The upgrade restriction above is
-the separate the local follow-up correction; native qualification and acceptance remain pending.
+for the regression coverage and its scope.
 
 ## Choose A Build
 
