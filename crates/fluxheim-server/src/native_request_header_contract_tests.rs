@@ -272,3 +272,76 @@ fn template_inputs_do_not_restore_removed_fields_or_copy_authorizer_outputs() {
         assert!(request_header_value(&req, field).is_none());
     }
 }
+
+#[cfg(feature = "privacy-mode")]
+#[test]
+fn forwarding_privacy_does_not_promote_the_socket_peer_to_proxy_metadata() {
+    let policy = NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig::default());
+    let mut req = request();
+    let client = policy.resolve_client(&req);
+    assert_eq!(client.address, req.peer_addr);
+    assert!(policy.apply_resolved(&mut req, None, &[], &client));
+    assert!(req.effective_client_addr.is_none());
+    assert!(request_header_value(&req, "x-real-ip").is_none());
+    let source = Some("192.0.2.10:5555".parse().unwrap());
+    req.effective_client_addr = source;
+    assert!(policy.apply(&mut req, None));
+    assert_eq!(req.effective_client_addr, source);
+}
+
+#[cfg(not(feature = "privacy-mode"))]
+#[test]
+fn forwarding_ignores_untrusted_fields_without_stripping_and_respects_listener_source() {
+    let mut policy = NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig {
+        x_forwarded_for: ForwardedClientIpHeaderMode::Append,
+        strip_inbound_client_ip_headers: false,
+        forwarded: true,
+        ..Default::default()
+    });
+    let spoofed = || {
+        let mut req = request();
+        req.headers
+            .push(("x-forwarded-for".into(), "192.0.2.10".into()));
+        req.headers
+            .push(("cf-connecting-ip".into(), "192.0.2.10".into()));
+        req
+    };
+    let mut req = spoofed();
+    assert!(policy.apply(&mut req, None));
+    assert_eq!(
+        request_header_value(&req, "x-forwarded-for"),
+        Some("127.0.0.1")
+    );
+    assert!(request_header_value(&req, "cf-connecting-ip").is_none());
+    policy.set_trusted_sources(vec![ProxyProtocolTrustedSource::Ip(
+        "127.0.0.1".parse().unwrap(),
+    )]);
+    let mut req = spoofed();
+    req.effective_client_addr = Some("[2001:db8::42]:5555".parse().unwrap());
+    assert!(policy.apply(&mut req, None));
+    assert_eq!(
+        request_header_value(&req, "x-forwarded-for"),
+        Some("2001:db8::42, 127.0.0.1")
+    );
+    assert_eq!(
+        request_header_value(&req, "x-real-ip"),
+        Some("2001:db8::42")
+    );
+    assert_eq!(
+        request_header_value(&req, "forwarded"),
+        Some("for=\"[2001:db8::42]\";host=\"public.example.test\";proto=https")
+    );
+    assert_eq!(req.peer_addr.unwrap().port(), 1234);
+    assert_eq!(req.effective_client_addr.unwrap().port(), 5555);
+    let mut req = spoofed();
+    req.peer_addr = None;
+    assert!(policy.apply(&mut req, None));
+    for field in [
+        "x-real-ip",
+        "x-forwarded-for",
+        "forwarded",
+        "cf-connecting-ip",
+    ] {
+        assert!(request_header_value(&req, field).is_none());
+    }
+}

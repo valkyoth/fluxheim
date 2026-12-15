@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Use the same bounded client selection for access checks and generated
+  forwarding headers. Keep default stripping enabled: X-Forwarded-For append
+  now adds the observed proxy instead of repeating the client. A trusted
+  listener PROXY source takes priority over HTTP claims.
+
 - Render request-header replacements and appends from the same sanitized
   inputs. Host self-replacement now preserves the client authority; chained
   substitutions no longer depend on field order. `{request_id}` follows the

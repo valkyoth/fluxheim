@@ -81,10 +81,9 @@ Keep these controls separate:
 - Use [application access rules](access-control.md) for the intended request
   identity. These can evaluate a restored visitor address, so they are not a
   substitute for a network rule admitting only the CDN's socket peers.
-- Review [forwarding behavior and current limits](request-headers.md). Restored
-  addresses used by access policy are not currently guaranteed to survive header
-  stripping and regeneration unchanged. Do not promise end-to-end visitor-IP
-  fidelity or disable stripping as a blanket workaround.
+- Review [forwarding behavior and limits](request-headers.md). Fluxheim resolves
+  the address for access policy and generated fields before stripping. Verify
+  the CDN's actual chain and keep stripping enabled.
 - Default request-header stripping removes known spoofable identity fields,
   including CF-Connecting-IP. It does not certify every remaining `CF-*` header
   or turn a Ray ID into an authorization credential or native trace identity.

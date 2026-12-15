@@ -38,6 +38,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     .close_connection();
             };
             let preflight_method = self.local_preflight_method(&request, &path);
+            let is_preflight = preflight_method.is_some();
             let route_method = preflight_method.unwrap_or(&request.method);
             let selected_route = self.select_route(route_method, &path);
             let decoded_policy_route = self.select_decoded_policy_route(route_method, &path);
@@ -62,7 +63,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
                 );
             }
-            let client_ip = self.access_client_ip(&request);
+            let client = self.resolve_client(&request, selected_route);
+            client.bind(&mut request);
+            let client_ip = client.ip();
             if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
@@ -210,7 +213,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             if let Some(response) = headers.cors_preflight_response(&request) {
                 return response;
             }
-            if preflight_method.is_some() {
+            if is_preflight {
                 // A method-specific opt-out must neither inherit an OPTIONS grant
                 // nor dispatch OPTIONS to an action selected for a different verb.
                 return headers.rejection(crate::native_http1_cors::cors_rejection());
@@ -264,7 +267,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     );
                 }
                 self.apply_traceparent(&mut request);
-                if !route.apply_scoped_request_headers(&mut request, &captures) {
+                if !route.apply_scoped_request_headers(&mut request, &captures, &client) {
                     return headers.rejection(
                         NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                             .close_connection(),
@@ -390,13 +393,13 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                 {
                     return headers.rejection(response);
                 }
-                #[cfg(feature = "wasm")]
-                let response = proxy
-                    .handle_with_wasm_hooks(request, &self.wasm_hooks)
-                    .await;
-                #[cfg(not(feature = "wasm"))]
-                let response = proxy.handle(request).await;
-                let mut response = response;
+                let mut response = Box::pin(proxy.handle_inner(
+                    request,
+                    Some(client),
+                    #[cfg(feature = "wasm")]
+                    Some(&self.wasm_hooks),
+                ))
+                .await;
                 if response.local_rejection {
                     return response;
                 }
@@ -520,7 +523,7 @@ impl NativeHttp1RouteProxy {
 impl NativeHttp1RouteProxy {
     async fn handle_connection_takeover_inner(
         &self,
-        request: NativeHttp1Request,
+        mut request: NativeHttp1Request,
         prebuffered: Vec<u8>,
         mut stream: NativeHttp1ConnectionStream,
     ) -> Result<(), NativeHttp1Error> {
@@ -558,7 +561,9 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         }
-        let client_ip = self.access_client_ip(&request);
+        let client = self.resolve_client(&request, selected_route);
+        client.bind(&mut request);
+        let client_ip = client.ip();
         if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
             return write_takeover_rejection(
                 headers,
@@ -664,7 +669,7 @@ impl NativeHttp1RouteProxy {
                 )
                 .await;
             }
-            if !route.apply_scoped_request_headers(&mut request, &captures) {
+            if !route.apply_scoped_request_headers(&mut request, &captures, &client) {
                 return write_takeover_rejection(
                     headers,
                     &mut stream,
@@ -680,7 +685,7 @@ impl NativeHttp1RouteProxy {
         }
         if let Some(proxy) = &self.fallback {
             return proxy
-                .handle_connection_takeover(request, prebuffered, stream)
+                .handle_scoped_takeover(headers, request, prebuffered, stream, Some(client))
                 .await;
         }
         #[cfg(feature = "php-fpm")]
@@ -751,6 +756,7 @@ impl NativeHttp1RouteProxyRoute {
         &self,
         request: &mut NativeHttp1Request,
         captures: &crate::native_http1_route_matcher::RouteCaptures<'_>,
+        client: &crate::native_forwarded_client::ForwardedClient,
     ) -> bool {
         #[cfg(feature = "auth-request")]
         if let Some(auth) = self
@@ -758,12 +764,14 @@ impl NativeHttp1RouteProxyRoute {
             .proxy()
             .and_then(|proxy| proxy.auth_request.as_ref())
         {
-            return self.request_headers.apply_except(
+            return self.request_headers.apply_resolved(
                 request,
                 Some(captures),
                 auth.output_headers(),
+                client,
             );
         }
-        self.request_headers.apply(request, Some(captures))
+        self.request_headers
+            .apply_resolved(request, Some(captures), &[], client)
     }
 }

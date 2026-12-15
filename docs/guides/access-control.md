@@ -142,11 +142,10 @@ address, and separately restrict network access. Never add broad trust merely
 to make an allowlist start passing. In privacy builds, X-Forwarded-For restoration
 is disabled; the direct peer or existing listener effective address is used.
 
-Read [request forwarding](request-headers.md) before having the application
-authorize using forwarded IPs: the documented limitation currently permits a mismatch
-between the ACL-selected address and the address sent upstream. Read the
-[PROXY protocol guide](proxy-protocol.md) before relying on that listener mode,
-especially the existing HTTPS trust-policy blocker the documented limitation.
+The ACL and [generated forwarding fields](request-headers.md) use the same
+address. Only trust those fields at origins restricted to your gateway.
+A source supplied by a trusted [PROXY protocol](proxy-protocol.md) listener
+takes precedence over the HTTP chain on plaintext and TLS connections.
 
 ## Require and Pin a Client Certificate
 

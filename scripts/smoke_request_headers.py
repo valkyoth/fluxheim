@@ -151,16 +151,26 @@ def main():
             # Provider headers are not an alternative to the generic XFF input.
             assert request(port, extra={"CF-Connecting-IP": "198.51.100.9",
                                         "CF-IPCountry": "US", "CF-Ray": "fixture"})[0] == 403
+            for path in ("/", "/items/public"):
+                fields = capture(port, path, {"X-Forwarded-For": "198.51.100.9, 203.0.113.10"})["headers"]
+                for name in ("x-real-ip", "x-forwarded-for", "x-client-address"):
+                    assert fields[name] == ["198.51.100.9"], name
+                assert fields["forwarded"] == ['for=198.51.100.9;host="api.example.test";proto=http']
+            assert request(port, extra={"X-Forwarded-For": "198.51.100.9, invalid"})[0] == 403
+        for strip in ("true", "false"):
+            append = replace_once(trusted, "strip_inbound_client_ip_headers = true",
+                                  "strip_inbound_client_ip_headers = " + strip)
+            append = replace_once(append, 'x_forwarded_for = "replace"', 'x_forwarded_for = "append"')
+            with gateway(append, upstream) as port:
+                for path in ("/", "/items/public"):
+                    fields = capture(port, path, {"X-Forwarded-For": "192.0.2.90, 198.51.100.9, 203.0.113.10"})["headers"]
+                    assert fields["x-real-ip"] == ["198.51.100.9"]
+                    assert fields["x-forwarded-for"] == ["198.51.100.9, 203.0.113.10, 127.0.0.1"]
+        root = trusted.split("[[vhosts]]", 1)[0].replace('default_vhost = "api"', '')
+        root += '\n[proxy]\nupstreams = ["127.0.0.1:9001"]\n'
+        with gateway(root, upstream, origin_count=1) as port:
             fields = capture(port, extra={"X-Forwarded-For": "198.51.100.9, 203.0.113.10"})["headers"]
-            # documented contract: ACL uses the restored client, forwarding loses it after stripping.
-            assert fields["x-real-ip"] == ["127.0.0.1"]
-            assert fields["x-forwarded-for"] == ["127.0.0.1"]
-        append = replace_once(trusted, "strip_inbound_client_ip_headers = true", "strip_inbound_client_ip_headers = false")
-        append = replace_once(append, 'x_forwarded_for = "replace"', 'x_forwarded_for = "append"')
-        with gateway(append, upstream) as port:
-            fields = capture(port, extra={"X-Forwarded-For": "198.51.100.9, 203.0.113.10"})["headers"]
-            assert fields["x-real-ip"] == ["198.51.100.9"]
-            assert fields["x-forwarded-for"] == ["198.51.100.9, 203.0.113.10, 198.51.100.9"]
+            assert fields["x-forwarded-for"] == fields["x-client-address"] == ["198.51.100.9"]
         # Child operations match both inherited aliases and client fields without regard to case.
         inherited = replace_once(source, '[headers.request.add]', '[headers.request.set]\nx-parent = "parent"')
         inherited = replace_once(inherited, '[vhosts.routes.headers.request.add]',
@@ -174,7 +184,7 @@ def main():
             fields = capture(port, "/items/alpha", {"X-Edge-Note": "client"})["headers"]
             assert fields["x-public-host"] == ["child"] and fields["x-edge-note"] == ["reset"]
     print("request headers: spoof stripping, typed forwarding, rewritten templates, captures and scopes: ok")
-    print("request headers: bounded templates, stable Host, trusted client loss and scoped resets: ok")
+    print("request headers: bounded templates, stable Host, trusted client restoration and scoped resets: ok")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ mod hop_by_hop;
 #[cfg(not(feature = "privacy-mode"))]
 pub use client_ip::{
     ForwardedProto, build_forwarded_header, effective_client_ip, parse_x_forwarded_for_ip,
+    trusted_forwarded_chain,
 };
 pub use hop_by_hop::{
     HOP_BY_HOP_REQUEST_HEADERS, HopByHopRequestHeaderPolicy, hop_by_hop_request_header_policy,

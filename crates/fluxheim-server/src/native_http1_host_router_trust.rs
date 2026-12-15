@@ -3,7 +3,7 @@ use fluxheim_config::Config;
 use super::NativeHttp1HostRouterConfigError;
 use crate::ProxyProtocolTrustedSource;
 
-pub(super) fn trusted_sources_from_config(
+pub(crate) fn trusted_sources_from_config(
     config: &Config,
 ) -> Result<Vec<ProxyProtocolTrustedSource>, NativeHttp1HostRouterConfigError> {
     config

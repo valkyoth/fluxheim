@@ -87,8 +87,8 @@ per client IP, not per URL, method, login, request ID or API key.
 
 With no trusted proxy context, the socket peer determines the client. Only
 configured trusted peers may supply the forwarded chain used by ACL/rate
-selection. [Request forwarding](request-headers.md) explains the current
-ACL/upstream identity mismatch; do not widen trust to evade a shared bucket.
+selection. [Request forwarding](request-headers.md) explains the same
+client selection used for generated headers; do not widen trust to evade a shared bucket.
 In privacy builds, forwarded-header restoration is disabled, so a proxy may
 share one peer-IP bucket. Existing validated listener effective context remains
 distinct from trusting an arbitrary HTTP header.

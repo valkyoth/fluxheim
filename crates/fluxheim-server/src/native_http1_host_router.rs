@@ -15,7 +15,7 @@ mod native_http1_host_router_cache;
 use native_http1_host_router_cache::validate_unique_storage_bin_roots;
 #[path = "native_http1_host_router_trust.rs"]
 mod native_http1_host_router_trust;
-use native_http1_host_router_trust::trusted_sources_from_config;
+pub(crate) use native_http1_host_router_trust::trusted_sources_from_config;
 
 use crate::native_http1_proxy_metrics::record_native_host_routing_rejection;
 use crate::native_http1_route_proxy::NativeRouteProxyBuildContext;
@@ -443,7 +443,8 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
             #[cfg(feature = "geoip")]
             if let Some(geoip) = &self.geoip {
                 request.geo_context = proxy
-                    .access_client_ip(request)
+                    .resolve_client(request, None)
+                    .ip()
                     .and_then(|client_ip| geoip.lookup(client_ip))
                     .map(|context| crate::NativeHttp1GeoContext {
                         country_iso: context.country_iso().map(str::to_owned),

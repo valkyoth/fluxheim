@@ -21,6 +21,7 @@ mod native_http1_cache_lifecycle;
 pub use native_cache_representation::{
     native_cache_representation, native_representation_cache_config,
 };
+mod native_forwarded_client;
 mod native_grpc_stream;
 mod native_http1_client;
 mod native_http1_cors;

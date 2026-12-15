@@ -57,7 +57,7 @@ corrections and qualification; a table entry is not release approval.
 | HTTP/1.1 WebSocket upgrades | Limited | [Configuration and open authorization/handshake limits](docs/guides/websocket.md) |
 | Unary and streaming gRPC over HTTP/2 | ✅ | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
 | gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
-| Request header forwarding and mutation | Limited | [Request headers and identity limitations](docs/guides/request-headers.md) |
+| Request header forwarding and mutation | ✅ | [Request headers and client identity](docs/guides/request-headers.md) |
 | Response headers, browser policy and redirect/cookie rewriting | ✅ | [Response headers and error coverage](docs/guides/response-headers.md) |
 | CORS origin allowlists and local preflights | ✅ | [CORS policy and examples](docs/guides/cors.md) |
 | External authorization subrequests | Limited | [Authorization and current security limits](docs/guides/external-authorization.md) |

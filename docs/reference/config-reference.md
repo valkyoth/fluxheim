@@ -181,8 +181,8 @@ Notes:
   operator-controlled gateway or explicitly reviewed CDN ranges. It is not a
   connection allowlist and does not fetch provider ranges. When the direct peer
   is trusted, the generic resolver walks `X-Forwarded-For` from right to left
-  and selects the first non-trusted hop it encounters. Generated upstream
-  headers have separate stripping/regeneration behavior and current limitations;
+  and selects the first non-trusted hop it encounters. Upstream headers
+  use this client decision before removing inbound claims;
   see [request headers](../guides/request-headers.md) and
   [CDN origin deployments](../guides/cloudflare-origin-support.md).
   Do not assume this restores visitor identity through every consumer.
@@ -1285,13 +1285,11 @@ See the [request-header guide](../guides/request-headers.md) for every option,
 examples, template availability and trust limitations.
 
 `x_forwarded_for` values: `off`, `replace`, `append`. `x_real_ip = true`
-emits `X-Real-IP` from the effective client address. **Current limitation:** the
-native forwarding path can strip the trusted X-Forwarded-For chain before
-restoring its client address, while ACL evaluation used the original chain.
-It can therefore forward the proxy address instead of the ACL-selected client
-. Append with stripping disabled also repeats the derived
-client rather than the direct proxy hop. Do not use these fields for origin
-authorization until corrected; disabling stripping is not a general workaround.
+emits `X-Real-IP` from the client address used by access policy.
+`replace` emits this address alone. `append` rebuilds the examined suffix
+and adds the direct peer, removing adjacent duplicates. A verified listener
+PROXY source takes priority over HTTP claims. X-Forwarded-For inputs exceeding
+32 hops or 4096 bytes fall back to the observed peer.
 In privacy builds client-IP forwarding remains stripped.
 IPv4-mapped IPv6 socket addresses such as
 `::ffff:192.0.2.10` are normalized to IPv4 before trusted-proxy, access-policy,
@@ -1309,7 +1307,8 @@ Add deployment-specific
 identity headers to `headers.request.remove` when an upstream or edge product
 uses a name outside Fluxheim's built-in list.
 
-Warning: setting `strip_inbound_client_ip_headers = false` together with
+With the policy enabled, untrusted peers' identity fields are always stripped.
+For trusted HTTP peers, setting `strip_inbound_client_ip_headers = false` together with
 `x_forwarded_host = false` or `x_forwarded_proto = false` allows
 client-supplied `X-Forwarded-Host` or `X-Forwarded-Proto` values to reach the
 upstream unchanged. Only use that combination when the upstream validates those
@@ -1318,7 +1317,7 @@ headers independently.
 Request header values can use a small safe dynamic template set:
 
 - `{host}`: Host/authority before generic replacements and appends.
-- `{remote_addr}`: effective or peer IP, subject to the documented limitation; empty in privacy builds.
+- `{remote_addr}`: resolved client IP without a port; empty in privacy builds.
 - `{scheme}`: `http` or `https` from the downstream listener.
 - `{uri}`: current request path and query.
 - `{path}`: current request path.

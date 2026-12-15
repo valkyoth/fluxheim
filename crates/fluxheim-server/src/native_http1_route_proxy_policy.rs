@@ -1,8 +1,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-#[cfg(not(feature = "privacy-mode"))]
-use fluxheim_headers::effective_client_ip;
+use crate::native_forwarded_client::ForwardedClient;
 use fluxheim_protocol::route_method_matches;
 
 #[cfg(any(
@@ -16,8 +15,6 @@ use crate::native_http1_route_limits::{
 };
 use crate::native_http1_route_matcher::NativeHttp1RouteMatcher;
 use crate::native_http1_route_proxy::{NativeHttp1RouteProxy, NativeHttp1RouteProxyRoute};
-#[cfg(not(feature = "privacy-mode"))]
-use crate::native_http1_route_request_headers::joined_header_value;
 #[cfg(feature = "otel-tracing")]
 use crate::native_http1_route_trace::apply_native_route_traceparent;
 use crate::{
@@ -127,29 +124,23 @@ impl NativeHttp1RouteProxy {
         best_prefix.or(first_regex).or(fallback)
     }
 
-    pub(crate) fn access_client_ip(&self, request: &NativeHttp1Request) -> Option<IpAddr> {
-        if let Some(addr) = request.effective_client_addr {
-            return Some(addr.ip());
-        }
-        let direct_ip = request.peer_addr.map(|addr| addr.ip());
+    pub(crate) fn resolve_client(
+        &self,
+        request: &NativeHttp1Request,
+        selected: Option<&NativeHttp1RouteProxyRoute>,
+    ) -> ForwardedClient {
         #[cfg(not(feature = "privacy-mode"))]
-        {
-            let original_x_forwarded_for = joined_header_value(request, "x-forwarded-for");
-            let trusted_direct_peer = direct_ip.is_some_and(|ip| self.trusted_source_contains(ip));
-            let trusted_proxy_matcher = |ip| self.trusted_source_contains(ip);
-            direct_ip.map(|ip| {
-                effective_client_ip(
-                    ip,
-                    trusted_direct_peer,
-                    original_x_forwarded_for.as_deref(),
-                    Some(&trusted_proxy_matcher),
-                )
-            })
+        if !self.trusted_sources.is_empty() {
+            return ForwardedClient::resolve(request, &self.trusted_sources);
         }
-        #[cfg(feature = "privacy-mode")]
-        {
-            direct_ip
+        // Direct builder users can supply a per-action policy without a host router.
+        if let Some(route) = selected {
+            return route.request_headers.resolve_client(request);
         }
+        if let Some(proxy) = &self.fallback {
+            return proxy.request_headers.resolve_client(request);
+        }
+        ForwardedClient::resolve(request, &[])
     }
 
     #[cfg(feature = "otel-tracing")]
@@ -176,7 +167,7 @@ impl NativeHttp1RouteProxy {
     #[cfg(not(feature = "otel-tracing"))]
     pub(crate) fn apply_traceparent(&self, _request: &mut NativeHttp1Request) {}
 
-    #[cfg(not(feature = "privacy-mode"))]
+    #[cfg(all(feature = "otel-tracing", not(feature = "privacy-mode")))]
     fn trusted_source_contains(&self, address: IpAddr) -> bool {
         self.trusted_sources
             .iter()

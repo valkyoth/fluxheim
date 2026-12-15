@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use crate::native_forwarded_client::ForwardedClient;
 use crate::native_http1_proxy::NativeHttp1Proxy;
 #[cfg(feature = "auth-request")]
 use crate::native_http1_proxy_auth::{NativeAuthRequestDecision, native_auth_status_reason};
@@ -28,6 +29,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         Box::pin(async move {
             self.handle_inner(
                 request,
+                None,
                 #[cfg(feature = "wasm")]
                 None,
             )
@@ -49,7 +51,7 @@ impl NativeHttp1Handler for NativeHttp1Proxy {
         prebuffered: Vec<u8>,
         stream: NativeHttp1ConnectionStream,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
-        self.handle_scoped_takeover(&self.response_headers, request, prebuffered, stream)
+        self.handle_scoped_takeover(&self.response_headers, request, prebuffered, stream, None)
     }
 }
 
@@ -60,8 +62,10 @@ impl NativeHttp1Proxy {
         mut request: NativeHttp1Request,
         prebuffered: Vec<u8>,
         mut stream: NativeHttp1ConnectionStream,
+        client: Option<ForwardedClient>,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
         Box::pin(async move {
+            let client = client.unwrap_or_else(|| self.request_headers.resolve_client(&request));
             let Some(offer) = websocket_offer(&request) else {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     headers,
@@ -96,7 +100,7 @@ impl NativeHttp1Proxy {
                 )
                 .await;
             }
-            if !self.apply_proxy_headers(&mut request)
+            if !self.apply_proxy_headers(&mut request, &client)
                 || websocket_offer(&request).as_ref() != Some(&offer)
             {
                 return crate::native_http1_route_action::write_takeover_rejection(
@@ -125,11 +129,17 @@ impl NativeHttp1Proxy {
         })
     }
 
-    fn apply_proxy_headers(&self, request: &mut NativeHttp1Request) -> bool {
+    fn apply_proxy_headers(
+        &self,
+        request: &mut NativeHttp1Request,
+        client: &ForwardedClient,
+    ) -> bool {
         #[cfg(feature = "auth-request")]
         if let Some(auth) = &self.auth_request {
             let owned = auth.output_headers();
-            return self.request_headers.apply_except(request, None, owned)
+            return self
+                .request_headers
+                .apply_resolved(request, None, owned, client)
                 && !request
                     .headers
                     .iter()
@@ -141,7 +151,8 @@ impl NativeHttp1Proxy {
                             .any(|name| name.eq_ignore_ascii_case(token.trim()))
                     });
         }
-        self.request_headers.apply(request, None)
+        self.request_headers
+            .apply_resolved(request, None, &[], client)
     }
     #[cfg(feature = "wasm")]
     pub(crate) async fn handle_with_wasm_hooks(
@@ -149,7 +160,7 @@ impl NativeHttp1Proxy {
         request: NativeHttp1Request,
         wasm_hooks: &NativeWasmHooks,
     ) -> NativeHttp1Response {
-        self.handle_inner(request, Some(wasm_hooks)).await
+        self.handle_inner(request, None, Some(wasm_hooks)).await
     }
 
     #[cfg(feature = "auth-request")]
@@ -215,11 +226,13 @@ impl NativeHttp1Proxy {
         }
     }
 
-    async fn handle_inner(
+    pub(crate) async fn handle_inner(
         &self,
         mut request: NativeHttp1Request,
+        client: Option<ForwardedClient>,
         #[cfg(feature = "wasm")] wasm_hooks: Option<&NativeWasmHooks>,
     ) -> NativeHttp1Response {
+        let client = client.unwrap_or_else(|| self.request_headers.resolve_client(&request));
         #[cfg(feature = "auth-request")]
         if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
             return self.response_headers.rejection(rejection);
@@ -252,7 +265,7 @@ impl NativeHttp1Proxy {
             .compression
             .as_ref()
             .map(|_| request.metadata_snapshot());
-        if !self.apply_proxy_headers(&mut request) {
+        if !self.apply_proxy_headers(&mut request, &client) {
             return self.response_headers.rejection(
                 NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
             );

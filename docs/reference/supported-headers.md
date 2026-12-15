@@ -55,8 +55,8 @@ mutation settings. Enabling HTTP/2 does not enable HTTP/3 or every gRPC workflow
 
 Configure these through [request header policy](../guides/request-headers.md).
 `server.trusted_proxies` controls acceptance of forwarded identity; it is not a
-network allowlist. Restoring an address for access policy does not currently
-guarantee identical upstream header output. Review the linked guide's limits.
+network allowlist. Access policy and generated fields use the same resolved
+client. Append adds the trusted suffix and observed peer, not unchecked claims.
 
 | Header | What it means | Fluxheim behavior / default |
 | --- | --- | --- |

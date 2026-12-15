@@ -13,11 +13,10 @@ clients. It keeps trusted proxies empty, replaces client-IP fields and removes
 one example application identity field. It also demonstrates a regex route
 whose rewritten path and capture are forwarded as diagnostic headers.
 
-**Current trust limitation:** behind an HTTP proxy, the default stripping path
-can lose the restored client address after ACL evaluation, forwarding the proxy's
-address instead. Do not make origin authorization decisions from
-these generated IP headers until the corrected path is qualified. Disabling
-stripping is not a general security workaround: it retains other spoofable fields.
+Fluxheim chooses the client address **before** changing the request headers.
+Access checks, IP limits, GeoIP, `{remote_addr}` and the generated client-IP
+fields use that decision. Only trust those fields at origins that restrict
+access to Fluxheim and where you control the entire forwarding policy.
 
 ## Direct-Client Configuration
 
@@ -60,8 +59,8 @@ below describe the ordinary build; privacy behavior is discussed separately.
 | Field | Default | Behavior |
 | --- | --- | --- |
 | `enabled` | `true` | Apply forwarding and mutations. False skips both, including normal spoof stripping; it does not disable unrelated proxy transport filtering. |
-| `strip_inbound_client_ip_headers` | `true` | Remove the built-in spoofable names before generating forwarding fields. Current trusted-client resolution order has the documented limitation. |
-| `x_forwarded_for` | `replace` | `off`: remove X-Forwarded-For. `replace`: write one effective client IP. `append`: preserve an existing chain only for a trusted direct peer and when stripping has not removed it, then append the derived client IP. Current append repeats the client rather than representing the direct proxy hop; see the documented limitation. |
+| `strip_inbound_client_ip_headers` | `true` | Remove known identity fields before generation. False only allows pass-through from a trusted HTTP peer, without a listener-supplied PROXY address. |
+| `x_forwarded_for` | `replace` | `off`: remove X-Forwarded-For. `replace`: write one effective client IP. `append`: regenerate a normalized chain ending in the observed proxy. Neither mode copies unchecked prefixes. |
 | `x_real_ip` | `true` | Replace X-Real-IP with the effective client IP, or remove it when unavailable. False stops generation; it does not remove an existing field when stripping is also false. |
 | `x_forwarded_host` | `true` | Replace X-Forwarded-Host with Host captured before generic mutations. False with stripping off can preserve spoofed input. |
 | `x_forwarded_proto` | `true` | Replace X-Forwarded-Proto with `http` or `https` from the downstream listener. False with stripping off can preserve spoofed input. |
@@ -114,21 +113,42 @@ These are documentation addresses, not deployable allowlist values. Replace them
 with the observed proxy peer addresses. This declaration expresses trust; it is
 not a firewall rule and does not prevent other peers reaching the listener.
 
-The client-IP helper examines X-Forwarded-For from right to left when the direct
-peer is trusted. It skips trusted hops and stops at the first untrusted IP. A
-malformed **examined** hop falls back to the direct peer. Entries to the left of
-the selected untrusted hop are not all parsed; do not claim whole-chain validation.
-No trust is derived from an inbound Forwarded, CF-Connecting-IP or similar name.
-If a PROXY-protocol listener supplies an effective address, that context takes
-precedence; see [PROXY protocol](proxy-protocol.md), including its current TLS gap.
+Fluxheim first checks for a source supplied by a trusted
+[PROXY protocol](proxy-protocol.md) listener. That source takes precedence
+over any HTTP claim. Otherwise only a trusted socket peer can supply
+X-Forwarded-For. Forwarded, CF-Connecting-IP and other names are not inputs.
 
-Presently the ACL can resolve the original chain before forwarding runs, while
-forwarding strips it before trying to resolve it again. The live fixture proves
-an ACL accepting only `198.51.100.9` passes a request carrying that trusted chain,
-yet its upstream receives `127.0.0.1`. This is a mismatch, not a supported identity
-translation. Append with stripping off also produces a repeated client IP in the
-chain. the local follow-up must resolve these consistently before trustworthy multi-hop
-identity is claimed. There is no recommendation here to weaken stripping.
+For a trusted HTTP peer the limit is 32 hops and 4096 bytes across all
+X-Forwarded-For fields, counting a comma between fields. Fluxheim walks
+from the right, skipping trusted proxies until the first untrusted IP.
+Earlier claims are discarded. If every hop is trusted, it uses just the
+nearest reported address. An over-limit chain, an empty or malformed hop
+encountered on the walk, or a missing chain falls back to the socket peer.
+IPv4-mapped IPv6 addresses are normalized to IPv4.
+
+For example, the trusted socket peer `192.0.2.10` sends this field, with
+`2001:db8::10` also trusted as in the example above:
+
+```http
+X-Forwarded-For: 203.0.113.99, 198.51.100.9, 2001:db8::10
+```
+
+The client is `198.51.100.9`. Fluxheim drops the earlier claim
+`203.0.113.99`. Keep stripping enabled and choose the output you need:
+
+```toml
+[headers.request]
+x_forwarded_for = "append"
+forwarded = true
+```
+
+- Default `replace` sends `X-Forwarded-For: 198.51.100.9`.
+- `append` sends `X-Forwarded-For: 198.51.100.9, 2001:db8::10, 192.0.2.10`.
+  It avoids consecutive duplicates. With a known PROXY source it uses only
+  that source and the observed peer. A direct untrusted peer gets just its own IP.
+- X-Real-IP, the generated Forwarded `for` parameter and `{remote_addr}`
+  all use the same client, irrespective of how many hops are emitted.
+  With no address available, no client-IP fields are generated.
 
 The built-in stripping list is:
 
@@ -161,7 +181,7 @@ x-diagnostic-id = "{request_id}"
 | Variable | Actual source / current limit |
 | --- | --- |
 | `{host}` | The single Host value (HTTP/2 authority) before replacements. `host = "{host}"` preserves it. |
-| `{remote_addr}` | Effective address if present, otherwise peer address; no port. Subject to trusted restoration mismatch; empty in privacy builds. |
+| `{remote_addr}` | Resolved client IP without a port; empty in privacy builds. |
 | `{scheme}` | Downstream TLS boolean: `http` or `https`. Not forwarded proxy metadata. |
 | `{uri}` | Current request target, after route rewriting. |
 | `{path}` | Current target before its query delimiter. |
@@ -324,16 +344,12 @@ python3 scripts/smoke_request_headers.py
 | Host becomes the backend address | Check for explicit Host removal or an empty replacement. Preserve Host by leaving it untouched or setting `host = "{host}"`. |
 | A template header vanishes | Native support table, absent context, explicit removals, authorizer ownership and an empty final value. |
 | Rewritten URL appears in diagnostic fields | `{uri}`, `{path}`, `{query}` use the current target, not the original URL. |
-| Different ACL and origin client IP | the documented limitation; do not weaken stripping or trust the wrong identity as a workaround. |
+| Different ACL and origin client IP | Check for disabled policy, custom overrides, the direct socket peer and an additional proxy between Fluxheim and the origin. |
 | Spoofed header survives | Disabled normal policy, stripping disabled, a custom name outside the built-in list or append retaining the original value. |
 | A removed field is still present | Check for a replacement or append in the same scope, typed forwarding, and transport-owned fields. |
 | Proxy terminated HTTPS but scheme is HTTP | The downstream Fluxheim connection is HTTP; do not blindly trust a public forwarded-proto input. |
 
-## Open Corrections
-
-| Finding | Proof and disposition |
-| --- | --- |
-| the documented limitation | Live ACL/restored-IP versus forwarded-IP mismatch, and duplicate-client append chain. the local follow-up is security-priority for origins authorizing on forwarded identity; requires consistent resolution before stripping. |
+## Verification
 
 The listener tests compare headers received by a real backend over HTTP/1.1
 and HTTP/2 with TLS and mutual TLS. The live example also verifies plaintext

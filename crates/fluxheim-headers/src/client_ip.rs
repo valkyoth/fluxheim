@@ -6,33 +6,64 @@ pub fn effective_client_ip(
     original_x_forwarded_for: Option<&str>,
     trusted_proxy_matcher: Option<&dyn Fn(IpAddr) -> bool>,
 ) -> IpAddr {
-    if !trusted_direct_peer {
-        return direct_ip;
+    let direct = direct_ip.to_canonical();
+    match (
+        trusted_direct_peer,
+        original_x_forwarded_for,
+        trusted_proxy_matcher,
+    ) {
+        (true, Some(value), Some(trusted)) => {
+            trusted_forwarded_chain(std::iter::once(value), trusted)
+                .first()
+                .copied()
+                .unwrap_or(direct)
+        }
+        _ => direct,
     }
+}
 
-    let Some(original_x_forwarded_for) = original_x_forwarded_for else {
-        return direct_ip;
-    };
-    let Some(trusted_proxy_matcher) = trusted_proxy_matcher else {
-        return direct_ip;
-    };
-
-    let mut last_valid_hop = None;
-    for raw_hop in original_x_forwarded_for.split(',').rev() {
-        let Some(hop) = parse_x_forwarded_for_ip(raw_hop) else {
-            return direct_ip;
-        };
-        last_valid_hop.get_or_insert(hop);
-        if !trusted_proxy_matcher(hop) {
-            return hop;
+/// Return only the examined suffix, client first. The caller must establish
+/// trust in the socket peer before accepting any of these fields.
+pub fn trusted_forwarded_chain<'a>(
+    fields: impl DoubleEndedIterator<Item = &'a str> + Clone,
+    trusted: &dyn Fn(IpAddr) -> bool,
+) -> Vec<IpAddr> {
+    const MAX_HOPS: usize = 32;
+    const MAX_BYTES: usize = 4096;
+    let mut total = 0usize;
+    let mut hops = 0usize;
+    for field in fields.clone() {
+        total = total
+            .saturating_add(field.len())
+            .saturating_add(usize::from(hops != 0));
+        if total > MAX_BYTES {
+            return Vec::new();
+        }
+        hops += field.split(',').count();
+        if hops > MAX_HOPS {
+            return Vec::new();
         }
     }
-
-    last_valid_hop.unwrap_or(direct_ip)
+    let mut chain = Vec::new();
+    for token in fields.rev().flat_map(|field| field.rsplit(',')) {
+        let Some(address) = parse_x_forwarded_for_ip(token) else {
+            return Vec::new();
+        };
+        let address = address.to_canonical();
+        chain.push(address);
+        if !trusted(address) {
+            chain.reverse();
+            return chain;
+        }
+    }
+    // Preserve the established all-trusted rule: use the nearest reported
+    // peer, not an arbitrary earlier value from the sender.
+    chain.truncate(1);
+    chain
 }
 
 pub fn parse_x_forwarded_for_ip(value: &str) -> Option<IpAddr> {
-    let value = value.trim();
+    let value = value.trim_matches([' ', '\t']);
     if value.is_empty() {
         return None;
     }
@@ -212,6 +243,48 @@ mod tests {
             ),
             direct
         );
+    }
+
+    #[test]
+    fn bounded_trusted_suffix_handles_repeated_fields_and_normalizes_mapped_addresses() {
+        let trusted =
+            |ip: IpAddr| ip.to_string() == "203.0.113.10" || ip.to_string() == "203.0.113.11";
+        let chain = |fields: &[&str]| {
+            super::trusted_forwarded_chain(fields.iter().copied(), &trusted)
+                .into_iter()
+                .map(|ip| ip.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            chain(&[
+                "ignored, [::ffff:198.51.100.9]",
+                "203.0.113.10, 203.0.113.11"
+            ]),
+            ["198.51.100.9", "203.0.113.10", "203.0.113.11"]
+        );
+        assert_eq!(chain(&["203.0.113.10", "203.0.113.11"]), ["203.0.113.11"]);
+        assert_eq!(
+            chain(&["\"[2001:0db8::1]\"", "203.0.113.11"]),
+            ["2001:db8::1", "203.0.113.11"]
+        );
+        for invalid in [
+            "",
+            " ",
+            ",",
+            "missing",
+            "10.0.0.1:42",
+            "[10.0.0.1]",
+            "\n198.51.100.9",
+        ] {
+            assert!(chain(&["192.0.2.1", invalid, "203.0.113.10"]).is_empty());
+        }
+        let max = ["203.0.113.10"; 32];
+        assert_eq!(chain(&max), ["203.0.113.10"]);
+        assert!(chain(&["203.0.113.10"; 33]).is_empty());
+        let exact = format!("{:>4096}", "198.51.100.9");
+        assert_eq!(chain(&[&exact]), ["198.51.100.9"]);
+        assert!(chain(&[&format!(" {exact}")]).is_empty());
+        assert!(chain(&["198.51.100.9", &exact]).is_empty());
     }
 
     #[test]

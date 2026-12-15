@@ -271,8 +271,8 @@ arbitrary header variables fail validation.
 
 Leave Host untouched or use `host = "{host}"` to preserve it. Templates read
 one view before replacements and appends. URL values see the rewritten target,
-and request IDs are diagnostic only. Do not use forwarded client IPs for origin
-authorization behind trusted proxies until the documented limitation is corrected.
+and request IDs are diagnostic only. For the client address, review the
+[trusted proxy chain](request-headers.md) and restrict origin access to the gateway.
 Use [WebSocket route configuration](websocket.md), not a manual Upgrade field,
 to select tunnel behavior.
 

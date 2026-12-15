@@ -125,7 +125,7 @@ async fn native_route_proxy_trusted_append_preserves_forwarded_chain() {
         }
         let request = String::from_utf8(request).unwrap();
         assert!(
-            request.contains("x-forwarded-for: 198.51.100.9, 203.0.113.10, 198.51.100.9\r\n"),
+            request.contains("x-forwarded-for: 198.51.100.9, 203.0.113.10, 127.0.0.1\r\n"),
             "unexpected trusted append request: {request:?}"
         );
         assert!(
@@ -162,4 +162,110 @@ async fn native_route_proxy_trusted_append_preserves_forwarded_chain() {
 
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(response.ends_with("trusted-append"));
+}
+
+#[tokio::test]
+async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
+    for h2 in [false, true] {
+        for fallback in [false, true] {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = fluxheim_config::ProxyConfig {
+                upstream: Some(origin.local_addr().unwrap().to_string()),
+                ..Default::default()
+            };
+            let mut vhost = super::native_route_proxy_test_vhost();
+            vhost.access.allow.push("198.51.100.9".to_string());
+            if fallback {
+                vhost.proxy = proxy;
+            } else {
+                let mut route = super::native_route_proxy_test_route();
+                route.redirect = None;
+                route.proxy = Some(proxy);
+                vhost.routes.push(route);
+            }
+            let mut policy = fluxheim_config::HeaderPolicyConfig::default();
+            policy.request.x_forwarded_for = fluxheim_config::ForwardedClientIpHeaderMode::Append;
+            policy.request.forwarded = true;
+            policy
+                .request
+                .add
+                .insert("x-client".into(), "{remote_addr}".into());
+            let trusted = [
+                ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap()),
+                ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
+            ];
+            let router = std::sync::Arc::new(
+                NativeHttp1RouteProxy::from_vhost_config_with_trusted_sources(
+                    &vhost,
+                    &policy,
+                    None,
+                    Default::default(),
+                    0,
+                    &trusted,
+                )
+                .unwrap(),
+            );
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = origin.accept().await.unwrap();
+                let data = crate::native_http1_test_utils::read_request_head(&mut stream).await;
+                let data = String::from_utf8(data).unwrap();
+                for (name, value) in [
+                    ("x-client", "198.51.100.9"),
+                    ("x-real-ip", "198.51.100.9"),
+                    ("x-forwarded-for", "198.51.100.9, 203.0.113.10, 127.0.0.1"),
+                    (
+                        "forwarded",
+                        "for=198.51.100.9;host=\"route.test\";proto=http",
+                    ),
+                ] {
+                    let prefix = format!("{name}: ");
+                    assert_eq!(
+                        data.lines()
+                            .filter_map(|s| s.strip_prefix(&prefix))
+                            .collect::<Vec<_>>(),
+                        [value],
+                        "{name}"
+                    );
+                }
+                assert!(!data.contains("192.0.2.4"));
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await
+                    .unwrap();
+            });
+            for invalid in ["unknown", "", "198.51.100.10"] {
+                let (status, _, _) = super::protocol_request::exchange(
+                    router.clone(),
+                    "/route",
+                    h2,
+                    "GET",
+                    &[
+                        ("x-forwarded-for", "198.51.100.9"),
+                        ("x-forwarded-for", invalid),
+                        ("x-forwarded-for", "203.0.113.10"),
+                    ],
+                )
+                .await;
+                assert_eq!(status, 403, "invalid={invalid:?} h2={h2}");
+            }
+            let (status, _, body) = super::protocol_request::exchange(
+                router,
+                "/route",
+                h2,
+                "GET",
+                &[
+                    ("x-forwarded-for", "192.0.2.4, [::ffff:198.51.100.9]"),
+                    ("x-forwarded-for", "203.0.113.10"),
+                    ("x-real-ip", "192.0.2.4"),
+                    ("forwarded", "for=192.0.2.4"),
+                ],
+            )
+            .await;
+            assert_eq!(status, 200, "h2={h2}");
+            assert_eq!(body, "ok");
+            task.await.unwrap();
+        }
+    }
 }

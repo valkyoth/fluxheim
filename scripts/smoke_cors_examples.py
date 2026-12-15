@@ -21,12 +21,12 @@ APP = "https://app.example.test"
 REPORTS = "https://reports.example.test"
 
 
-def prepare(source, port, upstream):
+def prepare(source, port, upstream, *, origin_count=2):
     source = replace_once(source, 'listen = ["127.0.0.1:8080"]',
                           f'listen = ["127.0.0.1:{port}"]')
     needle = 'upstreams = ["127.0.0.1:9001"]'
-    if source.count(needle) != 2:
-        raise ValueError("expected exactly two documented origin addresses")
+    if source.count(needle) != origin_count:
+        raise ValueError("unexpected number of documented origin addresses")
     return source.replace(needle, f'upstreams = ["127.0.0.1:{upstream}"]')
 
 
@@ -87,13 +87,13 @@ def origin():
 
 
 @contextmanager
-def gateway(source, upstream):
+def gateway(source, upstream, *, origin_count=2):
     with private_fixture(fixture_parent(False)) as directory:
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         config = directory / "fluxheim.toml"
-        config.write_text(prepare(source, port, upstream))
+        config.write_text(prepare(source, port, upstream, origin_count=origin_count))
         command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
         subprocess.run(command + ["--validate-config"], check=True, timeout=20,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)

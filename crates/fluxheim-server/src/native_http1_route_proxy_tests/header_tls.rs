@@ -9,6 +9,7 @@ fn proxy(origin: std::net::SocketAddr) -> Arc<NativeHttp1RouteProxy> {
     let mut headers = fluxheim_config::RequestHeaderPolicyOverlayConfig::default();
     for (name, variable) in [
         ("host", "host"),
+        ("x-client", "remote_addr"),
         ("x-public-host", "host"),
         ("user-agent", "http.user-agent"),
         ("x-agent", "http.user-agent"),
@@ -23,6 +24,11 @@ fn proxy(origin: std::net::SocketAddr) -> Arc<NativeHttp1RouteProxy> {
     }
     let route = NativeHttp1RouteProxyRoute::prefix("/", Vec::new(), proxy_for(origin))
         .with_request_header_policy(&headers);
+    #[cfg(not(feature = "privacy-mode"))]
+    let route = route.with_trusted_sources(&[
+        crate::ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap()),
+        crate::ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
+    ]);
     Arc::new(NativeHttp1RouteProxy::new(vec![route], None))
 }
 
@@ -212,6 +218,7 @@ async fn exchange(h2: bool, mtls: bool) {
         let request = http::Request::builder()
             .uri("https://localhost/")
             .header("user-agent", "sample")
+            .header("x-forwarded-for", "198.51.100.9, 203.0.113.10")
             .header("x-cert", "untrusted")
             .header("x-org", "untrusted")
             .header("x-serial", "untrusted")
@@ -220,7 +227,7 @@ async fn exchange(h2: bool, mtls: bool) {
         let (response, _) = client.send_request(request, true).unwrap();
         assert_eq!(response.await.unwrap().status(), 200);
     } else {
-        stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: sample\r\nX-Org: untrusted\r\nX-Cert: untrusted\r\nX-Serial: untrusted\r\nConnection: close\r\n\r\n").await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: sample\r\nX-Forwarded-For: 198.51.100.9, 203.0.113.10\r\nX-Org: untrusted\r\nX-Cert: untrusted\r\nX-Serial: untrusted\r\nConnection: close\r\n\r\n").await.unwrap();
         assert!(
             crate::native_http1_tests::read_response(&mut stream)
                 .await
@@ -229,6 +236,15 @@ async fn exchange(h2: bool, mtls: bool) {
     }
     let data = rx.await.unwrap();
     assert!(!data.contains("untrusted"));
+    for field in ["x-real-ip", "x-client", "x-forwarded-for"] {
+        #[cfg(not(feature = "privacy-mode"))]
+        assert!(
+            data.contains(&format!("\r\n{field}: 198.51.100.9\r\n")),
+            "{field}"
+        );
+        #[cfg(feature = "privacy-mode")]
+        assert!(!data.contains(&format!("\r\n{field}:")), "{field}");
+    }
     assert_eq!(data.matches("\r\nhost: localhost\r\n").count(), 1);
     assert!(data.contains("\r\nx-public-host: localhost\r\n"));
     assert!(data.contains("\r\nuser-agent: sample\r\n"));

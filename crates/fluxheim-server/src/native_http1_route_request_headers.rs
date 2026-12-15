@@ -3,11 +3,12 @@ use fluxheim_config::ForwardedClientIpHeaderMode;
 use fluxheim_config::{HeaderValues, RequestHeaderPolicyConfig};
 use fluxheim_headers::SPOOFABLE_CLIENT_IP_HEADERS;
 #[cfg(not(feature = "privacy-mode"))]
-use fluxheim_headers::{ForwardedProto, build_forwarded_header, effective_client_ip};
+use fluxheim_headers::{ForwardedProto, build_forwarded_header};
 
 use crate::NativeHttp1Request;
 #[cfg(not(feature = "privacy-mode"))]
 use crate::ProxyProtocolTrustedSource;
+use crate::native_forwarded_client::ForwardedClient;
 use crate::native_http1_route_matcher::RouteCaptures;
 use fluxheim_config::config_header::{
     MAX_REQUEST_HEADER_VALUE_BYTES, RequestHeaderVariable, request_header_parts,
@@ -92,6 +93,15 @@ impl NativeRouteRequestHeaderPolicy {
         policy
     }
 
+    pub(crate) fn resolve_client(&self, request: &NativeHttp1Request) -> ForwardedClient {
+        #[cfg(not(feature = "privacy-mode"))]
+        let sources = self.trusted_sources.as_slice();
+        #[cfg(feature = "privacy-mode")]
+        let sources = &[];
+        ForwardedClient::resolve(request, sources)
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply(
         &self,
         request: &mut NativeHttp1Request,
@@ -100,12 +110,25 @@ impl NativeRouteRequestHeaderPolicy {
         self.apply_except(request, context, &[])
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_except(
         &self,
         request: &mut NativeHttp1Request,
         context: Option<&RouteCaptures<'_>>,
         owned: &[String],
     ) -> bool {
+        let client = self.resolve_client(request);
+        self.apply_resolved(request, context, owned, &client)
+    }
+
+    pub(crate) fn apply_resolved(
+        &self,
+        request: &mut NativeHttp1Request,
+        context: Option<&RouteCaptures<'_>>,
+        owned: &[String],
+        client: &ForwardedClient,
+    ) -> bool {
+        client.bind(request);
         let is_owned = |name: &str| owned.iter().any(|field| field.eq_ignore_ascii_case(name));
         if !self.enabled {
             #[cfg(feature = "privacy-mode")]
@@ -113,7 +136,7 @@ impl NativeRouteRequestHeaderPolicy {
             return true;
         }
         #[cfg(not(feature = "privacy-mode"))]
-        self.apply_forwarded_headers(request);
+        self.apply_forwarded_headers(request, client);
         for name in &self.unset {
             if is_owned(name) {
                 continue;
@@ -159,7 +182,7 @@ impl NativeRouteRequestHeaderPolicy {
     }
 
     #[cfg(not(feature = "privacy-mode"))]
-    fn apply_forwarded_headers(&self, request: &mut NativeHttp1Request) {
+    fn apply_forwarded_headers(&self, request: &mut NativeHttp1Request, client: &ForwardedClient) {
         let original_host = header_value(request, "host").map(str::to_owned);
         let (proto, forwarded_proto) = if request.downstream_tls {
             ("https", ForwardedProto::Https)
@@ -167,38 +190,11 @@ impl NativeRouteRequestHeaderPolicy {
             ("http", ForwardedProto::Http)
         };
 
-        if self.strip_inbound_client_ip_headers {
+        if self.strip_inbound_client_ip_headers || !client.trust_inbound {
             strip_spoofable_client_ip_headers(request);
         }
 
-        let original_x_forwarded_for = joined_header_value(request, "x-forwarded-for");
-        let listener_effective_addr = request.effective_client_addr;
-        let direct_ip = request.peer_addr.map(|addr| addr.ip());
-        let trusted_direct_peer = direct_ip.is_some_and(|ip| self.trusted_source_contains(ip));
-        let trusted_proxy_matcher = |ip| self.trusted_source_contains(ip);
-        let client_ip = listener_effective_addr.map(|addr| addr.ip()).or_else(|| {
-            direct_ip.map(|ip| {
-                effective_client_ip(
-                    ip,
-                    trusted_direct_peer,
-                    original_x_forwarded_for.as_deref(),
-                    Some(&trusted_proxy_matcher),
-                )
-            })
-        });
-        if let Some(client_ip) = client_ip {
-            let port = listener_effective_addr
-                .filter(|addr| addr.ip() == client_ip)
-                .map(|addr| addr.port())
-                .or_else(|| {
-                    request
-                        .peer_addr
-                        .filter(|addr| addr.ip() == client_ip)
-                        .map(|addr| addr.port())
-                })
-                .unwrap_or(0);
-            request.effective_client_addr = Some(std::net::SocketAddr::new(client_ip, port));
-        }
+        let client_ip = client.ip();
         match (self.x_forwarded_for, client_ip) {
             (ForwardedClientIpHeaderMode::Off, _) => {
                 remove_request_header(request, "x-forwarded-for")
@@ -207,13 +203,7 @@ impl NativeRouteRequestHeaderPolicy {
                 replace_request_header(request, "x-forwarded-for", ip.to_string());
             }
             (ForwardedClientIpHeaderMode::Append, Some(ip)) => {
-                let value = trusted_direct_peer
-                    .then_some(original_x_forwarded_for.as_deref())
-                    .flatten()
-                    .filter(|value| !value.trim().is_empty())
-                    .map(|value| format!("{value}, {ip}"))
-                    .unwrap_or_else(|| ip.to_string());
-                replace_request_header(request, "x-forwarded-for", value);
+                replace_request_header(request, "x-forwarded-for", client.append_value(ip));
             }
             (ForwardedClientIpHeaderMode::Replace | ForwardedClientIpHeaderMode::Append, None) => {
                 remove_request_header(request, "x-forwarded-for");
@@ -259,13 +249,6 @@ impl NativeRouteRequestHeaderPolicy {
     pub(crate) fn set_trusted_sources(&mut self, trusted_sources: Vec<ProxyProtocolTrustedSource>) {
         self.trusted_sources = trusted_sources;
     }
-
-    #[cfg(not(feature = "privacy-mode"))]
-    fn trusted_source_contains(&self, address: std::net::IpAddr) -> bool {
-        self.trusted_sources
-            .iter()
-            .any(|source| source.contains(address))
-    }
 }
 
 pub(crate) fn default_native_request_header_policy() -> NativeRouteRequestHeaderPolicy {
@@ -286,23 +269,6 @@ fn request_header_value<'a>(request: &'a NativeHttp1Request, name: &str) -> Opti
 #[cfg(not(feature = "privacy-mode"))]
 fn header_value<'a>(request: &'a NativeHttp1Request, name: &str) -> Option<&'a str> {
     request_header_value(request, name)
-}
-
-#[cfg(not(feature = "privacy-mode"))]
-pub(crate) fn joined_header_value(request: &NativeHttp1Request, name: &str) -> Option<String> {
-    let mut values = request
-        .headers
-        .iter()
-        .filter(|(header_name, value)| {
-            header_name.eq_ignore_ascii_case(name) && !value.trim().is_empty()
-        })
-        .map(|(_, value)| value.trim());
-    let first = values.next()?.to_owned();
-    Some(values.fold(first, |mut joined, value| {
-        joined.push_str(", ");
-        joined.push_str(value);
-        joined
-    }))
 }
 
 fn strip_spoofable_client_ip_headers(request: &mut NativeHttp1Request) {

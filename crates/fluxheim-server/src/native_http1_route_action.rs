@@ -133,7 +133,7 @@ impl NativeHttp1RouteAction {
         match self {
             Self::Proxy(proxy) => {
                 proxy
-                    .handle_scoped_takeover(headers, request, prebuffered, stream)
+                    .handle_scoped_takeover(headers, request, prebuffered, stream, None)
                     .await
             }
             #[cfg(feature = "acme")]

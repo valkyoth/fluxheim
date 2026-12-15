@@ -135,6 +135,12 @@ impl NativeHttp1RouteProxy {
             return Err(NativeHttp1RouteProxyConfigError::MissingRouteAction);
         }
         let mut proxy = Self::new(Vec::new(), fallback);
+        #[cfg(not(feature = "privacy-mode"))]
+        {
+            proxy.trusted_sources =
+                crate::native_http1_host_router::trusted_sources_from_config(config)
+                    .map_err(|_| NativeHttp1RouteProxyConfigError::AccessPolicy)?;
+        }
         proxy.fallback_web = fallback_web;
         proxy.https_redirect = config.server.https_redirect;
         #[cfg(feature = "otel-tracing")]
