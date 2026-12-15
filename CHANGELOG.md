@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Directory listings return a private 500 instead of a partial page when over
+  4,096 names (including hidden entries) or 1 MiB of displayed name bytes.
+  Configured index files still take precedence.
+
 - Static responses now plan and read from one opened file. Atomic publication
   keeps in-flight reads on their original file, and detectable in-place changes
   fail the response. Prefer immutable, versioned asset names.

@@ -254,43 +254,11 @@ impl StaticFileServer {
         if directory != self.root.join(relative.as_path()) {
             return Ok(ResolveResult::NotFound);
         }
-        let mut entries = Vec::new();
-        for entry in std::fs::read_dir(directory)?.take(MAX_DIRECTORY_LISTING_ENTRIES + 1) {
-            let entry = entry?;
-            if entries.len() >= MAX_DIRECTORY_LISTING_ENTRIES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "directory listing entry limit exceeded",
-                ));
-            }
-            let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if self.deny_dotfiles && name.starts_with('.') {
-                continue;
-            }
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() || (!file_type.is_file() && !file_type.is_dir()) {
-                continue;
-            }
-            let metadata = entry.metadata()?;
-            entries.push(DirectoryEntry {
-                name: name.to_owned(),
-                is_dir: file_type.is_dir(),
-                size: file_type
-                    .is_file()
-                    .then_some(metadata.len())
-                    .filter(|_| self.directory_listing.exact_size),
-                modified: metadata.modified().ok(),
-            });
-        }
-        entries.sort_by(|left, right| {
-            right
-                .is_dir
-                .cmp(&left.is_dir)
-                .then_with(|| left.name.cmp(&right.name))
-        });
+        let entries = fluxheim_web::read_directory_entries(
+            directory,
+            self.deny_dotfiles,
+            self.directory_listing.exact_size,
+        )?;
         let path = directory
             .strip_prefix(&self.root)
             .ok()
@@ -303,8 +271,6 @@ impl StaticFileServer {
         }))
     }
 }
-
-const MAX_DIRECTORY_LISTING_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ResolveResult {

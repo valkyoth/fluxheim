@@ -133,12 +133,17 @@ even if its name contains a space or a Unix question mark (`%3F`).
 Configure the route to match both the directory URL and its descendants.
 An exact-match rule for only the slashless URL cannot serve its children.
 
-Current limits:
+A directory can contain **4,096 names**, including hidden files and other
+names skipped for display. Fluxheim checks for one more name to detect
+overflow. Displayed names may total at most 1 MiB of UTF-8 bytes before HTML
+escaping. Going over either limit returns a private, non-cacheable 500 for
+GET and HEAD, never a successful truncated listing. There is no pagination.
 
-- Enumeration inspects at most 4,097 entries and retains at most 4,096.
-  A fully visible overflowing directory errors, but filtered entries can cause
-  a partial 200 listing without an overflow notice.
-  There is no pagination. Do not use it as a complete large-directory inventory.
+A directory scan is not an atomic snapshot. Detected changes during a scan can
+also return 500. For busy or larger directories, publish an `index.html`
+generated from your release manifest, or split downloads into subdirectories.
+An index file is served before enumeration, so the listing limits do not
+apply to it.
 
 ## Validators And Byte Ranges
 
@@ -273,6 +278,7 @@ handling; see [reverse proxy error pages](reverse-proxy.md).
 | --- | --- |
 | Startup rejects root | Existing real directory, no symlinked ancestors, service-account access and config-relative base; Windows trusted ACL policy |
 | 404 for directory | Index filenames/order; listing disabled; route strip/rewrite; Host selection |
+| 500 for directory | Count hidden and skipped entries too; check directory changes and read permissions, or publish an index file |
 | 502 for a missing file | Root/static-plus-proxy fallback may be trying an origin; use an explicit static-only vhost if that is not intended |
 | 403 for a file | Dotfile/path policy or access policy; do not disable path checks to expose private files |
 | 413 for download | Selected body exceeds 64 MiB; not the request upload setting |
@@ -289,9 +295,6 @@ python3 scripts/smoke_static_examples.py
 ```
 
 The smoke starts the actual local binary on private loopback ports, validates
-the complete recipes and probes files, listings, range/condition handling and
-known gaps. The deterministic Rust test covers file replacement after metadata
-resolution. [Coverage and correction status](../reference/documentation-coverage.md)
-distinguish passing behavior from failing-contract characterizations. Native
-Windows/macOS, HTTP/2 and container requalification are still required for the
-corrections; a passing characterization does not mean the defect is fixed.
+the complete recipes and probes files, listings, range and condition handling,
+and index precedence at the inventory limit. The Rust suite also exercises
+HTTP/2, in-flight file replacement and scan limits while a directory changes.

@@ -1,12 +1,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fluxheim_web::{DirectoryEntry, SafeRelativePath};
+use fluxheim_web::SafeRelativePath;
 use percent_encoding::percent_decode_str;
 
-use super::{
-    MAX_DIRECTORY_LISTING_ENTRIES, NativeHttp1StaticWeb, NativeStaticFile, NativeStaticResolve,
-};
+use super::{NativeHttp1StaticWeb, NativeStaticFile, NativeStaticResolve};
 
 // PHP-FPM needs a checked script path, not read access to the script contents.
 pub(super) struct StaticPath {
@@ -166,43 +164,11 @@ impl NativeHttp1StaticWeb {
             return Ok(NativeStaticResolve::NotFound);
         }
 
-        let mut entries = Vec::new();
-        for entry in std::fs::read_dir(directory)?.take(MAX_DIRECTORY_LISTING_ENTRIES + 1) {
-            let entry = entry?;
-            if entries.len() >= MAX_DIRECTORY_LISTING_ENTRIES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "directory listing entry limit exceeded",
-                ));
-            }
-            let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if self.deny_dotfiles && name.starts_with('.') {
-                continue;
-            }
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() || (!file_type.is_file() && !file_type.is_dir()) {
-                continue;
-            }
-            let metadata = entry.metadata()?;
-            entries.push(DirectoryEntry {
-                name: name.to_owned(),
-                is_dir: file_type.is_dir(),
-                size: file_type
-                    .is_file()
-                    .then_some(metadata.len())
-                    .filter(|_| self.directory_listing.exact_size),
-                modified: metadata.modified().ok(),
-            });
-        }
-        entries.sort_by(|left, right| {
-            right
-                .is_dir
-                .cmp(&left.is_dir)
-                .then_with(|| left.name.cmp(&right.name))
-        });
+        let entries = fluxheim_web::read_directory_entries(
+            directory,
+            self.deny_dotfiles,
+            self.directory_listing.exact_size,
+        )?;
         Ok(NativeStaticResolve::DirectoryListing(
             fluxheim_web::DirectoryListing {
                 path: String::new(),
@@ -292,6 +258,10 @@ impl NativeStaticResolve {
             );
         }
         if let Some(listing) = listing {
+            // Reserve room for two HTML-escaped copies in the bounded page.
+            if display.len() > 1024 * 1024 {
+                return Some(invalid());
+            }
             listing.path = display.into_owned();
         }
         None

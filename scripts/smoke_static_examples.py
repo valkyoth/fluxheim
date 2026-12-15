@@ -76,7 +76,7 @@ def gateway(source):
                         if time.monotonic() >= deadline:
                             raise AssertionError("gateway readiness deadline") from None
                         time.sleep(0.05)
-                yield port
+                yield port, root / "site"
             except Exception:
                 log.seek(0)
                 print(log.read(8192).decode(errors="replace"))
@@ -178,6 +178,29 @@ def listing_checks(port, prefix=""):
     print("static listing: public paths, directory redirects and encoded links: ok")
 
 
+def listing_inventory_checks(port, site):
+    inventory = site / "inventory"
+    inventory.mkdir()
+    (inventory / "visible.txt").touch()
+    for i in range(4094):
+        (inventory / f".hidden-{i}").touch()
+    host = {"Host": "files.example.test"}
+    for size in (4095, 4096):
+        status, headers, body = request(port, "/inventory/", headers=host)
+        assert status == 200 and b"visible.txt" in body and b".hidden" not in body, size
+        assert headers["cache-control"] == "private, no-store"
+        (inventory / f".hidden-{size}").touch()
+    for method in ("GET", "HEAD"):
+        status, headers, body = request(port, "/inventory/", method, host)
+        assert status == 500 and b"visible.txt" not in body, (method, status)
+        assert headers["cache-control"] == "private, no-store"
+        if method == "HEAD":
+            assert not body
+    (inventory / "index.html").write_bytes(b"index wins")
+    assert request(port, "/inventory/", headers=host)[2] == b"index wins"
+    print("static listing: filtered inventory boundaries and index precedence: ok")
+
+
 def routed_listing(source):
     source = replace_once(source, "[vhosts.web]", '''[[vhosts.routes]]
 name = "assets"
@@ -200,7 +223,7 @@ def option_checks(source):
         raise ValueError("ambiguous manual route recipe")
     route = marker + guide.split(marker, 1)[1].split("```", 1)[0]
     source += "\n" + replace_once(route, 'root = "/srv/sites/example/public"', 'root = "site"')
-    with gateway(source) as port:
+    with gateway(source) as (port, _):
         headers = {"Host": "files.example.test"}
         status, response, body = request(port, "/.secret", headers=headers)
         assert status == 200 and body == b"not public"
@@ -216,16 +239,17 @@ def option_checks(source):
 
 
 def main():
-    with gateway((ROOT / "examples/web/static.toml").read_text()) as port:
+    with gateway((ROOT / "examples/web/static.toml").read_text()) as (port, _):
         static_checks(port)
     source = (ROOT / "examples/web/listing.toml").read_text()
-    with gateway(source) as port:
+    with gateway(source) as (port, site):
         listing_checks(port)
-    with gateway(routed_listing(source)) as port:
+        listing_inventory_checks(port, site)
+    with gateway(routed_listing(source)) as (port, _):
         listing_checks(port, "/assets")
     rewritten = replace_once(routed_listing(source), 'strip_prefix = "/assets"',
                              'strip_prefix = "/assets"\nrewrite_prefix = "/downloads/"')
-    with gateway(rewritten) as port:
+    with gateway(rewritten) as (port, _):
         directory_redirect(port, "/assets", "files.example.test")
         status, _, body = request(port, "/assets/", headers={"Host": "files.example.test"})
         assert status == 200 and b"Index of /assets/" in body and b"/downloads/" not in body
@@ -233,7 +257,7 @@ def main():
     root_source = source.split("[[vhosts]]")[0].replace('default_vhost = "downloads"', "")
     root_source += "[proxy]\nupstreams = []\n"
     root_source += source[source.index("[vhosts.web]"):].replace("[vhosts.web", "[web")
-    with gateway(root_source) as port:
+    with gateway(root_source) as (port, _):
         listing_checks(port)
     option_checks(source)
 

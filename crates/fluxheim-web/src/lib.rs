@@ -13,7 +13,8 @@ use std::time::UNIX_EPOCH;
 mod directory_listing;
 
 pub use directory_listing::{
-    DirectoryEntry, DirectoryListing, directory_listing_path, render_directory_listing,
+    DirectoryEntry, DirectoryListing, directory_listing_path, read_directory_entries,
+    render_directory_listing,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

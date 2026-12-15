@@ -2598,8 +2598,10 @@ UTC offset; otherwise listings use GMT HTTP-date timestamps.
 `exact_size = false` displays `-`, not human-readable sizes. For directories with
 an index or listing, GET and HEAD redirect with 308 to the public path with a
 trailing slash, retaining the query. Relative listing links preserve stripped
-and rewritten prefixes. The bounded scan can silently omit entries when filtered names consume its inspection
-budget. Keep listings small.
+and rewritten prefixes. The listing limit is 4,096 names
+including filtered entries, plus a separate 1 MiB total for retained UTF-8
+names. Overflow returns 500 with `private, no-store`, not a partial listing.
+Publish an index file for larger directories.
 
 `cache_control` is emitted on static responses and defaults to
 `public, max-age=60`. Use response header policy when you need to append or

@@ -33,8 +33,27 @@ use response::{
     static_web_method_allowed, with_static_conditions,
 };
 
-const MAX_DIRECTORY_LISTING_ENTRIES: usize = 4096;
 const MAX_NATIVE_STATIC_BODY_BYTES: u64 = 64 * 1024 * 1024;
+
+fn static_resolution_failure(
+    error: &io::Error,
+    request: &NativeHttp1Request,
+) -> NativeHttp1Response {
+    log::warn!(target: "fluxheim::native_http1", "static web response failed: {error}");
+    let message = b"internal error\n";
+    NativeHttp1Response::new(
+        500,
+        "Internal Server Error",
+        if request.method == "HEAD" {
+            &[][..]
+        } else {
+            message
+        },
+    )
+    .with_content_length(message.len() as u64)
+    .with_header("cache-control", "private, no-store")
+    .close_connection()
+}
 
 fn static_response_capacity_unavailable() -> NativeHttp1Response {
     NativeHttp1Response::new(
@@ -230,13 +249,7 @@ impl NativeHttp1StaticWeb {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return Some(static_response_capacity_unavailable());
             }
-            Err(error) => {
-                log::warn!(target: "fluxheim::native_http1", "static web response failed: {error}");
-                return Some(
-                    NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
-                        .close_connection(),
-                );
-            }
+            Err(error) => return Some(static_resolution_failure(&error, request)),
         };
         if let Some(response) = resolved.prepare_directory_url(request, public_url) {
             return Some(response);
@@ -335,13 +348,7 @@ impl NativeHttp1StaticWeb {
             Ok(NativeStaticResolve::Forbidden) => {
                 Some(NativeHttp1Response::new(403, "Forbidden", b"forbidden\n").close_connection())
             }
-            Err(error) => {
-                log::warn!(target: "fluxheim::native_http1", "static web response failed: {error}");
-                Some(
-                    NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
-                        .close_connection(),
-                )
-            }
+            Err(error) => Some(static_resolution_failure(&error, request)),
         }
     }
 

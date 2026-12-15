@@ -140,6 +140,73 @@ async fn native_route_proxy_serves_static_web_file() {
 }
 
 #[tokio::test]
+async fn static_directory_filtered_overflow_has_no_partial_http2_listing() {
+    use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
+    let _fixture = static_fixture_slot().await;
+    let root = TempDir::new().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("visible"), b"").unwrap();
+    for index in 0..4096 {
+        fs::write(dir.join(format!(".hidden-{index}")), b"").unwrap();
+    }
+    let web = NativeHttp1StaticWeb::from_config(&fluxheim_config::WebConfig {
+        root: Some(dir.to_path_buf()),
+        directory_listing: fluxheim_config::DirectoryListingConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    let route = NativeHttp1RouteProxyRoute::prefix_static_web("/", vec![], web.clone());
+    let router = NativeHttp1RouteProxy::new(vec![route], None);
+    let adapter = NativeHttp2RouteAdapter::new(Arc::new(router), None, Default::default());
+    for method in [http::Method::GET, http::Method::HEAD] {
+        let response = adapter
+            .handle(NativeHttp2Request {
+                method,
+                uri: "https://other.test/".parse().unwrap(),
+                headers: Default::default(),
+                body: Default::default(),
+                trailers: None,
+            })
+            .await;
+        assert_eq!(response.status, 500);
+        assert_eq!(response.headers["cache-control"], "private, no-store");
+        assert!(response.body.len() < 64);
+    }
+    let mut request = crate::native_http1_client_tests::request();
+    request.target = "/".to_owned();
+    assert_eq!(web.handle(&request, "/").status(), 500);
+    fs::remove_file(dir.join(".hidden-0")).unwrap();
+    std::thread::scope(|scope| {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let other = barrier.clone();
+        scope.spawn(move || {
+            other.wait();
+            for _ in 0..16 {
+                fs::write(dir.join(".changing"), b"").unwrap();
+                fs::remove_file(dir.join(".changing")).unwrap();
+            }
+        });
+        barrier.wait();
+        let response = web.handle(&request, "/");
+        match response.status() {
+            200 => {
+                let page = std::str::from_utf8(response.body()).unwrap();
+                assert!(page.contains("visible</a>"));
+                assert!(!page.contains(".hidden"));
+                assert!(page.ends_with("</html>"));
+            }
+            500 => assert!(response.body().len() < 64),
+            status => panic!("unexpected listing status {status}"),
+        }
+    });
+    assert_eq!(web.handle(&request, "/").status(), 200);
+}
+
+#[tokio::test]
 async fn static_web_conditions_and_ranges_cannot_consume_or_replace_full_cache_hits() {
     let _fixture = static_fixture_slot().await;
     use crate::{NativeHttp2Handler, NativeHttp2Request, NativeHttp2RouteAdapter};
