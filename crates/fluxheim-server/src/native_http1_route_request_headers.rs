@@ -122,15 +122,15 @@ impl NativeRouteRequestHeaderPolicy {
                 .headers
                 .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
         }
+        // Borrow the sanitized request until all expressions have been
+        // evaluated. No body/header snapshot and no partially applied policy.
+        let mut rendered = Vec::new();
         let mut budget = 64 * 1024_usize;
-        for (name, value) in &self.set {
+        for (name, value) in self.set.iter().chain(&self.append) {
             if is_owned(name) {
                 continue;
             }
-            request
-                .headers
-                .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
-            let Some(value) = render_native_request_header_template(value, request, context) else {
+            let Some(value) = render_request_template(value, request, context, owned) else {
                 return false;
             };
             if !value.is_empty() {
@@ -139,25 +139,20 @@ impl NativeRouteRequestHeaderPolicy {
                     return false;
                 };
                 budget = remaining;
-                request.headers.push((name.clone(), value));
+                rendered.push((name.clone(), value));
             }
         }
-        for (name, value) in &self.append {
-            if is_owned(name) {
-                continue;
-            }
-            let Some(value) = render_native_request_header_template(value, request, context) else {
-                return false;
-            };
-            if !value.is_empty() {
-                let cost = name.len().saturating_add(value.len()).saturating_add(4);
-                let Some(remaining) = budget.checked_sub(cost) else {
-                    return false;
-                };
-                budget = remaining;
-                request.headers.push((name.clone(), value));
-            }
+        // An empty replacement still removes every inbound instance.
+        if !self.set.is_empty() {
+            request.headers.retain(|(field, _)| {
+                is_owned(field)
+                    || !self
+                        .set
+                        .iter()
+                        .any(|(name, _)| field.eq_ignore_ascii_case(name))
+            });
         }
+        request.headers.extend(rendered);
         #[cfg(feature = "privacy-mode")]
         strip_spoofable_client_ip_headers(request);
         true
@@ -336,10 +331,11 @@ fn replace_request_header(
     request.headers.push((name, value.into()));
 }
 
-fn render_native_request_header_template(
+fn render_request_template(
     value: &str,
     request: &NativeHttp1Request,
     context: Option<&RouteCaptures<'_>>,
+    owned: &[String],
 ) -> Option<String> {
     let mut rendered = String::new();
     for part in request_header_parts(value) {
@@ -349,7 +345,7 @@ fn render_native_request_header_template(
                 RequestHeaderVariable::RouteCapture(name) => {
                     Cow::Borrowed(context?.variable(name)?)
                 }
-                other => native_request_header_template_variable(other, request)?,
+                other => native_request_header_template_variable(other, request, owned)?,
             };
             if input.len() > MAX_REQUEST_HEADER_VALUE_BYTES - rendered.len()
                 || !input.bytes().all(|byte| matches!(byte, b' '..=b'~'))
@@ -381,15 +377,23 @@ fn template_header<'a>(request: &'a NativeHttp1Request, name: &str) -> Option<&'
 fn native_request_header_template_variable<'a>(
     variable: RequestHeaderVariable<'_>,
     request: &'a NativeHttp1Request,
+    owned: &[String],
 ) -> Option<Cow<'a, str>> {
     use RequestHeaderVariable as V;
+    let header = |name: &str| {
+        if owned.iter().any(|field| field.eq_ignore_ascii_case(name)) {
+            Some("")
+        } else {
+            template_header(request, name)
+        }
+    };
     let tls = request
         .tls_identity
         .as_ref()
         .filter(|_| request.downstream_tls);
     let client = tls.filter(|identity| identity.cert_sha256.is_some());
     let value = match variable {
-        V::Host => template_header(request, "host")?,
+        V::Host => header("host")?,
         V::Scheme => {
             if request.downstream_tls {
                 "https"
@@ -403,9 +407,12 @@ fn native_request_header_template_variable<'a>(
             .split_once('?')
             .map_or(request.target.as_str(), |(path, _)| path),
         V::Query => request.target.split_once('?').map_or("", |(_, q)| q),
-        V::RequestId => template_header(request, "x-request-id")?,
-        V::Upgrade => template_header(request, "upgrade")?,
-        V::UserAgent => template_header(request, "user-agent")?,
+        V::RequestId => match crate::native_request_telemetry::template_id_header() {
+            Some(name) => header(name)?,
+            None => "",
+        },
+        V::Upgrade => header("upgrade")?,
+        V::UserAgent => header("user-agent")?,
         V::TlsCipher => tls
             .and_then(|identity| identity.cipher.as_deref())
             .unwrap_or_default(),

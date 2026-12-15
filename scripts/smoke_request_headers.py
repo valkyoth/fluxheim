@@ -118,10 +118,31 @@ def main():
                 assert name not in absent
         own_host = replace_once(source, '[headers.request.add]', '[headers.request.add]\nhost = "{host}"')
         with gateway(own_host, upstream) as port:
-            fields = capture(port)["headers"]
-            assert fields["host"] == [f"127.0.0.1:{upstream}"]
-            assert "x-public-host" not in fields
-            assert fields["x-forwarded-host"] == ["api.example.test"]
+            for path in ("/", "/items/public"):
+                fields = capture(port, path)["headers"]
+                for name in ("host", "x-public-host", "x-forwarded-host"):
+                    assert fields[name] == ["api.example.test"], name
+        override_host = replace_once(source, '[headers.request.add]',
+            '[headers.request.add]\na-host = "{host}"\nhost = "internal.example.test"\nz-host = "{host}"')
+        with gateway(override_host, upstream) as port:
+            for path in ("/", "/items/public"):
+                fields = capture(port, path)["headers"]
+                assert fields["host"] == ["internal.example.test"]
+                for name in ("a-host", "x-public-host", "z-host", "x-forwarded-host"):
+                    assert fields[name] == ["api.example.test"], name
+        for enabled in (True, False):
+            correlation = source + (
+                '\n[logging.access]\nrequest_id_header = "x-correlation-id"\n'
+                f'request_id = {str(enabled).lower()}\n')
+            with gateway(correlation, upstream) as port:
+                for path in ("/", "/items/public"):
+                    fields = capture(port, path, {"X-Correlation-Id": "client-correlation",
+                                                  "X-Request-Id": "client-request"})["headers"]
+                    if enabled:
+                        assert fields["x-diagnostic-id"] == fields["x-correlation-id"]
+                        assert fields["x-diagnostic-id"][0] not in ("client-request", "client-correlation")
+                    else:
+                        assert "x-diagnostic-id" not in fields
         trusted = replace_once(source, 'trusted_proxies = []',
                                'trusted_proxies = ["127.0.0.1", "203.0.113.10"]')
         trusted = replace_once(trusted, "[vhosts.proxy]", '[vhosts.access]\nallow = ["198.51.100.9"]\n\n[vhosts.proxy]')
@@ -153,7 +174,7 @@ def main():
             fields = capture(port, "/items/alpha", {"X-Edge-Note": "client"})["headers"]
             assert fields["x-public-host"] == ["child"] and fields["x-edge-note"] == ["reset"]
     print("request headers: spoof stripping, typed forwarding, rewritten templates, captures and scopes: ok")
-    print("request headers: bounded templates, mutable Host, trusted client loss and scoped resets: ok")
+    print("request headers: bounded templates, stable Host, trusted client loss and scoped resets: ok")
 
 
 if __name__ == "__main__":

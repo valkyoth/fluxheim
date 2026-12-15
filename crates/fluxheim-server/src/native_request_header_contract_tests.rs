@@ -1,6 +1,14 @@
 use super::*;
 use crate::{NativeHttp1RequestBody, NativeHttp1TlsClientIdentity};
 
+fn render_native_request_header_template(
+    value: &str,
+    request: &NativeHttp1Request,
+    context: Option<&RouteCaptures<'_>>,
+) -> Option<String> {
+    render_request_template(value, request, context, &[])
+}
+
 fn request() -> NativeHttp1Request {
     NativeHttp1Request {
         method: "GET".into(),
@@ -72,14 +80,20 @@ fn supported_request_variables_have_native_values() {
 }
 
 #[test]
-fn same_header_template_reads_after_removal_not_original_request() {
+fn self_replacement_keeps_the_public_host_for_all_templates() {
     let mut request = request();
     let mut config = RequestHeaderPolicyConfig::default();
     config.add.insert("host".into(), "{host}".into());
     config.add.insert("x-later-host".into(), "{host}".into());
     NativeRouteRequestHeaderPolicy::from_policy(&config).apply(&mut request, None);
-    assert!(request_header_value(&request, "host").is_none());
-    assert!(request_header_value(&request, "x-later-host").is_none());
+    assert_eq!(
+        request_header_value(&request, "host"),
+        Some("public.example.test")
+    );
+    assert_eq!(
+        request_header_value(&request, "x-later-host"),
+        Some("public.example.test")
+    );
 }
 
 #[test]
@@ -188,4 +202,73 @@ fn aggregate_request_header_budget_includes_replacements_and_appends() {
         .append
         .insert("x-example".into(), HeaderValues::One("a".repeat(8192)));
     assert!(!NativeRouteRequestHeaderPolicy::from_policy(&config).apply(&mut request(), None));
+}
+
+#[test]
+fn replacements_and_appends_have_one_source_independent_of_field_order() {
+    for reverse in [false, true] {
+        let mut req = request();
+        let mut config = RequestHeaderPolicyConfig::default();
+        let mut entries = [
+            ("a-first", "{host}|{http.user-agent}|{request_id}"),
+            ("host", "private.example.test"),
+            ("user-agent", "changed"),
+            ("x-request-id", "replacement"),
+            ("z-last", "{host}|{http.user-agent}|{request_id}"),
+        ];
+        if reverse {
+            entries.reverse();
+        }
+        for (name, value) in entries {
+            config.add.insert(name.into(), value.into());
+        }
+        config.append.insert(
+            "x-result".into(),
+            HeaderValues::One("{host}|{http.user-agent}|{request_id}".into()),
+        );
+        assert!(NativeRouteRequestHeaderPolicy::from_policy(&config).apply(&mut req, None));
+        for name in ["a-first", "z-last", "x-result"] {
+            assert_eq!(
+                request_header_value(&req, name),
+                Some("public.example.test|fixture|inbound-diagnostic")
+            );
+        }
+        assert_eq!(
+            request_header_value(&req, "host"),
+            Some("private.example.test")
+        );
+        assert_eq!(request_header_value(&req, "user-agent"), Some("changed"));
+        assert_eq!(
+            request_header_value(&req, "x-request-id"),
+            Some("replacement")
+        );
+    }
+}
+
+#[test]
+fn template_inputs_do_not_restore_removed_fields_or_copy_authorizer_outputs() {
+    let mut req = request();
+    let mut config = RequestHeaderPolicyConfig::default();
+    config.remove.push("USER-agent".into());
+    config
+        .add
+        .insert("x-copy".into(), "{http.user-agent}".into());
+    config
+        .add
+        .insert("x-diagnostic".into(), "{request_id}".into());
+    config.add.insert("x-request-id".into(), "ignored".into());
+    assert!(
+        NativeRouteRequestHeaderPolicy::from_policy(&config).apply_except(
+            &mut req,
+            None,
+            &["X-Request-ID".into()]
+        )
+    );
+    assert_eq!(
+        request_header_value(&req, "x-request-id"),
+        Some("inbound-diagnostic")
+    );
+    for field in ["x-copy", "x-diagnostic", "user-agent"] {
+        assert!(request_header_value(&req, field).is_none());
+    }
 }

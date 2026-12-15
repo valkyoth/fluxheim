@@ -99,6 +99,17 @@ impl RequestTelemetry {
         record(Measurement::RequestStarted);
         Completion(Arc::new(CompletionState {
             context: Arc::new(RequestContext {
+                request_id_header: request_id.as_ref().map(|_| {
+                    if self
+                        .access
+                        .request_id_header
+                        .eq_ignore_ascii_case("x-correlation-id")
+                    {
+                        "x-correlation-id"
+                    } else {
+                        "x-request-id"
+                    }
+                }),
                 request_id,
                 trace,
                 method: Method::from_request(&request.method),
@@ -131,6 +142,7 @@ pub(crate) fn unique_header<'a>(request: &'a NativeHttp1Request, name: &str) -> 
 }
 
 struct RequestContext {
+    request_id_header: Option<&'static str>,
     request_id: Option<String>,
     trace: Option<TraceContext>,
     method: Method,
@@ -139,6 +151,14 @@ struct RequestContext {
     attempts: AtomicU32,
     #[cfg(feature = "otel-otlp")]
     exporter: Option<fluxheim_observability::TraceExporter>,
+}
+
+/// Outside the managed listener, standalone handlers have no correlation policy.
+/// Inside it, disabled or unavailable correlation must not fall back to inbound IDs.
+pub(crate) fn template_id_header() -> Option<&'static str> {
+    CURRENT
+        .try_with(|context| context.request_id_header)
+        .unwrap_or(Some("x-request-id"))
 }
 
 /// Task-local scope is deliberately not inherited by tokio::spawn background work.

@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Render request-header replacements and appends from the same sanitized
+  inputs. Host self-replacement now preserves the client authority; chained
+  substitutions no longer depend on field order. `{request_id}` follows the
+  configured listener correlation field and is empty when correlation is off.
+
 - Support bounded request templates for User-Agent, TLS cipher and verified
   client organization. Both TLS providers expose certificate serials. Replace
   previously ignored arbitrary `http.*` references with supported inputs;

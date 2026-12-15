@@ -269,8 +269,8 @@ trusted-client limits. The only named inputs are `{http.upgrade}` and
 `{http.user-agent}`. TLS values come from the downstream connection. Other
 arbitrary header variables fail validation.
 
-Leave Host untouched when preserving it: `host = "{host}"` currently removes its
-input before rendering. URL templates see the rewritten target,
+Leave Host untouched or use `host = "{host}"` to preserve it. Templates read
+one view before replacements and appends. URL values see the rewritten target,
 and request IDs are diagnostic only. Do not use forwarded client IPs for origin
 authorization behind trusted proxies until the documented limitation is corrected.
 Use [WebSocket route configuration](websocket.md), not a manual Upgrade field,

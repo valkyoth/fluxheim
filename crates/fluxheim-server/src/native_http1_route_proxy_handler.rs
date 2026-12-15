@@ -264,7 +264,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
                     );
                 }
                 self.apply_traceparent(&mut request);
-                if !route.request_headers.apply(&mut request, Some(&captures)) {
+                if !route.apply_scoped_request_headers(&mut request, &captures) {
                     return headers.rejection(
                         NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
                             .close_connection(),
@@ -664,7 +664,7 @@ impl NativeHttp1RouteProxy {
                 )
                 .await;
             }
-            if !route.request_headers.apply(&mut request, Some(&captures)) {
+            if !route.apply_scoped_request_headers(&mut request, &captures) {
                 return write_takeover_rejection(
                     headers,
                     &mut stream,
@@ -743,5 +743,27 @@ impl NativeHttp1RouteProxy {
         self.fallback_response_headers
             .apply_digests_for_method(&request.method, &mut response);
         response
+    }
+}
+
+impl NativeHttp1RouteProxyRoute {
+    fn apply_scoped_request_headers(
+        &self,
+        request: &mut NativeHttp1Request,
+        captures: &crate::native_http1_route_matcher::RouteCaptures<'_>,
+    ) -> bool {
+        #[cfg(feature = "auth-request")]
+        if let Some(auth) = self
+            .action
+            .proxy()
+            .and_then(|proxy| proxy.auth_request.as_ref())
+        {
+            return self.request_headers.apply_except(
+                request,
+                Some(captures),
+                auth.output_headers(),
+            );
+        }
+        self.request_headers.apply(request, Some(captures))
     }
 }

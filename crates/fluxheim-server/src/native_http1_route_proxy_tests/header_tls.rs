@@ -8,6 +8,9 @@ use tokio::task::JoinSet;
 fn proxy(origin: std::net::SocketAddr) -> Arc<NativeHttp1RouteProxy> {
     let mut headers = fluxheim_config::RequestHeaderPolicyOverlayConfig::default();
     for (name, variable) in [
+        ("host", "host"),
+        ("x-public-host", "host"),
+        ("user-agent", "http.user-agent"),
         ("x-agent", "http.user-agent"),
         ("x-tls", "tls.version"),
         ("x-cipher", "tls.cipher"),
@@ -226,10 +229,16 @@ async fn exchange(h2: bool, mtls: bool) {
     }
     let data = rx.await.unwrap();
     assert!(!data.contains("untrusted"));
+    assert_eq!(data.matches("\r\nhost: localhost\r\n").count(), 1);
+    assert!(data.contains("\r\nx-public-host: localhost\r\n"));
+    assert!(data.contains("\r\nuser-agent: sample\r\n"));
     assert!(data.contains("\r\nx-scheme: https\r\n"));
     assert!(data.contains("\r\nx-agent: sample\r\n"));
     for name in ["x-cipher", "x-tls"] {
-        assert_eq!(data.lines().filter(|line|line.starts_with(&format!("{name}: "))&&line.len()>name.len()+2).count(),1);
+        let prefix = format!("{name}: ");
+        let mut values = data.lines().filter_map(|line| line.strip_prefix(&prefix));
+        assert!(!values.next().unwrap().is_empty());
+        assert!(values.next().is_none());
     }
     let mut fingerprint = String::new();
     for byte in Sha256::digest(leaf.der()) {

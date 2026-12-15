@@ -1317,14 +1317,14 @@ headers independently.
 
 Request header values can use a small safe dynamic template set:
 
-- `{host}`: current mutable `Host` header, not an immutable original.
+- `{host}`: Host/authority before generic replacements and appends.
 - `{remote_addr}`: effective or peer IP, subject to the documented limitation; empty in privacy builds.
 - `{scheme}`: `http` or `https` from the downstream listener.
 - `{uri}`: current request path and query.
 - `{path}`: current request path.
 - `{query}`: current request query without `?`, or empty.
-- `{request_id}`: current X-Request-Id; provenance depends on correlation handling,
-  not the renderer. Diagnostic metadata only.
+- `{request_id}`: the configured diagnostic ID after listener correlation;
+  empty when disabled or unavailable. Not an authentication input.
 - `{tls.version}`: downstream TLS protocol when available.
 - `{tls.client_cert_sha256}`: lowercase SHA-256 fingerprint of the verified
   downstream client certificate when one was presented.
@@ -1362,10 +1362,10 @@ Prefer the typed `x_forwarded_for`, `x_real_ip`, `x_forwarded_host`, and
 `x_forwarded_proto` fields where they fit. Use dynamic values when a backend
 expects an exact legacy-style header.
 
-Leave Host untouched to preserve it. Do not set `host = "{host}"`: replacement
-removes its destination before rendering, losing Host and causing backend
-authority fallback; later templates also see the mutated request
-. URI/path/query templates see the post-rewrite target.
+Leave Host untouched or use `host = "{host}"` to preserve it. Templates read
+one stable view after typed forwarding and explicit removals, before any
+replacement or append. URI/path/query see the post-rewrite target. Changing
+Host does not change the selected upstream address or TLS name.
 Missing values disappear, but literal surrounding text remains. Configure
 [WebSocket routes](../guides/websocket.md) instead of manually forcing Upgrade.
 

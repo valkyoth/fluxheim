@@ -420,3 +420,61 @@ async fn native_route_proxy_disabled_request_headers_suppress_inherited_policy()
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(response.ends_with("disabled"));
 }
+
+#[cfg(feature = "auth-request")]
+#[tokio::test]
+async fn scoped_templates_do_not_copy_or_replace_authorizer_owned_fields() {
+    for h2 in [false, true] {
+        for fallback in [false, true] {
+            let origin =
+                upstream_expect_header("/route", "user-agent", "service-value", "x-copy").await;
+            let auth=upstream_response("HTTP/1.1 200 OK\r\nUser-Agent: service-value\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            let proxy = fluxheim_config::ProxyConfig {
+                upstream: Some(origin.to_string()),
+                auth_request: fluxheim_config::AuthRequestConfig {
+                    enabled: true,
+                    url: Some(format!("http://{auth}/auth")),
+                    allow_response_headers: vec!["user-agent".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut vhost = super::native_route_proxy_test_vhost();
+            if fallback {
+                vhost.proxy = proxy;
+            } else {
+                let mut route = super::native_route_proxy_test_route();
+                route.redirect = None;
+                route.proxy = Some(proxy);
+                vhost.routes.push(route);
+            }
+            let mut policy = fluxheim_config::HeaderPolicyConfig::default();
+            policy
+                .request
+                .add
+                .insert("x-copy".into(), "{http.user-agent}".into());
+            policy
+                .request
+                .add
+                .insert("user-agent".into(), "configured-value".into());
+            let router = NativeHttp1RouteProxy::from_vhost_config(
+                &vhost,
+                &policy,
+                None,
+                Default::default(),
+                0,
+            )
+            .unwrap();
+            let (status, _, body) = super::protocol_request::exchange(
+                std::sync::Arc::new(router),
+                "/route",
+                h2,
+                "GET",
+                &[("user-agent", "client-value")],
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(body, "headers");
+        }
+    }
+}

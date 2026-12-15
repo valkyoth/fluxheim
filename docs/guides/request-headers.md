@@ -160,13 +160,13 @@ x-diagnostic-id = "{request_id}"
 
 | Variable | Actual source / current limit |
 | --- | --- |
-| `{host}` | First nonempty current Host value. **Not an immutable original**: earlier mutations can change/remove it. Leave Host untouched when preserving it; do not set `host = "{host}"`. |
+| `{host}` | The single Host value (HTTP/2 authority) before replacements. `host = "{host}"` preserves it. |
 | `{remote_addr}` | Effective address if present, otherwise peer address; no port. Subject to trusted restoration mismatch; empty in privacy builds. |
 | `{scheme}` | Downstream TLS boolean: `http` or `https`. Not forwarded proxy metadata. |
 | `{uri}` | Current request target, after route rewriting. |
 | `{path}` | Current target before its query delimiter. |
 | `{query}` | Current query without `?`; empty when absent. |
-| `{request_id}` | Current X-Request-Id header. Normal correlation handling can generate/replace it, but this renderer itself does not establish provenance. Custom correlation header settings and disabled correlation need separate review. Diagnostic only, never an authentication token. |
+| `{request_id}` | The configured correlation field after listener validation or generation, empty when managed correlation is disabled or unavailable. Standalone handlers outside a listener read X-Request-Id. Diagnostic only, never an authentication token. |
 | `{http.upgrade}` | Current Upgrade header; not permission to establish a tunnel. Use the [WebSocket route controls](websocket.md). |
 | `{http.user-agent}` | A single User-Agent field. This is client-supplied diagnostic text, not a verified identity. |
 | `{tls.version}` | Listener-provided TLS protocol when available. Empty on plain HTTP or absent context. |
@@ -211,9 +211,21 @@ host = "backend.example.test"
 ```
 
 This does not change the already selected Fluxheim route or the downstream TLS
-identity. Configure [upstream TLS/SNI](upstream-tls.md) separately. The current
-`host = "{host}"` bug removes Host before reading it, causing authority fallback;
-other later `{host}` templates can also lose their value.
+identity. Configure [upstream TLS/SNI](upstream-tls.md) separately. To override
+the upstream HTTP Host (HTTP/2 authority) while retaining the public name in a
+diagnostic field, use:
+
+```toml
+[vhosts.routes.headers.request.add]
+host = "backend.example.test"
+x-public-host = "{host}"
+```
+
+For an incoming Host of `shop.example.test`, the application receives
+`Host: backend.example.test` and `X-Public-Host: shop.example.test`.
+The two lines can appear in either order. To preserve the public Host, leave
+it alone or use `host = "{host}"`. Explicitly remove Host instead if you need
+the upstream authority fallback.
 
 For verified client-certificate forwarding, use replacement, not append:
 
@@ -256,11 +268,20 @@ case; declare a single list instead. Use replacement for Host and authorization
 fields. A generic operation cannot override an identity owned by an external
 authorization service.
 
-Runtime order is typed forwarding, generic removal, replacements, then appends.
-Replacement names come from ordered maps, not TOML declaration order. Each
-replacement removes its own destination **before** rendering against the mutable
-request. Later templates therefore see earlier changes.
-Do not build a chain of header copies that depends on alphabetical field names.
+The listener handles correlation before routing. Route captures use the
+matched path, but URL variables see the rewritten target. Fluxheim then:
+
+1. Applies typed forwarding and removes explicitly unset fields.
+2. Reads the remaining inputs without changing them, rendering **all**
+   replacement and append values. Fields owned by the external authorizer
+   cannot be read or changed by this step.
+3. Removes every replacement destination and installs the rendered results
+   followed by appends. An empty replacement clears the field.
+
+On upgrade, replace any chain of substitutions that relied on alphabetical
+order. For instance, setting User-Agent and then using `{http.user-agent}`
+in another header copies the incoming value, not your replacement. Removing
+User-Agent explicitly makes it unavailable to templates.
 
 In a privacy build, typed client/host/protocol forwarding generation is compiled
 out. Known spoofable identity fields are stripped even when request policy is
@@ -300,19 +321,18 @@ python3 scripts/smoke_request_headers.py
 
 | Symptom | Check |
 | --- | --- |
-| Host becomes the backend address | Remove `host = "{host}"`; preserve Host by leaving it untouched, or use an intentional static backend Host. |
-| A template header vanishes | Native support table, absent context, generic remove order, same-name replacement and an empty final value. |
+| Host becomes the backend address | Check for explicit Host removal or an empty replacement. Preserve Host by leaving it untouched or setting `host = "{host}"`. |
+| A template header vanishes | Native support table, absent context, explicit removals, authorizer ownership and an empty final value. |
 | Rewritten URL appears in diagnostic fields | `{uri}`, `{path}`, `{query}` use the current target, not the original URL. |
 | Different ACL and origin client IP | the documented limitation; do not weaken stripping or trust the wrong identity as a workaround. |
 | Spoofed header survives | Disabled normal policy, stripping disabled, a custom name outside the built-in list or append retaining the original value. |
-| Child removal fails | the documented limitation; own that field at one scope until corrected. |
+| A removed field is still present | Check for a replacement or append in the same scope, typed forwarding, and transport-owned fields. |
 | Proxy terminated HTTPS but scheme is HTTP | The downstream Fluxheim connection is HTTP; do not blindly trust a public forwarded-proto input. |
 
 ## Open Corrections
 
 | Finding | Proof and disposition |
 | --- | --- |
-| the documented limitation | Live Host self-template causes backend-authority fallback and removes another Host-derived field. the local follow-up defines immutable source context and mutation ordering. |
 | the documented limitation | Live ACL/restored-IP versus forwarded-IP mismatch, and duplicate-client append chain. the local follow-up is security-priority for origins authorizing on forwarded identity; requires consistent resolution before stripping. |
 
 The listener tests compare headers received by a real backend over HTTP/1.1
