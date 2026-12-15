@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- TCP stream `max_connection_secs` starts at acceptance. Include time for PROXY
+  framing, DNS, TCP/TLS setup and failover when sizing this limit.
+
 - Vhost and route concurrency limits cover downstream writes and live WebSocket
   and streaming gRPC calls. Upgrades enforce both selected and decoded route
   policies. Review capacity for long-lived traffic before upgrading.

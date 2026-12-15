@@ -18,7 +18,7 @@ fn plain_options_with_lifetime(
     super::StreamProxyConnectionOptions {
         connect_timeout: std::time::Duration::from_secs(1),
         idle_timeout,
-        max_connection_lifetime,
+        deadline: max_connection_lifetime.map(|limit| tokio::time::Instant::now() + limit),
         max_connection_bytes,
         upstream_proxy_protocol: UpstreamProxyProtocol::Off,
         upstream_tls: false,

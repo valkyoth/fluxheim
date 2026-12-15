@@ -228,16 +228,32 @@ def proxy_cases(root, source):
         with gateway(root, untrusted, upstream) as port:
             exchange(port, b"PROXY UNKNOWN\r\nping", b"")
         lifetime = replace_once(receiving, "max_connection_secs = 30", "max_connection_secs = 1")
+        lifetime = replace_once(lifetime, "max_connections = 32", "max_connections = 1")
         with gateway(root, lifetime, upstream) as port:
-            with socket.create_connection(("127.0.0.1", port), timeout=4) as stream:
+            before = len(hits)
+            with socket.create_connection(("127.0.0.1", port), timeout=2.5) as stream:
                 started = time.monotonic()
                 stream.sendall(b"PROXY ")
-                time.sleep(1.3)
-                stream.sendall(b"UNKNOWN\r\nping")
-                assert exact(stream, 4) == b"ping"
-                assert time.monotonic() - started > 1
-                # The copy-phase cap does eventually close this connection.
                 assert stream.recv(1) == b""
+                assert 0.5 < time.monotonic() - started < 2.5
+            assert len(hits) == before
+            # A second connection can immediately reuse the slot. Finishing
+            # its preamble must not restart the one-second clock.
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
+                stream.sendall(b"PROXY ")
+                time.sleep(0.65)
+                started = time.monotonic()
+                stream.sendall(b"TCP4 198.51.100.1 127.0.0.1 5000 80\r\nping")
+                assert exact(stream, 4) == b"ping"
+                assert stream.recv(1) == b""
+                assert time.monotonic() - started < 0.9
+        unlimited = replace_once(receiving, "max_connection_secs = 30", "")
+        with gateway(root, unlimited, upstream) as port:
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as stream:
+                stream.sendall(b"PROXY ")
+                time.sleep(1.3)
+                stream.sendall(b"TCP4 198.51.100.1 127.0.0.1 5000 80\r\nping")
+                assert exact(stream, 4) == b"ping"
     for version in (1, 2):
         sending = replace_once(source, 'upstream_proxy_protocol = "off"', f'upstream_proxy_protocol = "v{version}"')
         with origin(proxy=version) as (upstream, hits), gateway(root, sending, upstream) as port:

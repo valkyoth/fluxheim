@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
 
 use crate::config::UpstreamProxyProtocol;
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
@@ -17,13 +18,41 @@ use super::FluxStream;
 pub(super) struct StreamProxyConnectionOptions {
     pub(super) connect_timeout: Duration,
     pub(super) idle_timeout: Duration,
-    pub(super) max_connection_lifetime: Option<Duration>,
+    pub(super) deadline: Option<Instant>,
     pub(super) max_connection_bytes: Option<u64>,
     pub(super) upstream_proxy_protocol: UpstreamProxyProtocol,
     pub(super) upstream_tls: bool,
     pub(super) upstream_dns_allow_private_addresses: bool,
     #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
     pub(super) upstream_tls_connector: Option<StreamUpstreamTlsConnector>,
+}
+
+impl StreamProxyConnectionOptions {
+    pub(super) fn expired(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
+    }
+
+    // Reuse the accept-time deadline even on failover. Never poll a new
+    // phase if scheduling delay has already consumed the remaining time.
+    pub(super) async fn bounded<T>(
+        &self,
+        work: impl Future<Output = FluxResult<T>>,
+    ) -> FluxResult<T> {
+        let Some(end) = self.deadline else {
+            return work.await;
+        };
+        if !self.expired() {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(end) => {}
+                result = work => return result,
+            }
+        }
+        Err(FluxError::timeout(
+            "stream connection lifetime",
+            "stream max connection lifetime elapsed",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -46,38 +75,49 @@ pub(super) async fn proxy_connected_stream_connection(
     source: Option<SocketAddr>,
     destination: Option<SocketAddr>,
 ) -> FluxResult<(u64, u64)> {
-    write_upstream_proxy_protocol(
-        upstream,
-        options.upstream_proxy_protocol,
-        source,
-        destination,
-        options.idle_timeout,
-    )
-    .await?;
+    options
+        .bounded(write_upstream_proxy_protocol(
+            upstream,
+            options.upstream_proxy_protocol,
+            source,
+            destination,
+            options.idle_timeout,
+        ))
+        .await?;
 
-    let copy = copy_bidirectional_with_limits(
-        downstream,
-        upstream,
-        options.idle_timeout,
-        options.max_connection_bytes,
-    );
-    if let Some(max_connection_lifetime) = options.max_connection_lifetime {
-        match tokio::time::timeout(max_connection_lifetime, copy).await {
-            Ok(result) => result,
-            Err(_) => Err(FluxError::timeout(
-                "stream connection lifetime",
-                "stream max connection lifetime elapsed",
-            )),
-        }
-    } else {
-        copy.await
-    }
+    options
+        .bounded(copy_bidirectional_with_limits(
+            downstream,
+            upstream,
+            options.idle_timeout,
+            options.max_connection_bytes,
+        ))
+        .await
 }
 
 pub(super) async fn connect_upstream(
     upstream_authority: &str,
     options: &StreamProxyConnectionOptions,
 ) -> FluxResult<FluxStream> {
+    connect_with_lookup(
+        upstream_authority,
+        options,
+        tokio::net::lookup_host(upstream_authority),
+    )
+    .await
+}
+
+pub(super) async fn connect_with_lookup(
+    upstream_authority: &str,
+    options: &StreamProxyConnectionOptions,
+    lookup: impl Future<Output = std::io::Result<impl Iterator<Item = SocketAddr>>>,
+) -> FluxResult<FluxStream> {
+    let started = Instant::now();
+    let budget = options.deadline.map_or(options.connect_timeout, |end| {
+        options
+            .connect_timeout
+            .min(end.saturating_duration_since(started))
+    });
     let connect = async {
         #[cfg(not(any(feature = "tls-rustls-backend", feature = "tls-openssl")))]
         if options.upstream_tls {
@@ -85,16 +125,15 @@ pub(super) async fn connect_upstream(
                 "stream upstream TLS requires a TLS backend feature",
             ));
         }
-        let started = tokio::time::Instant::now();
         let explicit = upstream_authority.parse::<SocketAddr>().is_ok();
-        let addresses = tokio::net::lookup_host(upstream_authority)
+        let addresses = lookup
             .await
             .map_err(|error| FluxError::io("resolve stream upstream", error))?;
         let stream = connect_stream_addresses(
             addresses,
             explicit || options.upstream_dns_allow_private_addresses,
             started,
-            options.connect_timeout,
+            budget,
         )
         .await?;
         #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl"))]
@@ -110,14 +149,18 @@ pub(super) async fn connect_upstream(
         }
         Ok(Box::new(stream) as FluxStream)
     };
-    tokio::time::timeout(options.connect_timeout, connect)
+    options
+        .bounded(async {
+            tokio::time::timeout(options.connect_timeout, connect)
+                .await
+                .map_err(|_| {
+                    FluxError::timeout(
+                        "stream upstream connect timeout",
+                        "stream upstream connect timeout elapsed",
+                    )
+                })?
+        })
         .await
-        .map_err(|_| {
-            FluxError::timeout(
-                "stream upstream connect timeout",
-                "stream upstream connect timeout elapsed",
-            )
-        })?
 }
 
 async fn connect_stream_addresses(

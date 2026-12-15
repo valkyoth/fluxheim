@@ -2,11 +2,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
 
 use crate::background::{FluxBackgroundReady, FluxBackgroundTask, FluxShutdown};
 use crate::config::{Config, DownstreamProxyProtocol, StreamRouteConfig, UpstreamProxyProtocol};
@@ -137,11 +138,13 @@ impl StreamProxyTask {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((downstream, _peer)) => {
+                            let accepted_at = Instant::now();
                             let app = app.clone();
                             let trusted_sources = trusted_sources.clone();
                             tokio::spawn(async move {
                                 app.process_downstream(
                                     downstream,
+                                    accepted_at,
                                     downstream_proxy_protocol,
                                     &trusted_sources,
                                 ).await;
@@ -258,11 +261,13 @@ impl StreamProxyApp {
         self.upstream_selector.select_candidates()
     }
 
-    fn connection_options(&self) -> StreamProxyConnectionOptions {
+    fn connection_options(&self, accepted_at: Instant) -> StreamProxyConnectionOptions {
         StreamProxyConnectionOptions {
             connect_timeout: self.connect_timeout,
             idle_timeout: self.idle_timeout,
-            max_connection_lifetime: self.max_connection_lifetime,
+            deadline: self
+                .max_connection_lifetime
+                .map(|limit| accepted_at.checked_add(limit).unwrap_or(accepted_at)),
             max_connection_bytes: self.max_connection_bytes,
             upstream_proxy_protocol: self.upstream_proxy_protocol,
             upstream_tls: self.upstream_tls,
@@ -279,6 +284,7 @@ impl StreamProxyApp {
     async fn process_downstream(
         self: Arc<Self>,
         mut downstream: TcpStream,
+        accepted_at: Instant,
         downstream_proxy_protocol: DownstreamProxyProtocol,
         trusted_sources: &[StreamTrustedSource],
     ) {
@@ -292,16 +298,18 @@ impl StreamProxyApp {
             return;
         };
 
+        let options = self.connection_options(accepted_at);
         let direct_source = downstream.peer_addr().ok();
         let destination = downstream.local_addr().ok();
-        let source = match apply_downstream_proxy_protocol_to_stream(
-            &mut downstream,
-            downstream_proxy_protocol,
-            trusted_sources,
-            direct_source,
-            self.proxy_header_timeout,
-        )
-        .await
+        let source = match options
+            .bounded(apply_downstream_proxy_protocol_to_stream(
+                &mut downstream,
+                downstream_proxy_protocol,
+                trusted_sources,
+                direct_source,
+                self.proxy_header_timeout,
+            ))
+            .await
         {
             Ok(source) => source,
             Err(error) => {
@@ -331,8 +339,6 @@ impl StreamProxyApp {
             return;
         }
         let candidates = self.select_upstream_candidates();
-        let options = self.connection_options();
-        let started = Instant::now();
 
         let mut selected_upstream = None;
         let mut result = Err(FluxError::io(
@@ -356,14 +362,14 @@ impl StreamProxyApp {
                     .await;
                     break;
                 }
-                Err(error) if attempt + 1 < candidates.len() => {
+                Err(error) if attempt + 1 < candidates.len() && !options.expired() => {
                     log::warn!(
                         target: "fluxheim::stream",
                         "stream route {} connect failed via {}{} after {}ms: {}; trying next upstream",
                         self.name,
                         candidate.label(),
                         if candidate.backup { " (backup)" } else { "" },
-                        started.elapsed().as_millis(),
+                        accepted_at.elapsed().as_millis(),
                         error
                     );
                     continue;
@@ -399,7 +405,7 @@ impl StreamProxyApp {
                         .unwrap_or(""),
                     downstream_to_upstream,
                     upstream_to_downstream,
-                    started.elapsed().as_millis()
+                    accepted_at.elapsed().as_millis()
                 );
             }
             Err(error) => {
@@ -412,7 +418,7 @@ impl StreamProxyApp {
                         .as_ref()
                         .map(StreamSelectedUpstream::label)
                         .unwrap_or(""),
-                    started.elapsed().as_millis(),
+                    accepted_at.elapsed().as_millis(),
                     error
                 );
             }
@@ -436,5 +442,7 @@ fn record_stream_bytes(route: &str, direction: &str, bytes: u64) {
 #[cfg(not(feature = "metrics"))]
 fn record_stream_bytes(_route: &str, _direction: &str, _bytes: u64) {}
 
+#[cfg(test)]
+mod lifetime_tests;
 #[cfg(test)]
 mod tests;

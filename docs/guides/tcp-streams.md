@@ -122,12 +122,19 @@ one byte at a time does not refresh it. `idle_timeout_secs` starts at copying
 and refreshes on successful writes in either direction, including partial writes.
 Reading buffered data without forwarding it does not count as progress.
 
-**Current limitation:** `max_connection_secs` currently bounds only the
-copy phase, not lifetime from accept. Downstream PROXY receive, each candidate's
-setup and outbound PROXY writing occur before that timer. A one-second cap still
-allows a preamble delayed longer than one second, followed by successful data.
-Keep the separate setup/header timeouts finite; do not advertise this option as
-an end-to-end deadline until corrected.
+`max_connection_secs` starts when Fluxheim accepts the TCP connection. The
+downstream PROXY header, source checks, DNS, each connection attempt, TLS,
+outbound PROXY header and both directions of data transfer share that time.
+Traffic and failover cannot extend it. A shorter phase timeout still applies.
+For example, with a ten-second total, three seconds reading a preamble and
+four seconds trying the primary leave at most three seconds for a backup
+**and** all remaining data transfer.
+
+**Upgrading:** Earlier builds started the timer only when copying began. Allow
+time for setup in the new total, or omit `max_connection_secs` to keep just
+the phase and idle limits. A lifetime timeout closes the sockets and returns
+the route slot. A system DNS lookup already in progress may finish separately;
+its late result cannot start another connection.
 
 `max_connection_bytes` is a separate cap in each direction, not the combined
 total. A read chunk that would cross the cap is rejected before forwarding that
@@ -253,7 +260,7 @@ numbers are unset; zero is not a substitute for unset unless specified.
 | `connect_timeout_secs` | `5` | 1..86400, per candidate setup |
 | `idle_timeout_secs` | `300` | 1..86400, successful-copy progress |
 | `proxy_header_timeout_secs` | `10` | 1..60, complete receive preamble |
-| `max_connection_secs` | Absent | 1..86400 when set; currently copy-phase only |
+| `max_connection_secs` | Absent | 1..86400 when set; total seconds from acceptance |
 | `max_connection_bytes` | Absent | Positive u64, per direction |
 | `max_connections` | `1024` | At most 1000000; zero means unlimited |
 | `downstream_proxy_protocol` | `off` | `off`, `v1`, `v2`; enabling requires route-local trusted proxies |
@@ -285,7 +292,7 @@ are not a live active-session gauge, exhaustive traffic accounting or HTTP APM.
 | Immediate close, no backend connection | Route connection cap, source policy, trusted peer and preamble format |
 | Internal DNS origin fails | DNS guard; explicit trusted-private-DNS opt-in rather than disabling TLS checks |
 | Backup never used | Primary TCP/TLS succeeds; application failure is not connect failover |
-| Data stops after a fixed interval | Copy lifetime versus idle limit; each has a different clock |
+| Data stops despite regular traffic | Check the absolute connection lifetime, including time spent connecting |
 | TLS fails despite a configured alternative name | Current rustls limitation; use matching SNI and trusted CA |
 | Editing drain or CA file has no effect | Stream service/connector restart required |
 

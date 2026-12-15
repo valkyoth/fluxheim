@@ -302,10 +302,10 @@ upstream_dns_allow_private_addresses = false
   complete downstream PROXY v1 or v2 preamble. It defaults to `10`, must be
   non-zero, and cannot exceed `60`. Individual bytes do not refresh it. The
   setting has no effect while `downstream_proxy_protocol = "off"`.
-- `max_connection_secs` is optional and currently bounds only copying, excluding
-  downstream preamble, candidate setup and outbound preamble writing.
-  the documented limitation / the local follow-up tracks an accept-to-close deadline. Leave it unset
-  for no copy-phase wall-clock cap.
+- `max_connection_secs` (optional, 1..86400) sets one lifetime from TCP
+  acceptance. It includes both PROXY preambles, DNS, TCP and TLS setup across
+  all candidates and the full relay. Failover and data transfer do not reset
+  it. Omit for no total deadline; phase and idle timeouts still apply.
 - `max_connection_bytes` is optional and caps copied bytes per direction for a
   single stream connection.
 - `max_connections` caps concurrent accepted connections before connecting
