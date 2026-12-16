@@ -135,7 +135,10 @@ def exercise(binary):
 
                     wait_for(completed)
                     # File replacement is not a runtime credential reload.
-                    secret.write_text(ROTATED + "\n")
+                    replacement = root / "replacement"
+                    replacement.write_text(ROTATED + "\n")
+                    replacement.chmod(0o600)
+                    replacement.replace(secret)
                     assert request(metrics_port, token=TOKEN)[0] == 200
                     assert request(metrics_port, token=ROTATED)[0] == 401
                 with server(binary, root, source, metrics_port):
@@ -146,11 +149,18 @@ def exercise(binary):
                     assert request(metrics_port)[0] == 200
 
                 if os.name == "posix":
-                    # documented contract: invert to rejection when the follow-up lands.
-                    for mode in (0o644, 0o660):
+                    for mode in (0o644, 0o660, 0o640, 0o601):
                         secret.chmod(mode)
-                        with server(binary, root, source, metrics_port):
-                            assert request(metrics_port, token=ROTATED)[0] == 200
+                        with server(binary, root, source, metrics_port, rejection="metrics token"):
+                            assert secret.stat().st_mode & 0o777 == mode
+                            assert secret.read_text() == ROTATED + "\n"
+                    secret.chmod(0o600)
+                    secret.unlink()
+                    os.mkfifo(secret, 0o600)
+                    with server(binary, root, source, metrics_port, rejection="metrics token"):
+                        pass
+                    secret.unlink()
+                    secret.write_bytes(b"")
                     secret.chmod(0o600)
                 for value, error in [(b" \n", "metrics token cannot be empty"),
                                      (b"x" * 8193, "too large"),
@@ -166,8 +176,6 @@ def exercise(binary):
                 worker.join(timeout=5)
                 assert not worker.is_alive(), "origin failed to stop"
     print("metrics guide: scrape/auth/methods/counts/rotation/rejections passed")
-    if os.name == "posix":
-        print("documented contract: Unix leaf-permission acceptance characterized; correction pending")
 
 
 if __name__ == "__main__":

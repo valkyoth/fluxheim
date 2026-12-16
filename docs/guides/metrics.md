@@ -126,15 +126,14 @@ oversized or invalid-UTF-8 files fail active service startup, not anonymous fall
 Parent links and writable parents are rejected; do not use a symlinked secret
 mount without checking compatibility.
 
-**Current limitation:** unlike the Windows
-confidential-file ACL opener, the Unix metrics reader does not enforce private
-leaf-file permissions. Do not interpret successful startup as a confidentiality
-check. Provision the token as service-owned mode 0600 in an owner-controlled
-directory, with no group/other writes or untrusted ancestor links. Group/world
-readability or writability must be prevented by deployment permissions until the
-queued correction is implemented. Keep token values out of command arguments,
-logs and the repository. On Windows, use a protected ACL admitting only the
-service identity and trusted administrators/system.
+**Before upgrading:** provision the token as a service-owned regular file
+with mode 0600 (0400 also works) in an owner-controlled directory. Fluxheim
+checks the opened file and its parents. Unix files with any group or other
+permissions, including 0640, 0644 and 0660, are rejected even inside a private
+directory. Remove extra ACL grants. Fluxheim never repairs the file for you.
+On Windows, use a protected ACL admitting only the service identity and
+trusted administrators/system. Keep tokens out of command arguments, logs
+and the repository.
 
 The token is read once when constructing the service. Replacing its file does
 **not** rotate the running credential; restart/upgrade Fluxheim and update the
@@ -306,9 +305,8 @@ gauge. Features absent from the build or unused may have no event series.
 `python3 scripts/smoke_metrics_examples.py --binary target/debug/fluxheim`
 executes the complete recipe with an actual local origin: authenticated and
 anonymous scraping, methods/paths, request counts, secret canaries, file rotation
-and restart, malformed token rejection, and the Unix permission-gap
-characterization. It uses private temporary fixtures, numeric loopback ports and
-bounded child cleanup. The characterization is not acceptance of weak permissions.
+and restart, malformed token rejection, and Unix permission and FIFO rejection.
+It uses private temporary fixtures, numeric loopback ports and bounded child cleanup.
 Configuration tests cover all defaults, inactive validation and restart policy;
 the Python documentation guard checks every leaf field against the option table.
 

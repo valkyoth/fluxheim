@@ -1324,7 +1324,6 @@ dependencies = [
  "prometheus",
  "proptest",
  "rcgen",
- "rustix",
  "rustls",
  "sanitization",
  "serde",

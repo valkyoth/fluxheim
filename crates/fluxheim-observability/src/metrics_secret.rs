@@ -66,7 +66,12 @@ fn read_metrics_secret_file(
         .into());
     }
 
-    let file = open_regular_metrics_secret_file(path)?;
+    let file = fluxheim_config::fs_trust::open_confidential_file(path).map_err(|error| {
+        format!(
+            "failed to securely open metrics token file {}: {error}",
+            path.display()
+        )
+    })?;
     let metadata = file.metadata().map_err(|error| {
         format!(
             "failed to inspect metrics token file {}: {error}",
@@ -125,70 +130,50 @@ fn metrics_secret_parent_path_contains_symlink(path: &Path) -> std::io::Result<b
     fluxheim_config::config_path::path_existing_prefix_contains_symlink(parent)
 }
 
-#[cfg(unix)]
-fn open_regular_metrics_secret_file(path: &Path) -> Result<fs::File, Box<dyn Error + Send + Sync>> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(rustix_to_io_error)
-    .map_err(|error| {
-        format!(
-            "failed to open metrics token file {} without following symlinks: {error}",
-            path.display()
-        )
-    })?;
-    Ok(fd.into())
-}
-
-#[cfg(windows)]
-fn open_regular_metrics_secret_file(path: &Path) -> Result<fs::File, Box<dyn Error + Send + Sync>> {
-    fluxheim_config::fs_trust::open_confidential_file(path).map_err(|error| {
-        format!(
-            "failed to securely open metrics token file {}: {error}",
-            path.display()
-        )
-        .into()
-    })
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn open_regular_metrics_secret_file(path: &Path) -> Result<fs::File, Box<dyn Error + Send + Sync>> {
-    if fs::symlink_metadata(path)
-        .map_err(|error| {
-            format!(
-                "failed to inspect metrics token file {}: {error}",
-                path.display()
-            )
-        })?
-        .file_type()
-        .is_symlink()
-    {
-        return Err(format!(
-            "metrics token file {} must not be a symlink",
-            path.display()
-        )
-        .into());
-    }
-    fs::File::open(path).map_err(|error| {
-        format!(
-            "failed to open metrics token file {}: {error}",
-            path.display()
-        )
-        .into()
-    })
-}
-
-#[cfg(unix)]
-fn rustix_to_io_error(error: rustix::io::Errno) -> std::io::Error {
-    std::io::Error::from_raw_os_error(error.raw_os_error())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use fluxheim_common::test_support::unique_temp_path;
+
+    #[cfg(unix)]
+    #[test]
+    fn metrics_file_requires_private_handle_and_parents() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let parent = unique_temp_path("metrics-private");
+        fs::create_dir(&parent).unwrap();
+        let path = parent.join("token");
+        let link = parent.join("link");
+        fs::write(&path, "fixture\n").unwrap();
+        for mode in [0o644, 0o660, 0o640, 0o601] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(read_metrics_secret_file(&path).is_err());
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(read_metrics_secret_file(&path).unwrap().trim(), "fixture");
+        symlink(&path, &link).unwrap();
+        assert!(read_metrics_secret_file(&link).is_err());
+        assert!(read_metrics_secret_file(&parent).is_err());
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(read_metrics_secret_file(&path).is_err());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn metrics_read_stays_bounded_after_inspection() {
+        let path = unique_temp_path("metrics-changing");
+        fs::write(&path, "one").unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let limit = file.metadata().unwrap().len();
+        fs::write(&path, "private-fixture").unwrap();
+        let error = read_bounded_metrics_secret_file(file, &path, limit).unwrap_err();
+        fs::remove_file(path).unwrap();
+        assert!(error.to_string().contains("exceeded"));
+        assert!(!error.to_string().contains("private-fixture"));
+    }
 
     #[test]
     fn canonical_metrics_token_path_is_inspectable() {
