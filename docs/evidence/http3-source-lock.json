@@ -7,7 +7,7 @@
   "address_policy": "seamless-validated-migration",
   "address_policy_evidence": "blocked-api-gap",
   "address_change_requirements": ["nat-port", "nat-ip", "active-client-migration", "same-connection-stream-continuity", "validated-peer-policy", "bounded-prefix-accounting", "failed-path-recovery", "native-live-matrix"],
-  "probe_lock_sha256": "f861c540ff8b6a90f2d38efbf815f1793bbc2358e1bdb2436229f00479b6bd41",
+  "probe_lock_sha256": "39b53a091a0cbc178e6f2f0ba2e6ee505d5283b4783e37305e0db5096e539f02",
   "pins": {
     "bytes": "1.12.1",
     "h3": "0.0.8",

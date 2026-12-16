@@ -81,6 +81,14 @@ Enabling a compiled feature does not enable plugins in configuration. Both
 preview namespaces additionally require `allow_preview_abi = true`; leave it
 false when using only native policy modules.
 
+The portable configuration tester includes Wasm so it can validate this
+profile. Select `--profile wasm` when testing a Wasm server configuration.
+Only the Wasm **server** archive includes the runtime; the ordinary `full`
+server does not. Run `python3 scripts/validate_wasm_release_profile.py` from
+source to check the engine and WASI lockfile pair and the resolved features
+of each portable build. Compiled dependencies do not grant plugin access to
+host services. Configure each capability separately.
+
 The privacy profile cannot be combined with Wasm. See the
 [feature compatibility rules](../reference/features.md) before assembling a
 custom build.
