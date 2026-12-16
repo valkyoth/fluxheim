@@ -10,6 +10,7 @@ mod metadata;
 mod model;
 mod operations;
 mod prune_boundary;
+mod reconciliation;
 mod recovery;
 mod state;
 mod store;
@@ -38,6 +39,7 @@ pub use model::{
 pub use operations::{
     SnapshotDiff, SnapshotDoctorReport, SnapshotPruneOptions, SnapshotPruneReport,
 };
+pub use reconciliation::ReconciledRuntime;
 pub use state::{
     PendingValidation, SnapshotApplyMode, SnapshotHealthSignalOutcome, SnapshotRollbackReason,
     SnapshotRuntimeState, ValidationMetrics,

@@ -42,7 +42,7 @@ def request(admin, path=STATUS, token=None, method="GET", *, unix=None, headers=
 
 
 @contextmanager
-def server(binary, root, source, public, *, rejection=None, mask=-1):
+def server(binary, root, source, public, *, rejection=None, mask=-1, expected_body=b"ready"):
     config = root / "fluxheim.toml"
     config.write_text(source)
     env = {name: value for name, value in os.environ.items()
@@ -53,10 +53,10 @@ def server(binary, root, source, public, *, rejection=None, mask=-1):
                                  env=env, stdout=output, stderr=output, umask=mask)
         try:
             if rejection is not None:
-                assert child.wait(timeout=15) != 0, "unsafe token unexpectedly accepted"
+                assert child.wait(timeout=15) != 0, "invalid startup unexpectedly accepted"
                 assert rejection in log.read_bytes(), "unexpected startup failure"
             else:
-                assert request(public, "/", starting=child)[2] == b"ready"
+                assert request(public, "/", starting=child)[2] == expected_body
             yield
         finally:
             if child.poll() is None:

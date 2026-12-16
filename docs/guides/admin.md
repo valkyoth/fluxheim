@@ -210,7 +210,7 @@ Do not assume changes survive restart or override later service discovery.
 
 | Method and path | Input / purpose |
 | --- | --- |
-| `POST /_fluxheim/snapshot` | Optional `X-Fluxheim-Message`; capture the running effective configuration, not edited source files; selects the new durable snapshot without applying a router |
+| `POST /_fluxheim/snapshot` | Optional `X-Fluxheim-Message`; select a capture of running configuration, not edited source files; enroll it as the baseline unless validation is pending |
 | `POST /_fluxheim/reload` | Apply the selected verified snapshot, not arbitrary JSON or an automatic reread of edited files |
 | `POST /_fluxheim/rollback` | `X-Fluxheim-Rollback-To` or `to`; `X-Fluxheim-Live-Apply` or `live`/`live_apply` requests live application |
 | `POST /_fluxheim/self-heal/confirm` | Confirm the pending candidate |

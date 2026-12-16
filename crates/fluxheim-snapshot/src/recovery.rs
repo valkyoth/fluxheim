@@ -47,6 +47,13 @@ impl SnapshotStore {
     }
 
     pub fn save_runtime_state(&self, state: &SnapshotRuntimeState) -> Result<(), SnapshotError> {
+        self.with_store_lock(|| self.save_runtime_state_locked(state))
+    }
+
+    pub(crate) fn save_runtime_state_locked(
+        &self,
+        state: &SnapshotRuntimeState,
+    ) -> Result<(), SnapshotError> {
         validate_runtime_state(state)?;
         let state_toml = toml::to_string_pretty(state).map_err(SnapshotError::Encode)?;
         require_runtime_state_size(&state_toml)?;
@@ -64,7 +71,7 @@ impl SnapshotStore {
         };
         let raw = toml::to_string_pretty(&persisted).map_err(SnapshotError::Encode)?;
         require_runtime_state_size(&raw)?;
-        self.with_store_lock(|| write_atomically(&self.runtime_state_path(), raw.as_bytes()))
+        write_atomically(&self.runtime_state_path(), raw.as_bytes())
     }
 
     pub(crate) fn runtime_state_path(&self) -> std::path::PathBuf {

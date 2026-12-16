@@ -106,8 +106,51 @@ def access_context_reload(binary):
     print("access context: snapshot opt-in and live rollback passed")
 
 
+def reconcile_restart(binary):
+    with private_fixture(fixture_parent(False)) as root:
+        source, public, admin = prepare(root)
+        candidate = publish(binary, root, "candidate.toml")
+        with server(binary, root, source, public):
+            status = action(admin, "status", method="GET")
+            assert status["snapshot_current"] == candidate
+            assert status["runtime_snapshot"] is None and status["runtime_identity"] == "unbound"
+            assert status["known_good_snapshot"] is None
+            assert action(admin, "operational-status", method="GET")["readiness"] == "recovery_required"
+            action(admin, "reload", expected=409)
+            assert request(public, "/")[2] == b"ready"
+            capture = action(admin, "snapshot", expected=201)
+            assert capture["enrolled"]
+            baseline = capture["snapshot"]
+            candidate = publish(binary, root, "candidate.toml")
+            action(admin, "reload")
+            assert action(admin, "self-heal/report?health=ok")["action"] == "recorded"
+            pending = action(admin, "status", method="GET")["pending_validation"]
+            assert not action(admin, "snapshot", expected=201)["enrolled"]
+            assert request(public, "/")[2] == b"candidate"
+        selected = stored_id(root)
+        recovery = root / "snapshots/self-healing.toml"
+        before = recovery.read_bytes()
+        with server(binary, root, (root / "third.toml").read_text(), public,
+                    rejection=b"snapshot recovery identity mismatch"):
+            assert recovery.read_bytes() == before and stored_id(root) == selected
+        with server(binary, root, (root / "candidate.toml").read_text(), public,
+                    expected_body=b"candidate"):
+            status = action(admin, "status", method="GET")
+            assert status["runtime_snapshot"] == candidate and status["known_good_snapshot"] == baseline
+            assert status["pending_validation"] == pending
+        (root / "public/index.html").write_text("revised asset")
+        with server(binary, root, source, public, expected_body=b"revised asset"):
+            status = action(admin, "status", method="GET")
+            assert status["snapshot_current"] == selected and status["pending_validation"] is None
+            assert status["runtime_snapshot"] == status["known_good_snapshot"] == baseline
+            assert action(admin, "operational-status", method="GET")["readiness"] == "ready"
+        assert stored_id(root) == selected
+    print("snapshot guide: unbound startup, signed enrollment, pending restart and recovery passed")
+
+
 def run(binary):
     access_context_reload(binary)
+    reconcile_restart(binary)
     with private_fixture(fixture_parent(False)) as root:
         source, public, admin = prepare(root)
         cli(binary, root, "--config", root / "baseline.toml", "--validate-config")
@@ -125,19 +168,16 @@ def run(binary):
             assert "include_conf_d" not in captured
             initial = action(admin, "status", method="GET")
             assert initial["snapshot_current"] == baseline
-            # documented contract: publication alone does not enroll the running baseline.
-            assert initial["runtime_snapshot"] is None and initial["known_good_snapshot"] is None
+            assert initial["runtime_snapshot"] == initial["known_good_snapshot"] == baseline
+            assert initial["runtime_identity"] == "bound"
             candidate = publish(binary, root, "candidate.toml")
             assert request(public, "/")[2] == b"ready"
             action(admin, "reload")
             assert request(public, "/")[2] == b"candidate"
             pending = action(admin, "status", method="GET")["pending_validation"]
-            assert pending["previous_snapshot"] is None
-            action(admin, "self-heal/fail", expected=400)
-            assert request(public, "/")[2] == b"candidate"
-            assert action(admin, "status", method="GET")["pending_validation"] is not None
-            # Explicit verified live rollback is the documented bootstrap/recovery path.
-            action(admin, f"rollback?live=true&to={baseline}")
+            assert pending["previous_snapshot"] == baseline
+            assert action(admin, "self-heal/fail")["rollback_target"] == baseline
+            assert action(admin, "status", method="GET")["pending_validation"] is None
             assert request(public, "/")[2] == b"ready"
 
             candidate = publish(binary, root, "candidate.toml")
@@ -171,11 +211,11 @@ def run(binary):
             assert request(public, "/")[2] == b"candidate", "pointer-only rollback changed runtime"
 
         with server(binary, root, source, public):
-            # Startup loads source A but restores persisted labels for previously applied B.
+            # Source A and selected A take precedence over a stale persisted B.
             assert request(public, "/")[2] == b"ready"
             status = action(admin, "status", method="GET")
             assert status["snapshot_current"] == baseline
-            assert status["runtime_snapshot"] == status["known_good_snapshot"] == candidate
+            assert status["runtime_snapshot"] == status["known_good_snapshot"] == baseline
             action(admin, f"rollback?live=true&to={baseline}")
             assert action(admin, "status", method="GET")["runtime_snapshot"] == baseline
             assert "generation:" in cli(binary, root, "snapshots", *store_args(root), "show", baseline)
@@ -221,7 +261,6 @@ def run(binary):
             assert action(admin, "status", method="GET")["pending_validation"] is None
             assert "healthy: true" in cli(binary, root, "snapshots", *store_args(root), "doctor")
     print("snapshot guide: capture/publish/apply/confirm/pointer-only/restart/watchdog checks passed")
-    print("documented contract/002: runtime identity and pending-validation replacement characterized")
 
 
 if __name__ == "__main__":

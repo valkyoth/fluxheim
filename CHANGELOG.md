@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Admin startup now checks recorded snapshot identities against the running
+  configuration. With self-healing enabled, capture a baseline over HTTP before
+  reloading an unbound deployment. Review [restart recovery](docs/guides/config-snapshots.md)
+  before upgrading with pending validation.
+
 - Admin control and observer tokens now use the same confidential file policy.
   Provision private service-owned files before upgrading (Unix: `0600`, Windows:
   restricted ACLs). Restart Fluxheim after rotating either token.

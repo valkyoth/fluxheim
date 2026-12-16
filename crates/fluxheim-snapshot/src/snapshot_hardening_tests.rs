@@ -7,6 +7,9 @@ use fluxheim_config::Config;
 use crate::store_fs::write_atomically;
 use crate::{SnapshotCryptoProvider, SnapshotError, SnapshotPruneOptions, SnapshotStore};
 
+#[path = "reconciliation_tests.rs"]
+mod reconciliation_tests;
+
 #[derive(Debug)]
 struct TestCryptoProvider;
 

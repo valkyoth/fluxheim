@@ -87,7 +87,7 @@ Responses have `Content-Type: application/json` and `Cache-Control: no-store`.
 | `configuration.updated_unix_secs` | Time this configuration projection was published, not a collector heartbeat |
 | `configuration.last_change` | Most recently completed reload/live rollback/self-heal rollback attempt that reached the operation, its outcome and time; `null` after restart |
 | `health` | `responding`: the admin observer can respond; not an end-to-end application probe |
-| `readiness` | `ready` (no pending recovery), `validating`, or `recovery_required` (expired validation, excessive failures or a failed rollback) |
+| `readiness` | `ready`, `validating`, or `recovery_required` (self-healing without a bound baseline, expired validation, excessive failures or a failed rollback) |
 | `consistency` | `best_effort`: individually safe samples, not a transaction across all workers |
 | `stale` | True when the configuration inventory is incomplete; inspect `inventory.complete` before using counts to claim a feature is disabled |
 

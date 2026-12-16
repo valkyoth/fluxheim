@@ -1,41 +1,6 @@
 use super::*;
 
 impl AdminApp {
-    pub(super) fn snapshots_response(&self) -> AdminResponse {
-        match self.store.list_entries() {
-            Ok(snapshots) => {
-                let current = self.store.current_id().ok().flatten();
-                let snapshots = snapshots
-                    .iter()
-                    .map(|entry| snapshot_entry_json(entry, current.as_deref()))
-                    .collect::<Vec<_>>();
-                json_response_value(
-                    StatusCode::OK,
-                    &json!({"status": "ok", "snapshots": snapshots}),
-                )
-            }
-            Err(error) => internal_error_response(&error),
-        }
-    }
-
-    pub(super) fn create_snapshot_response(&self, message: Option<&str>) -> AdminResponse {
-        let config = self.current_config.load_full();
-        match self.store.snapshot_config(&config, message) {
-            Ok(snapshot) => json_response_value(
-                StatusCode::CREATED,
-                &json!({
-                    "status": "ok",
-                    "snapshot": snapshot.id,
-                    "config_path": snapshot.config_path.display().to_string(),
-                }),
-            ),
-            Err(error @ SnapshotError::InvalidSnapshotMessage { .. }) => {
-                error_response(StatusCode::BAD_REQUEST, &error.to_string())
-            }
-            Err(error) => internal_error_response(&error),
-        }
-    }
-
     pub(super) fn rollback_response(
         &self,
         target: Option<&str>,
@@ -149,6 +114,8 @@ impl AdminApp {
                 }),
             ));
         }
+
+        self.check_baseline(mode, &old_config)?;
 
         if let Err(error) = self.reload_proxy_from_config(&new_config) {
             return Err(internal_error_response(&error));

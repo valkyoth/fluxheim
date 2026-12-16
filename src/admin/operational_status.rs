@@ -156,7 +156,13 @@ impl AdminApp {
         let deadline = *self.validation_deadline.try_lock().ok()?;
         let state = self.state.try_lock().ok()?;
         let Some(pending) = &state.pending_validation else {
-            return Some("ready");
+            return Some(
+                if self.self_healing_enabled && state.runtime_snapshot.is_none() {
+                    "recovery_required"
+                } else {
+                    "ready"
+                },
+            );
         };
         if pending.rollback_attempts > 0 || pending.last_rollback_failure.is_some() {
             return Some("recovery_required");

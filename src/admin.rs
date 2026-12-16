@@ -47,6 +47,7 @@ mod operational_inventory;
 mod operational_status;
 mod operational_telemetry;
 mod request_router;
+mod snapshot_identity;
 mod snapshot_runtime;
 
 const MAX_ADMIN_PATH_BYTES: usize = 2048;
@@ -184,36 +185,7 @@ impl AdminApp {
             &token,
             config.tls.compliance_mode().required(),
         )?;
-        let snapshot_store = config
-            .admin
-            .snapshot_store
-            .as_ref()
-            .ok_or("admin.snapshot_store is required when admin.enabled = true")?;
-
-        let store = match config.admin.snapshot_integrity_key_file.as_deref() {
-            Some(key_file) => SnapshotStore::with_integrity_key_file(
-                snapshot_store,
-                key_file,
-                std::sync::Arc::new(crate::internal_crypto::FluxheimSnapshotCryptoProvider(
-                    crate::internal_crypto::admin_mac_provider_for_compliance_required(
-                        config.tls.compliance_mode().required(),
-                    ),
-                )),
-            )?,
-            None => SnapshotStore::new(snapshot_store),
-        };
-        let runtime_snapshot = store.current_id().ok().flatten();
-        let runtime_state = store
-            .load_runtime_state()?
-            .unwrap_or_else(|| SnapshotRuntimeState {
-                runtime_snapshot: runtime_snapshot.clone(),
-                known_good_snapshot: runtime_snapshot,
-                pending_validation: None,
-            });
-        let validation_deadline = runtime_state.pending_validation.as_ref().map(|pending| {
-            Instant::now()
-                + Duration::from_secs(pending.expires_unix_secs.saturating_sub(unix_secs()))
-        });
+        let (store, runtime_state, validation_deadline) = snapshot_identity::startup(config)?;
 
         let app = Self {
             #[cfg(feature = "cache")]
@@ -273,6 +245,7 @@ impl AdminApp {
             "tls_fips_required": tls.fips.required,
             "tls_iso19790_required": tls.iso19790.required,
             "runtime_snapshot": runtime_state.runtime_snapshot.as_deref(),
+            "runtime_identity": if runtime_state.runtime_snapshot.is_some() { "bound" } else { "unbound" },
             "known_good_snapshot": runtime_state.known_good_snapshot.as_deref(),
             "pending_validation": pending_validation_json(runtime_state.pending_validation.as_ref()),
         });

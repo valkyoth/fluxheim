@@ -28,7 +28,7 @@ credentials. The procedures here concern one instance, not a fleet transaction.
 | Source TOML/includes | Deployment input selected by `--config` | Your deployment tooling/editor |
 | Store `current` | Snapshot selected for the next admin reload | Snapshot creation or pointer rollback |
 | Running router/configuration | Policy serving new requests | Startup or successful supported live apply |
-| `runtime_snapshot` / `known_good_snapshot` | Recovery bookkeeping | Apply, confirmation, rollback and startup state restoration; limitations below |
+| `runtime_snapshot` / `known_good_snapshot` | Running identity / last confirmed baseline | Enrollment, apply, confirmation, rollback and startup comparison |
 | `pending_validation` | Candidate, rollback target, deadline and health counters | Self-healing reload, reports, confirmation or recovery |
 
 - CLI `snapshot` loads source, validates and stores its effective TOML, then
@@ -39,18 +39,38 @@ credentials. The procedures here concern one instance, not a fleet transaction.
   file followed by this endpoint does not automatically capture the edit.
 - CLI rollback and HTTP rollback without `live=true` change only the pointer,
   not active policy, source files or the next process's startup arguments.
-- Normal startup loads `--config`. It does **not** automatically boot or verify
-  the snapshot selected by `current`. Deploy the intended source before restart.
+- Normal startup loads `--config`. It does **not** automatically boot the
+  snapshot selected by `current`. Deploy the intended source before restart.
 
-### Current Recovery Limitations
+### Restart And Recovery Identity
 
-**Current limitation:** startup restores persisted snapshot labels
-(or assumes the current pointer is the running baseline) without reconciling them
-with the source actually loaded. After serving candidate B and restarting from
-source A, status can still report B as runtime/known-good. In a fresh process,
-creating snapshot A over HTTP also does not enroll A as the runtime baseline:
-the first reload can have no automatic rollback target. IDs alone are not proof
-of what is serving.
+Fluxheim compares the **entire effective configuration** at startup with the
+recorded runtime, last confirmed and selected snapshots, in that order. It reads
+and validates the stored bytes, including their manifests when an integrity key
+is configured. A matching snapshot becomes the running baseline. It does not
+search older history or change the selected pointer.
+
+If nothing matches, `runtime_identity` is `unbound` and `runtime_snapshot` is
+null. A prior `known_good_snapshot` can still be protected from pruning, but it
+is not the configuration serving traffic. With self-healing enabled, operational
+readiness reports `recovery_required` and reload returns 409. Verify public
+behavior, then capture the running configuration as shown below. This also
+works for a new empty store.
+
+While validation is pending:
+
+- Starting from the candidate resumes its counters, original expiry and
+  confirmed rollback target. An expired window is due for recovery immediately.
+- Starting from the confirmed previous configuration records a restoration,
+  clears validation and logs the recovery. The selected pointer is unchanged.
+- Unrelated source, missing or inconsistent recovery references, or a target
+  requiring process replacement stop startup. Restore a consistent store and
+  start with the correct source. Do not remove the recovery record to proceed.
+
+A reference to a missing snapshot or failed integrity check is an error, not
+an invitation to guess. Comparison covers settings, **not** the contents of
+files at unchanged paths, DNS answers or external applications. Check those
+separately. Without an integrity key the store remains unauthenticated.
 
 **Current limitation:** reloading while validation is pending replaces
 that validation. Repeating the same reload resets health counters/window and
@@ -83,19 +103,17 @@ curl --fail-with-body --max-time 10 --header @control-header -X POST \
   -H 'X-Fluxheim-Message: verified running baseline' "$ADMIN/_fluxheim/snapshot"
 ```
 
-Record the returned ID as `BASELINE_ID`. Verify actual public behavior. To work
-around the fresh-store enrollment gap, explicitly live-apply that verified
-baseline through rollback:
+Record the returned ID as `BASELINE_ID`. When no candidate is pending, the
+server reads the capture back, compares it with the running configuration and
+persists this ID as the baseline. This does not rebuild the router. Verify
+`enrolled: true`, public behavior and that both runtime and known-good IDs
+equal `BASELINE_ID` before proceeding. A capture during validation selects a
+snapshot but returns `enrolled: false`; it cannot confirm the candidate.
 
 ```sh
 fluxheim snapshots --store "$STORE" --integrity-key-file "$KEY" verify "$BASELINE_ID"
-curl --fail-with-body --max-time 10 --header @control-header -X POST \
-  "$ADMIN/_fluxheim/rollback?live=true&to=$BASELINE_ID"
+curl --fail-with-body --max-time 10 --header @control-header "$ADMIN/_fluxheim/status"
 ```
-
-This is an explicit operator decision to mark the baseline known-good, without
-opening a validation window. Check traffic and status. If live application is
-unsupported or fails, stop here. See the storage-bin limitation below.
 
 2. **Prepare and validate without publishing.**
 
@@ -557,12 +575,12 @@ verifies changed data-plane content without a PID change, performs a live
 rollback, runs snapshot doctor, restarts Fluxheim, and verifies both baseline
 serving behavior and the persisted current snapshot pointer. It restarts from
 the baseline source explicitly: it does not prove automatic current-pointer
-boot selection or correct recovery identity reconciliation.
+boot selection.
 
 The [guide smoke](../../scripts/smoke_snapshot_examples.py) adds real CLI/HTTP
 proof of source-versus-memory capture, pointer-only selection, explicit baseline
 enrollment, health reports, expiry recovery without admin traffic, and the
-the documented limitation characterizations:
+startup reconciliation with different source, selected and running IDs:
 
 ```sh
 python3 scripts/test_snapshot_examples.py
@@ -643,10 +661,10 @@ rollback target without waiting for operator traffic. A rollback decision
 does not consume pending state; only successful runtime application plus a
 durable current-pointer update clears it.
 
-Startup restores persisted recovery bookkeeping and converts the remaining Unix
-expiry to a monotonic deadline. Within a process, later wall-clock corrections
-do not change that deadline; restart necessarily consults wall time again. This
-does not reconcile startup configuration identity. The
+Startup reconciles the running configuration as described above, then converts
+any remaining Unix expiry to a monotonic deadline, capped at the configured
+window. Within a process, later wall-clock corrections do not change that
+deadline; restart necessarily consults wall time again. The
 watchdog checks at `validation_window_secs` clamped to 1..5 seconds, not an exact
 expiry instant. Authenticated legacy admin requests also enforce recovery;
 operational status and explicitly public health do not.
