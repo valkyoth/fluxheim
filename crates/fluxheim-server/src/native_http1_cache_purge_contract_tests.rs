@@ -126,8 +126,7 @@ fn disk_selectors_complete_bounded_passes_and_preserve_other_objects_on_restart(
                 }
                 assert_eq!(purged, 3);
                 assert_eq!(cache.stats().entries, 1);
-                drop(cache);
-                let recovered = NativeDiskCache::from_config(&config).unwrap();
+                let recovered = reopen_registered_cache(cache, &config);
                 assert!(recovered.get("other", |_| None).is_some());
                 for key in ["a", "b", "c"] {
                     assert!(recovered.get(key, |_| None).is_none());

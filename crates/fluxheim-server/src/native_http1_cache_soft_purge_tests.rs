@@ -48,8 +48,7 @@ fn soft_purge_retains_stale_body_deadlines_and_validators_on_restart() {
             let result = admitted_soft_purge(scope, &tag, 10);
             assert_eq!((result.matched, result.purged), (1, 1));
             assert_eq!(admitted_soft_purge(scope, &tag, 10).purged, 0);
-            drop(cache);
-            let cache = NativeDiskCache::from_config(&config).unwrap();
+            let cache = reopen_registered_cache(cache, &config);
             let retained = cache.get("asset", |_| None).unwrap();
             assert_eq!(&*retained.body, b"retained-body");
             assert_eq!(retained.headers, entry.headers);
@@ -111,8 +110,7 @@ fn bin_soft_purge_checkpoints_once_per_group_even_with_colliding_stripes() {
                 (expected, truncated, writes)
             );
         }
-        drop(cache);
-        let reopened = NativeDiskCache::from_config(&config).unwrap();
+        let reopened = reopen_registered_cache(cache, &config);
         for key in keys {
             let object = reopened.get(&key, |_| None).unwrap();
             assert!(object.expires_at <= Instant::now());

@@ -133,8 +133,7 @@ fn failed_publication_cannot_be_acknowledged_by_retrying_a_missing_key() {
             .unwrap()
             .is_empty()
     );
-    drop(cache);
-    let recovered = NativeDiskCache::from_config(&config).unwrap();
+    let recovered = reopen_registered_cache(cache, &config);
     for key in ["a", "b"] {
         assert!(recovered.get(key, |_| None).is_none());
     }

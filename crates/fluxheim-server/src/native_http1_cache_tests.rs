@@ -41,6 +41,21 @@ fn headers(values: &[(&str, &str)]) -> HeaderMap {
     headers
 }
 
+fn reopen_registered_cache(
+    mut cache: Arc<NativeDiskCache>,
+    config: &CacheConfig,
+) -> NativeDiskCache {
+    // Concurrent registry scans can briefly pin any registered cache. Take
+    // the last reference so the final flush and lease release finish here.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(shared) = Arc::try_unwrap(cache) {
+        assert!(Instant::now() < deadline, "cache still pinned at restart");
+        cache = shared;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    NativeDiskCache::try_from_config(config).unwrap().unwrap()
+}
+
 fn storage_bin_config(path: &std::path::Path) -> CacheConfig {
     CacheConfig {
         enabled: true,
