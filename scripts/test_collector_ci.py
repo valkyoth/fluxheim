@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CollectorCiTests(unittest.TestCase):
+    def test_sustained_failure_gate_tracks_release_scope_without_skipping_fast_rules(self):
+        job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["collectors"]
+        self.assertEqual(job["needs"], "qualification-scope")
+        step = next(s for s in job["steps"] if "check_collectors.sh" in s.get("run", ""))
+        self.assertEqual(step["env"]["FLUXHEIM_LOG_ALERT_TEST"], "${{ needs.qualification-scope.outputs.full }}")
+        self.assertNotIn("if", step)
+        script = (ROOT / "scripts/check_collectors.sh").read_text()
+        fast, sustained = script.split('if [ "${FLUXHEIM_LOG_ALERT_TEST:-true}" != false ]; then')
+        self.assertIn("test rules alerts-test.yml", fast)
+        self.assertIn("test rules alerts-contract-test.yml", fast)
+        self.assertIn("scripts/smoke_log_alerts.py", sustained)
+
     def test_browser_job_uses_qualified_runner_and_locked_install(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["collectors"]

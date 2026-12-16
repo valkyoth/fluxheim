@@ -1,34 +1,140 @@
-# Characterization of documented contract, not the desired repaired contract.
 rule_files:
   - alerts.yml
 evaluation_interval: 1m
 tests:
-  - name: terminal-sink-failure-ages-out-without-worker-recovery
+  - name: terminal-failure-outlives-errors-until-restart
     interval: 1m
     input_series:
       - series: 'up{job="fluxheim",instance="local"}'
         values: '1+0x15'
       - series: 'fluxheim_log_dispatch_events_total{job="fluxheim",instance="local",lane="audit",outcome="sink_errors"}'
-        values: '0 1+0x14'
+        values: '0 1+0x10 0+0x3'
       - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="local",lane="audit",state="available"}'
         values: '1+0x15'
       - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="local",lane="audit",state="alive"}'
-        values: '1 0+0x14'
+        values: '1 0+0x10 1+0x3'
     alert_rule_test:
       - eval_time: 2m
         alertname: FluxheimLogSinkFailure
         exp_alerts:
-          - exp_labels: {instance: local, severity: warning}
+          - exp_labels: {job: fluxheim, instance: local, lane: audit, severity: warning}
             exp_annotations: {summary: Fluxheim logging needs investigation}
+      - eval_time: 2m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts:
+          - exp_labels: {job: fluxheim, instance: local, lane: audit, severity: critical}
+            exp_annotations: {summary: Fluxheim logging worker is not reporting alive}
       - eval_time: 10m
         alertname: FluxheimLogSinkFailure
         exp_alerts: []
-    promql_expr_test:
-      - expr: 'fluxheim_log_dispatch_state{job="fluxheim",state="alive"}'
-        eval_time: 10m
-        exp_samples:
-          - labels: 'fluxheim_log_dispatch_state{job="fluxheim",instance="local",lane="audit",state="alive"}'
-            value: 0
+      - eval_time: 10m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts:
+          - exp_labels: {job: fluxheim, instance: local, lane: audit, severity: critical}
+            exp_annotations: {summary: Fluxheim logging worker is not reporting alive}
+      - eval_time: 12m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: FluxheimLogSinkFailure
+        exp_alerts: []
+  - name: disabled-delayed-and-healthy-lanes
+    interval: 1m
+    input_series:
+      - series: 'up{job="fluxheim",instance="a"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="ordinary",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="ordinary",state="alive"}'
+        values: '0 1+0x5'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="audit",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="audit",state="alive"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="legacy",state="available"}'
+        values: '0+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="security",state="available"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: FluxheimLogStateMissing
+        exp_alerts: []
+  - name: first-observed-dead-absent-alive-and-different-targets
+    interval: 1m
+    input_series:
+      - series: 'up{job="fluxheim",instance="a"}'
+        values: '1+0x6'
+      - series: 'up{job="fluxheim",instance="b"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="security",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="security",state="alive"}'
+        values: '0+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="ordinary",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="b",lane="ordinary",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="b",lane="ordinary",state="alive"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="b",lane="legacy",state="available"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="b",lane="legacy",state="alive"}'
+        values: '1 stale _ _ _ _ _'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts:
+          - exp_labels: {job: fluxheim, instance: a, lane: security, severity: critical}
+            exp_annotations: {summary: Fluxheim logging worker is not reporting alive}
+          - exp_labels: {job: fluxheim, instance: a, lane: ordinary, severity: critical}
+            exp_annotations: {summary: Fluxheim logging worker is not reporting alive}
+          - exp_labels: {job: fluxheim, instance: b, lane: legacy, severity: critical}
+            exp_annotations: {summary: Fluxheim logging worker is not reporting alive}
+  - name: missing-availability-is-not-disabled-and-failed-scrape-is-separate
+    interval: 1m
+    input_series:
+      - series: 'up{job="fluxheim",instance="a"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="ordinary",state="available"}'
+        values: '0+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="audit",state="available"}'
+        values: '1 stale _ _ 1 1 1'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="audit",state="alive"}'
+        values: '1+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="security",state="available"}'
+        values: '0+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="a",lane="legacy",state="available"}'
+        values: '0+0x6'
+      - series: 'up{job="fluxheim",instance="down"}'
+        values: '0+0x6'
+      - series: 'fluxheim_log_dispatch_state{job="fluxheim",instance="down",lane="ordinary",state="available"}'
+        values: '1+0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FluxheimLogStateMissing
+        exp_alerts:
+          - exp_labels: {job: fluxheim, instance: a, lane: audit, severity: warning}
+            exp_annotations: {summary: Fluxheim logging worker availability is missing}
+      - eval_time: 4m
+        alertname: FluxheimLogStateMissing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FluxheimLogWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FluxheimScrapeDown
+        exp_alerts:
+          - exp_labels: {job: fluxheim, instance: down, severity: critical}
+            exp_annotations: {summary: Fluxheim metrics scrape is failing}
   - name: one-missing-target-is-not-a-whole-job-absence
     interval: 1m
     input_series:

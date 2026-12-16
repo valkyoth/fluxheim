@@ -298,7 +298,7 @@ in this fixture, not that those features produced synthetic zeroes.
 
 ## Alert Rules And Their Limits
 
-The five [shipped rules](../../examples/observability/alerts.yml) are initial
+The seven [shipped rules](../../examples/observability/alerts.yml) are initial
 operational examples, not complete coverage or application SLOs. They select
 **exactly** `job="fluxheim"`. Renaming your scrape job without adapting the rules
 can yield a missing-job warning while real targets are ignored. The integration
@@ -308,24 +308,32 @@ test's `fluxheim-scrape`/`fluxheim-otlp` jobs are intentionally different.
 | --- | --- | --- |
 | `FluxheimScrapeDown` | A present target has `up == 0` | Critical after 2m continuously failing; check process, routing, credentials and scrape timeout |
 | `FluxheimScrapeMissing` | No `up` series at all for the job | Warning after 5m; check discovery/job spelling. Does not detect one removed target while another remains. |
-| `FluxheimLogSinkFailure` | Per-instance sum of new sink errors over 5m | Warning at evaluation; inspect private log path/permissions, disk and worker state |
+| `FluxheimLogSinkFailure` | New sink errors over 5m, by job, instance and lane | Warning at evaluation; inspect private log path/permissions, disk and worker state |
+| `FluxheimLogWorkerUnavailable` | Scrape succeeds and an available lane has no `alive=1` observation | Critical after 2m, even if the worker was dead at the first scrape |
+| `FluxheimLogStateMissing` | Scrape succeeds but an expected lane has no availability gauge | Warning after 2m; check metric filtering, version and job selection |
 | `FluxheimMetricCardinalityOverflow` | New overflow observations over 5m | Warning at evaluation; reduce identity churn/oversized configured names and inspect bounded-series usage |
 | `FluxheimOtlpLoss` | New locally scraped dropped batches over 5m, by signal | Warning at evaluation; check collector reachability, rejection, queue/byte budget and shutdown loss |
 
-Only the first two rules use `for`; the remaining rules can fire on a single
-evaluation of an increase. Counter reset handling belongs to `increase`, not
+The three counter rules can fire on a single evaluation of an increase.
+Counter reset handling belongs to `increase`, not
 subtraction of arbitrary dashboard samples. There are no notification routes,
 receivers or Alertmanager addresses in the example: displaying a firing rule
 does not send email/page anybody. Configure and test that separately.
 
-**Current limitation:** `FluxheimLogSinkFailure` can clear once its
-five-minute increase ages out even when a worker remains dead. An already-dead
-worker first observed with a flat error counter may never trigger it. This
-rule detects new failures, not persistent logging availability. Inspect
-`fluxheim_log_dispatch_state{state="alive"}` together with
-`state="available"`, expected lanes, configuration and scrape health. Do not
-treat absence as a healthy zero or page intentionally absent pipelines.
-the local follow-up will add sustained-state alert coverage with recovery/startup tests.
+The native gateway reports availability for `ordinary`, `security`, `audit`
+and `legacy`. A disabled dispatcher reports `state="available"` as 0; this is
+different from losing its gauge entirely. Only a value of 1 requires a live
+worker. The two-minute grace lets a starting worker settle. If the scrape
+fails, use the scrape alerts instead. When upgrading, adjust notification
+grouping for the additional `job` and `lane` labels on the recent-error rule.
+
+**Example:** if a private log is made readable by a group, an attempted
+write can fail and stop the worker. A warning about recent errors can clear
+after five minutes while the critical worker alert remains active. Repair the
+file and directory ownership, restore mode `0600` on Unix and restart the
+failed pipeline by restarting Fluxheim. Verify a new private record, a good
+scrape and `alive=1` for the lane. Fixing permissions alone does not restart
+a terminally failed sink. See [logging](logging.md) for rotation and recovery.
 
 Other monitoring remains deployment work: expected target inventory, application
 error/latency SLOs, disk capacity, backend ingestion/storage health, notification
@@ -339,8 +347,12 @@ promtool test rules examples/observability/alerts-test.yml
 promtool test rules examples/observability/alerts-contract-test.yml
 ```
 
-The last file deliberately characterizes the outstanding persistent-sink gap
-and whole-job absence scope; it must change alongside the planned correction.
+For a packaged release, `scripts/check_collectors.sh` also runs
+[`smoke_log_alerts.py`](../../scripts/smoke_log_alerts.py) with an isolated
+Alertmanager-compatible test receiver. It checks delivery from Prometheus,
+holds the real sink failure beyond five minutes, then restarts the server
+and checks recovery. The shorter development CI run still tests all rules.
+The receiver does not test your production notification routing.
 The live `smoke_collector_guide.py` check proves the direct-scrape/OTLP exporter
 health distinction using real requests and a controlled failed/recovered receiver.
 

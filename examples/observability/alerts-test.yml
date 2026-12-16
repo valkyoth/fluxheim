@@ -60,5 +60,5 @@ tests:
       - eval_time: 5m
         alertname: FluxheimLogSinkFailure
         exp_alerts:
-          - exp_labels: {instance: local, severity: warning}
+          - exp_labels: {job: fluxheim, instance: local, lane: audit, severity: warning}
             exp_annotations: {summary: Fluxheim logging needs investigation}

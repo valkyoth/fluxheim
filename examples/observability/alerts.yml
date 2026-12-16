@@ -16,11 +16,40 @@ groups:
         annotations:
           summary: No Fluxheim scrape target is present
       - alert: FluxheimLogSinkFailure
-        expr: sum by (instance) (increase(fluxheim_log_dispatch_events_total{job="fluxheim",outcome="sink_errors"}[5m])) > 0
+        expr: sum by (job, instance, lane) (increase(fluxheim_log_dispatch_events_total{job="fluxheim",outcome="sink_errors"}[5m])) > 0
         labels:
           severity: warning
         annotations:
           summary: Fluxheim logging needs investigation
+      - alert: FluxheimLogWorkerUnavailable
+        expr: |
+          (
+            max by (job, instance, lane) (fluxheim_log_dispatch_state{job="fluxheim",state="available"} == 1)
+            unless on (job, instance, lane)
+              (fluxheim_log_dispatch_state{job="fluxheim",state="alive"} == 1)
+          )
+          and on (job, instance) (up{job="fluxheim"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Fluxheim logging worker is not reporting alive
+      - alert: FluxheimLogStateMissing
+        # A disabled lane still publishes available=0. Missing is not disabled.
+        expr: |
+          (
+            label_replace(up{job="fluxheim"} == 1, "lane", "ordinary", "job", ".*")
+            or label_replace(up{job="fluxheim"} == 1, "lane", "security", "job", ".*")
+            or label_replace(up{job="fluxheim"} == 1, "lane", "audit", "job", ".*")
+            or label_replace(up{job="fluxheim"} == 1, "lane", "legacy", "job", ".*")
+          )
+          unless on (job, instance, lane)
+            fluxheim_log_dispatch_state{job="fluxheim",state="available"}
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Fluxheim logging worker availability is missing
       - alert: FluxheimMetricCardinalityOverflow
         expr: increase(fluxheim_metric_series_overflow_total{job="fluxheim"}[5m]) > 0
         labels:

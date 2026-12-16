@@ -60,6 +60,7 @@ jobs:
 
   collectors:
     name: Required real collector workflows
+    needs: qualification-scope
     # Keep the OS aligned with the locked Playwright browser/dependency support.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -82,6 +83,7 @@ jobs:
       - name: Build packaged server and require stored signals
         env:
           FLUXHEIM_CONTAINER_RUNTIME: docker
+          FLUXHEIM_LOG_ALERT_TEST: ${{ needs.qualification-scope.outputs.full }}
         run: sh scripts/check_collectors.sh release-reports/collectors
       - name: Upload sanitized success evidence
         if: success()

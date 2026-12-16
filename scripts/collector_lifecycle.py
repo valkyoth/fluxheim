@@ -8,10 +8,10 @@ from collector_stack import http, poll
 from collector_files import assert_current_runtime_file, open_runtime_file
 
 
-def verify(stack, request, metric):
+def verify_sink(stack, request, metric, job="fluxheim-scrape"):
     path = stack.data / "logs/events.log"
-    before = metric(stack, "fluxheim_log_dispatch_events_total",
-                    'job="fluxheim-scrape",lane="ordinary",outcome="sink_errors"') or 0
+    labels = f'job="{job}",lane="ordinary",outcome="sink_errors"'
+    before = metric(stack, "fluxheim_log_dispatch_events_total", labels) or 0
     with open_runtime_file(path) as log:
         assert_current_runtime_file(path, log)
         os.fchmod(log.fileno(), 0o644)
@@ -19,8 +19,7 @@ def verify(stack, request, metric):
             def failed():
                 assert request(stack)[2]["status"] == 200
                 assert_current_runtime_file(path, log)
-                return (metric(stack, "fluxheim_log_dispatch_events_total",
-                               'job="fluxheim-scrape",lane="ordinary",outcome="sink_errors"') or 0) > before
+                return (metric(stack, "fluxheim_log_dispatch_events_total", labels) or 0) > before
             poll(failed, "observed confidential log sink failure")
         finally:
             os.fchmod(log.fileno(), 0o600)
@@ -31,6 +30,9 @@ def verify(stack, request, metric):
         assert os.fstat(log.fileno()).st_size == size, "failed sink silently resumed"
         assert_current_runtime_file(path, log)
 
+
+def verify(stack, request, metric):
+    verify_sink(stack, request, metric)
     stop, served = threading.Event(), threading.Event()
     def traffic():
         while not stop.is_set():

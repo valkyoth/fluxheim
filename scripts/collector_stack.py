@@ -108,9 +108,10 @@ class Stack:
                    "--security-opt", "no-new-privileges", "--ulimit", "core=0:0",
                    "--log-opt", "max-size=5m", "--memory=2g", "--cpus=2"]
         if self.names:
-            command += ["--network", "container:" + self.names["php"]]
+            leader = next(iter(self.names.values()))
+            command += ["--network", "container:" + leader]
             if self.runtime == "podman":
-                command += ["--userns", "container:" + self.names["php"]]
+                command += ["--userns", "container:" + leader]
         else:
             for port in ports:
                 command += ["-p", f"127.0.0.1::{port}"]

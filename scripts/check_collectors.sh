@@ -25,3 +25,6 @@ trap 'exit 143' HUP TERM
     -f containers/Containerfile.debian .
 sh scripts/smoke_observability_local.sh --required-collectors \
     --runtime "$runtime" --image "$(cat "$tmp/image")" --output "$output"
+if [ "${FLUXHEIM_LOG_ALERT_TEST:-true}" != false ]; then
+    python3 scripts/smoke_log_alerts.py --runtime "$runtime" --image "$(cat "$tmp/image")"
+fi
