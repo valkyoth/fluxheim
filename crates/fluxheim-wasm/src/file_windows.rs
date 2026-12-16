@@ -43,7 +43,42 @@ fn ordinary_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WasmPluginError, validate_plugin_path};
+    use crate::{WasmPluginError, WasmSandboxLimits, load_plugin_file, validate_plugin_path};
+
+    #[test]
+    fn nested_disk_and_verbatim_paths_enforce_the_same_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("approved");
+        let nested = root.join("policy versions");
+        let sibling = directory.path().join("approved-previous");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        let plugin = nested.join("access.wasm");
+        let outside = sibling.join("access.wasm");
+        let bytes = b"\0asm\x01\0\0\0";
+        std::fs::write(&plugin, bytes).unwrap();
+        std::fs::write(&outside, bytes).unwrap();
+
+        let canonical = root.canonicalize().unwrap();
+        assert!(matches!(
+            canonical.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+        ));
+        for approved in [root, canonical] {
+            let roots = std::slice::from_ref(&approved);
+            for path in [&plugin, &plugin.canonicalize().unwrap()] {
+                let loaded = load_plugin_file(path, roots, WasmSandboxLimits::default()).unwrap();
+                assert_eq!(loaded.path(), path);
+                assert_eq!(loaded.bytes(), bytes);
+            }
+            for path in [&outside, &outside.canonicalize().unwrap()] {
+                assert!(matches!(
+                    validate_plugin_path(path, roots),
+                    Err(WasmPluginError::OutsideApprovedRoots { .. })
+                ));
+            }
+        }
+    }
 
     #[test]
     fn only_dos_drive_and_canonical_drive_forms_are_accepted() {

@@ -529,6 +529,8 @@ foreach ($required in @(
     'target\debug\examples\build_policy_examples.exe',
     'Push-Location $root',
     'FluxheimWindowsWasmSmokeOrigin.ServeAsync(client)',
+    'archived Windows Wasm must reject a drive-relative plugin path',
+    'archived Windows Wasm canonical path validation failed',
     'windows-wasm-origin-ok',
     'wasm access denied',
     'archived Windows Wasm policy allow/deny smoke: ok'

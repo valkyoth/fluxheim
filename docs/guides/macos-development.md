@@ -58,6 +58,27 @@ cargo check --locked --no-default-features --features profile-wasm --bin fluxhei
 cargo check --locked --no-default-features --features profile-development --bin fluxheim --bin fluxheim-acme --bin fluxheim-config-tester
 ```
 
+For native tests, create fixtures below a physical directory. The macOS
+default `TMPDIR` can start with `/var`, a symlink. Fluxheim deliberately
+rejects links in paths to plugins, cache data and served files. CI uses a
+private directory with a physical path; use the same approach locally:
+
+```bash
+(
+  set -e
+  tmp="$(mktemp -d "$HOME/.fluxheim-tests.XXXXXX")"
+  TMPDIR="$(cd "$tmp" && pwd -P)"
+  export TMPDIR
+  cargo test --locked -p fluxheim-wasm --all-features
+  cargo test --locked -p fluxheim-server --features wasm-wasi,wasm-proxy-abi,tls-rustls,load-balancer --lib
+  cargo test --locked --no-default-features --features profile-wasm --lib
+  rmdir "$tmp"
+)
+```
+
+The subshell keeps the temporary location local to the test run. If a
+test leaves files behind, inspect the directory before removing them.
+
 For a quick runtime check:
 
 ```bash

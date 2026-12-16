@@ -3,6 +3,7 @@ use fluxheim_common::test_process::{TestBinary, self_command};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
+const FIFO_DEADLINE: Duration = Duration::from_secs(5);
 const CHILD_TEST: &str = "file::contract_tests::wasm_fifo_loader_child";
 const CHILD_ENV: &str = "FLUXHEIM_WASM_FIFO_TEST_CHILD";
 
@@ -24,6 +25,7 @@ fn wasm_fifo_loader_child() {
     let root = directory.path().canonicalize().unwrap();
     let plugin = root.join("plugin.wasm");
     make_fifo(&root);
+    let validation = Instant::now();
     let error = load_plugin_file(
         &plugin,
         std::slice::from_ref(&root),
@@ -42,6 +44,7 @@ fn wasm_fifo_loader_child() {
         Err(WasmPluginError::UnsafePath { .. })
     ));
 
+    let validation = validation.elapsed();
     fs::remove_file(&plugin).unwrap();
     let bytes = b"\0asm\x01\0\0\0";
     fs::write(&plugin, bytes).unwrap();
@@ -52,10 +55,15 @@ fn wasm_fifo_loader_child() {
     // an open-window test, not a scheduler-dependent public-loader race test.
     fs::remove_file(&plugin).unwrap();
     make_fifo(&root);
+    let open = Instant::now();
     assert!(matches!(
         open_plugin_file(&canonical, &plugin, &root),
         Err(WasmPluginError::UnsafePath { .. })
     ));
+    assert!(
+        validation.saturating_add(open.elapsed()) < FIFO_DEADLINE,
+        "the FIFO checks themselves must not wait for a writer"
+    );
     fs::remove_file(&plugin).unwrap();
     let target = root.join("other.wasm");
     fs::write(&target, bytes).unwrap();
@@ -101,7 +109,14 @@ fn wasm_fifo_is_rejected_without_a_writer_and_repaired_file_loads() {
         .spawn()
         .unwrap();
     let mut child = ChildGuard(child);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // macOS can delay the regular-file reopen after the FIFO checks finish.
+    // Keep a separate child watchdog in case the loader never returns.
+    let deadline = Instant::now()
+        + if cfg!(target_os = "macos") {
+            Duration::from_secs(30)
+        } else {
+            FIFO_DEADLINE
+        };
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             assert!(status.success(), "child did not reject the special file");
@@ -109,7 +124,7 @@ fn wasm_fifo_is_rejected_without_a_writer_and_repaired_file_loads() {
         }
         assert!(
             Instant::now() < deadline,
-            "loader did not finish without a FIFO writer"
+            "plugin file contract child did not finish"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

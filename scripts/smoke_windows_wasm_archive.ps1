@@ -289,6 +289,26 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw 'archived Windows Wasm configuration validation failed'
     }
+    # Check the ordinary drive form above. Run the actual plugin through
+    # canonical verbatim paths, retaining backslashes in TOML basic strings.
+    $relative = $pluginPath.Substring(0, 2) + 'irules-access-policy.wasm'
+    $invalidConfig = $config.Replace($pluginToml, $relative)
+    Set-Content -LiteralPath $configPath -Value $invalidConfig -Encoding utf8
+    $diagnostic = & $binary --config $configPath --validate-config 2>&1
+    if ($LASTEXITCODE -eq 0 -or ($diagnostic -join ' ') -notmatch 'path must be absolute') {
+        throw 'archived Windows Wasm must reject a drive-relative plugin path'
+    }
+    $verbatimRoot = ('\\?\' + $pluginRoot).Replace('\', '\\')
+    $verbatimPath = ('\\?\' + $pluginPath).Replace('\', '\\')
+    $canonical = $config.Replace($pluginToml, $verbatimPath).Replace($pluginRootToml, $verbatimRoot)
+    if (-not $canonical.Contains($verbatimRoot) -or -not $canonical.Contains($verbatimPath)) {
+        throw 'canonical Wasm smoke fixture did not replace both paths'
+    }
+    Set-Content -LiteralPath $configPath -Value $canonical -Encoding utf8
+    & $binary --config $configPath --validate-config
+    if ($LASTEXITCODE -ne 0) {
+        throw 'archived Windows Wasm canonical path validation failed'
+    }
     $process = Start-Process -FilePath $binary `
         -ArgumentList @('--config', $configPath) `
         -RedirectStandardOutput $stdoutPath `

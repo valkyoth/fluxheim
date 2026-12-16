@@ -137,6 +137,15 @@ waiting for a writer. On Windows, use a drive-based path such as
 share to a protected deployment directory before starting Fluxheim. UNC
 paths, device names, alternate streams and reparse points are not supported.
 
+On Windows, use the same path style for the approved root and the module.
+For example, set `plugin_roots = ['C:\ProgramData\Fluxheim\plugins']` in
+`[wasm]` and `path = 'C:\ProgramData\Fluxheim\plugins\access.wasm'` in the
+plugin entry. If your deployment tool returns canonical paths, use
+`plugin_roots = ['\\?\C:\ProgramData\Fluxheim\plugins']` with
+`path = '\\?\C:\ProgramData\Fluxheim\plugins\access.wasm'` instead. TOML
+single quotes preserve the backslashes. `C:access.wasm` is drive-relative
+and is not a valid absolute plugin path.
+
 If startup rejects a plugin, check the deployed file type, permissions, path
 and digest. Install the approved bytes as a regular file and retry startup.
 The loader checks the open file handle but does not impose a total disk I/O
