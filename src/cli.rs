@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 
 mod acme_init_commands;
 mod acme_init_issuer;
@@ -22,6 +22,9 @@ mod command_dispatch;
 mod command_options;
 mod crypto_commands;
 mod entrypoint;
+mod invocation;
+#[cfg(test)]
+mod invocation_tests;
 mod runtime_validation;
 #[cfg(test)]
 mod test_exports;
@@ -35,32 +38,7 @@ pub use runtime_validation::{validate_compiled_module_config, validate_runtime_c
 use test_exports::*;
 pub use tls_storage_check::check_tls_storage;
 
-#[derive(Debug, Parser)]
-#[command(version = env!("FLUXHEIM_VERSION"), about = "Fluxheim reverse proxy")]
-pub struct Cli {
-    /// Path to a Fluxheim TOML configuration file.
-    #[arg(short, long, env = "FLUXHEIM_CONFIG")]
-    pub config: Option<PathBuf>,
-
-    /// Validate configuration and print the resolved config.
-    #[arg(long)]
-    pub check_config: bool,
-
-    /// Validate configuration without printing the resolved config.
-    #[arg(long, conflicts_with = "check_config")]
-    pub validate_config: bool,
-
-    /// Validate TLS certificate/key files and ACME storage permissions.
-    #[arg(long)]
-    pub check_tls_storage: bool,
-
-    /// Classify whether OLD_CONFIG can be hot-reloaded into --config.
-    #[arg(long, value_name = "OLD_CONFIG", conflicts_with_all = ["check_config", "validate_config", "check_tls_storage"])]
-    pub reload_from: Option<PathBuf>,
-
-    #[command(subcommand)]
-    pub command: Option<CliCommand>,
-}
+pub use invocation::{Action, Cli, SnapshotCommand};
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
@@ -512,25 +490,6 @@ pub enum CliCommand {
 
         #[arg(long)]
         expect_serve_stale_while_revalidate: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum SnapshotCommand {
-    /// Show snapshot metadata and integrity status.
-    Show { id: String },
-    /// Show changed top-level configuration fields.
-    Diff { old: String, new: String },
-    /// Verify one snapshot's authenticated manifest.
-    Verify { id: String },
-    /// Check store structure, ancestry, integrity, and temporary files.
-    Doctor,
-    /// Safely remove old snapshots while retaining protected rollback ancestry.
-    Prune {
-        #[arg(long)]
-        keep: Option<usize>,
-        #[arg(long, value_name = "DAYS")]
-        older_than_days: Option<u64>,
     },
 }
 

@@ -64,14 +64,22 @@ prints a detailed Debug representation, including topology and configured
 values; it is not a sanitized export. Do not paste it into a public issue or
 retain it in unrestricted CI logs. Prefer quiet `--validate-config`.
 
-**Current limitation:** use exactly one top-level checking
-mode and no subcommand in that invocation. `--check-config` and
-`--validate-config` conflict, and `--reload-from` conflicts with the checking
-flags, but not all combinations are rejected. A subcommand takes precedence
-over checking flags: adding `--validate-config` before `snapshot` still creates
-a snapshot. It is **not a dry-run**. Combining `--validate-config` with
-`--check-tls-storage` silently skips the latter. the local follow-up is queued to make
-these combinations explicit errors before any operation.
+**Upgrading automation:** choose exactly one main action. Combining checks
+or mixing a check with a subcommand now fails during argument parsing, before
+Fluxheim loads the configuration, opens a store or contacts a service.
+`--validate-config snapshot` is an error, **not a dry-run**. Replace mixed
+invocations with separate commands and stop on the first failure:
+
+```sh
+set -e
+fluxheim --config candidate.toml --validate-config
+fluxheim --config candidate.toml --check-tls-storage
+fluxheim --config candidate.toml snapshot --store /var/lib/fluxheim/snapshots
+```
+
+Only the last line publishes a snapshot. Supply the store's integrity key
+when configured. Keep `--config` before the command and nested options on
+their own command. The standalone tester can still combine diagnostics.
 
 For reload classification:
 

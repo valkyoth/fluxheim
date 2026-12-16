@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 
 from smoke_log_file_rotation import fixture_parent, private_fixture
@@ -29,6 +30,73 @@ def documented_options(help_text, guide):
     options = set(re.findall(r"^\s+(?:-\w, )?(--[a-z][a-z0-9-]*)\b", help_text, re.M))
     assert options, "CLI help contained no options"
     assert not options - set(re.findall(r"--[a-z][a-z0-9-]*", guide)), "undocumented CLI option"
+
+
+def exclusive_actions(binary, root, source):
+    store = root / "snapshots"
+    env = {"FLUXHEIM_CONFIG": str(source), "FLUXHEIM_SNAPSHOT_STORE": str(store)}
+    checks = (("--validate-config",), ("--check-config",), ("--check-tls-storage",),
+              ("--reload-from", root / "never-read.toml"))
+
+    def rejected(*args):
+        output, error = invoke(binary, root, *args, environment=env, success=False)
+        assert not output and "choose only one" in error
+
+    for mode in checks:
+        rejected(*mode, "snapshot", "--message", "operation conflict")
+        for other in checks:
+            if mode != other:
+                rejected(*mode, *other)
+    assert not store.exists()
+    for _ in range(3):
+        invoke(binary, root, "snapshot", environment=env)
+    before = {p.relative_to(store): p.read_bytes() for p in store.rglob("*") if p.is_file()}
+    for mode in checks:
+        rejected(*mode, "rollback")
+        rejected(*mode, "snapshots", "prune", "--keep", "0")
+    invoke(binary, root, "snapshot", "--validate-config", environment=env, success=False)
+    assert before == {p.relative_to(store): p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+    with socket.socket() as service:
+        service.bind(("127.0.0.1", 0))
+        service.listen(1)
+        service.settimeout(0.1)
+        address = f"127.0.0.1:{service.getsockname()[1]}"
+        acme = root / "acme.toml"
+        acme.write_text(f'''[tls]
+enabled = true
+[tls.acme]
+enabled = true
+storage = "ca-store"
+contact_email = "ops@example.test"
+default_issuer = "fixture"
+[[tls.acme.issuers]]
+name = "fixture"
+directory_url = "https://{address}/directory"
+terms_of_service_agreed = true
+terms_of_service_url = "https://{address}/terms"
+[[vhosts]]
+name = "fixture"
+hosts = ["app.example.test"]
+[vhosts.tls]
+enabled = true
+[vhosts.tls.acme]
+enabled = true
+''')
+        for mode in checks:
+            rejected("--config", acme, *mode, "acme-renew", "--force-renew")
+            rejected(*mode, "acme-init", "letsencrypt", "--non-interactive", "--no-systemd",
+                     "--output", "init.toml", "--storage", "ca-store", "--secrets-dir", "secrets")
+            rejected(*mode, "cache-warm", "--listen", address, "--path", "/")
+        try:
+            connection, _ = service.accept()
+        except TimeoutError:
+            pass
+        else:
+            connection.close()
+            raise AssertionError("a rejected action connected to the fixture")
+        for path in ("init.toml", "ca-store", "secrets"):
+            assert not (root / path).exists()
 
 
 def run(binary, tester):
@@ -89,13 +157,7 @@ snapshot_store = "report-snapshots"
         assert "native-runtime-launch-plan-error\tduplicate-listener\t" in output
         assert "config tester: ok" in output
 
-        # Characterize documented contract until the separate correction is implemented.
-        store = root / "snapshots"
-        output, _ = invoke(binary, root, "--config", source, "--validate-config",
-                           "snapshot", "--store", store, "--message", "isolated CLI contract")
-        assert "snapshot:" in output and (store / "current").is_file()
-        output, _ = invoke(binary, root, "--config", source, "--validate-config", "--check-tls-storage")
-        assert "TLS storage check passed" not in output
+        exclusive_actions(binary, root, source)
 
         # documented contract: the legacy filter differs by scope and is not the PHP artifact.
         _, error = invoke(tester, root, "--config", source, "--profile", "web-php", success=False)

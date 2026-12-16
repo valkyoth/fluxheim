@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- The main CLI now rejects mixed actions before execution. Run configuration
+  checks, TLS storage checks, reload classification and subcommands separately.
+
 - Self-healing reloads allow one candidate at a time. Repeating the same
   selected candidate preserves the original deadline and health counts;
   another candidate must wait for confirmation or rollback.
