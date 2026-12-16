@@ -56,7 +56,8 @@ def server(binary, root, source, public, *, rejection=None, mask=-1, expected_bo
                 assert child.wait(timeout=15) != 0, "invalid startup unexpectedly accepted"
                 assert rejection in log.read_bytes(), "unexpected startup failure"
             else:
-                assert request(public, "/", starting=child)[2] == expected_body
+                allowed = expected_body if isinstance(expected_body, tuple) else (expected_body,)
+                assert request(public, "/", starting=child)[2] in allowed
             yield
         finally:
             if child.poll() is None:

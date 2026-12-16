@@ -21,8 +21,10 @@ impl SnapshotStore {
                     .as_deref()
                     .ok_or_else(inconsistent)?;
                 let target = pending.target_snapshot.as_str();
+                let retrying_publication = pending.rollback_attempts > 0
+                    && state.runtime_snapshot.as_deref() == Some(previous);
                 if !running.admin.self_healing.enabled
-                    || state.runtime_snapshot.as_deref() != Some(target)
+                    || (state.runtime_snapshot.as_deref() != Some(target) && !retrying_publication)
                     || state.known_good_snapshot.as_deref() != Some(previous)
                     || target == previous
                 {
@@ -39,7 +41,9 @@ impl SnapshotStore {
                 {
                     self.load_snapshot_config_bytes(id)?;
                 }
-                if &candidate.config != running {
+                if &candidate.config != running
+                    || (retrying_publication && &baseline.config == running)
+                {
                     if &baseline.config != running {
                         return Err(inconsistent());
                     }
@@ -47,6 +51,10 @@ impl SnapshotStore {
                     // Leave the independently selected CLI pointer untouched.
                     state.complete_rollback(previous.to_owned());
                     restored_previous = true;
+                } else if retrying_publication {
+                    // This process actually started on the candidate again.
+                    // Keep the failed rollback pending for the watchdog.
+                    state.runtime_snapshot = Some(target.to_owned());
                 }
             } else {
                 // Check only the bounded set of recorded references, never

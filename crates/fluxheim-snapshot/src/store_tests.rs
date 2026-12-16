@@ -45,7 +45,7 @@ mod tests {
             state.pending_validation,
             Some(PendingValidation {
                 target_snapshot: "candidate".to_owned(),
-                previous_snapshot: Some("old".to_owned()),
+                previous_snapshot: Some("known".to_owned()),
                 impact: "snapshot".to_owned(),
                 expires_unix_secs: 130,
                 successful_checks: 0,

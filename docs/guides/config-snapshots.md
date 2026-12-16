@@ -72,16 +72,28 @@ an invitation to guess. Comparison covers settings, **not** the contents of
 files at unchanged paths, DNS answers or external applications. Check those
 separately. Without an integrity key the store remains unauthenticated.
 
-**Current limitation:** reloading while validation is pending replaces
-that validation. Repeating the same reload resets health counters/window and
-makes the candidate its own rollback target. Loading a further candidate can
-make the previous **unconfirmed** candidate the rollback target; recovery then
-labels it known-good. Serialize deployments, finish confirmation or explicit
-rollback before another reload, and never blindly retry after a timeout.
+### One Candidate At A Time
 
-These are confirmed gaps queued for correction. The conservative workflow below
-avoids the reproduced sequential cases, but is not a concurrency/crash-atomicity
-guarantee or a substitute for the fixes.
+With self-healing enabled, suppose A is confirmed and B is under validation.
+Fluxheim saves the rollback plan before switching traffic. If building the new
+router fails it keeps serving A and attempts to restore A's recovery record.
+
+| Request while B is pending | Outcome |
+| --- | --- |
+| Reload B again, with the same ID and verified contents | 200, `unchanged: true`, `live_apply: false`. No new generation, timer, evidence reset or change to A. |
+| Publish C or perform pointer-only rollback | Changes the selection, not the running candidate or its deadline. |
+| Reload C, or request live rollback to B or C | 409 `snapshot_validation_pending`. B continues serving and A remains the rollback target. |
+| Live rollback explicitly to A or report failure | Restore the confirmed baseline. On success the selection also moves to A. |
+| Confirm B or meet the health threshold | B becomes known-good. A **later** candidate can roll back to B. |
+
+Snapshot changes and automatic recovery use one nonblocking transition at a
+time. A competing operation may return 409 `snapshot_transition_in_progress`;
+read status again before deciding whether to retry. Check the pending target,
+especially before sending health or confirmation requests. A report refers
+to the candidate pending **when processed**, not the previous request's ID.
+Use one deployment controller and do not send late observations for older
+versions. A 500 with `operation_may_have_completed: true` calls for checking
+both live traffic and stored state, not blind retries.
 
 ## Controlled Change Workflow
 
@@ -657,9 +669,12 @@ not perform an application, origin or collector probe themselves.
 Pending validation fails closed and is persisted in `self-healing.toml`,
 including health counters and failed rollback attempts. If the validation
 window expires before confirmation, the native watchdog retries its recorded
-rollback target without waiting for operator traffic. A rollback decision
-does not consume pending state; only successful runtime application plus a
-durable current-pointer update clears it.
+rollback target without waiting for operator traffic. A failed rollback is
+itself a reason to retry even before the deadline. The live rollback path
+clears pending state after router, pointer and recovery-state updates succeed.
+If only bookkeeping failed, the watchdog retries it without reapplying the
+same verified baseline. Starting directly on the confirmed source is also a
+recovery path, as described above.
 
 Startup reconciles the running configuration as described above, then converts
 any remaining Unix expiry to a monotonic deadline, capped at the configured

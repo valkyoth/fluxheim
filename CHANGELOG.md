@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Self-healing reloads allow one candidate at a time. Repeating the same
+  selected candidate preserves the original deadline and health counts;
+  another candidate must wait for confirmation or rollback.
+
 - Admin startup now checks recorded snapshot identities against the running
   configuration. With self-healing enabled, capture a baseline over HTTP before
   reloading an unbound deployment. Review [restart recovery](docs/guides/config-snapshots.md)

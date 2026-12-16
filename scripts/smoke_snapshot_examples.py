@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import tomllib
 
 from smoke_admin_examples import CONTROL, EXAMPLE, OBSERVER, request, server
@@ -152,6 +153,26 @@ def run(binary):
     access_context_reload(binary)
     reconcile_restart(binary)
     with private_fixture(fixture_parent(False)) as root:
+        source, public, admin = prepare(root, window=3)
+        with server(binary, root, source, public):
+            baseline = action(admin, "snapshot", expected=201)["snapshot"]
+            publish(binary, root, "candidate.toml")
+            action(admin, "reload")
+            state = tomllib.loads((root / "snapshots/self-healing.toml").read_text())
+            expiry = tomllib.loads(state["state_toml"])["pending_validation"]["expires_unix_secs"]
+        wait_for(lambda: time.time() >= expiry)
+        with server(binary, root, (root / "candidate.toml").read_text(), public,
+                    expected_body=(b"candidate", b"ready")):
+            # Only data-plane requests: expiry must be driven by the watchdog.
+            wait_for(lambda: request(public, "/")[2] == b"ready" and stored_id(root) == baseline)
+            def rollback_saved():
+                state = tomllib.loads((root / "snapshots/self-healing.toml").read_text())
+                recorded = tomllib.loads(state["state_toml"])
+                return "pending_validation" not in recorded and recorded["runtime_snapshot"] == baseline
+
+            wait_for(rollback_saved)
+    print("snapshot guide: deadline elapsed during shutdown, automatic rollback after restart passed")
+    with private_fixture(fixture_parent(False)) as root:
         source, public, admin = prepare(root)
         cli(binary, root, "--config", root / "baseline.toml", "--validate-config")
         impact = cli(binary, root, "--reload-from", root / "baseline.toml", "--config", root / "candidate.toml")
@@ -183,20 +204,27 @@ def run(binary):
             candidate = publish(binary, root, "candidate.toml")
             action(admin, "reload")
             assert action(admin, "self-heal/report?health=ok")["action"] == "recorded"
-            action(admin, "reload")
             pending = action(admin, "status", method="GET")["pending_validation"]
-            # documented contract: same-candidate retry resets evidence and targets itself.
-            assert pending["previous_snapshot"] == candidate
-            assert pending["successful_checks"] == 0
+            generation = action(admin, "operational-status", method="GET")["configuration"]["generation"]
+            before = (root / "snapshots/self-healing.toml").read_bytes()
+            retry = action(admin, "reload")
+            assert retry["unchanged"] and not retry["live_apply"]
+            assert pending["previous_snapshot"] == baseline and pending["successful_checks"] == 1
+            assert action(admin, "status", method="GET")["pending_validation"] == pending
             third = publish(binary, root, "third.toml")
-            action(admin, "reload")
-            pending = action(admin, "status", method="GET")["pending_validation"]
-            assert pending["target_snapshot"] == third and pending["previous_snapshot"] == candidate
-            assert request(public, "/")[2] == b"third"
-            action(admin, "self-heal/fail")
-            assert request(public, "/")[2] == b"candidate"
+            assert action(admin, "reload", expected=409)["error"] == "snapshot_validation_pending"
+            for rejected in (candidate, third):
+                action(admin, f"rollback?live=true&to={rejected}", expected=409)
             status = action(admin, "status", method="GET")
-            assert status["known_good_snapshot"] == candidate and status["pending_validation"] is None
+            assert status["snapshot_current"] == third and status["runtime_snapshot"] == candidate
+            assert status["known_good_snapshot"] == baseline and status["pending_validation"] == pending
+            assert action(admin, "operational-status", method="GET")["configuration"]["generation"] == generation
+            assert (root / "snapshots/self-healing.toml").read_bytes() == before
+            assert request(public, "/")[2] == b"candidate"
+            assert action(admin, "self-heal/fail")["rollback_target"] == baseline
+            assert request(public, "/")[2] == b"ready"
+            status = action(admin, "status", method="GET")
+            assert status["known_good_snapshot"] == baseline and status["pending_validation"] is None
 
             action(admin, f"rollback?live=true&to={baseline}")
             cli(binary, root, "rollback", *store_args(root), "--to", candidate)
@@ -258,7 +286,16 @@ def run(binary):
                 return state.get("known_good_snapshot") == baseline and "pending_validation" not in state
 
             wait_for(recovered)
-            assert action(admin, "status", method="GET")["pending_validation"] is None
+
+            def watchdog_finished():
+                # The durable update precedes release of the watchdog's guard.
+                code, _, body = request(admin, "/_fluxheim/status", CONTROL)
+                if code == 409 and json.loads(body)["error"] == "snapshot_transition_in_progress":
+                    return False
+                assert code == 200 and json.loads(body)["pending_validation"] is None
+                return True
+
+            wait_for(watchdog_finished)
             assert "healthy: true" in cli(binary, root, "snapshots", *store_args(root), "doctor")
     print("snapshot guide: capture/publish/apply/confirm/pointer-only/restart/watchdog checks passed")
 

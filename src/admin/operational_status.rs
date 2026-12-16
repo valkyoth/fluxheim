@@ -153,6 +153,7 @@ impl AdminApp {
 
     fn recovery_status(&self) -> Option<&'static str> {
         // Nonblocking, fixed-size reads. Never clone snapshot IDs or pending errors.
+        let _read = self.snapshot_transition.try_read().ok()?;
         let deadline = *self.validation_deadline.try_lock().ok()?;
         let state = self.state.try_lock().ok()?;
         let Some(pending) = &state.pending_validation else {

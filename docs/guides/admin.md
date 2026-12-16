@@ -382,6 +382,7 @@ limits. These bounds are not a promise that every long request reaches routing.
 | 403 | Observer outside its exact endpoint, or missing/invalid/denied certificate assertion |
 | 429 | Direct-peer/global authentication failure policy; changing endpoint does not evade it |
 | 400 | Endpoint parameters, operational query prohibition, unavailable snapshot or unsupported live change |
+| 409 | Check for a snapshot transition in progress, an unbound baseline, pending validation or a restart-required change before retrying |
 | 404/405 | Exact path and method; Unix socket is read-only |
 | 503 | Operational collection busy or audit admission unavailable; inspect bounded response and local diagnostics |
 | Mutation error after work began | Do not blindly retry; inspect state because the operation may already have completed |

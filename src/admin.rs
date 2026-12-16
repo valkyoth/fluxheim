@@ -46,9 +46,12 @@ mod operational_events;
 mod operational_inventory;
 mod operational_status;
 mod operational_telemetry;
+#[cfg(unix)]
+mod ops_socket;
 mod request_router;
 mod snapshot_identity;
 mod snapshot_runtime;
+mod snapshot_transition;
 
 const MAX_ADMIN_PATH_BYTES: usize = 2048;
 const MAX_ADMIN_QUERY_BYTES: usize = 16 * 1024;
@@ -95,6 +98,7 @@ pub struct AdminApp {
     min_successful_checks: usize,
     max_error_rate_per_mille: u16,
     state: Arc<Mutex<SnapshotRuntimeState>>,
+    snapshot_transition: Arc<std::sync::RwLock<()>>,
     validation_deadline: Arc<Mutex<Option<Instant>>>,
     auth_throttle: AdminAuthThrottle,
     operational: Arc<operational_status::Operational>,
@@ -207,6 +211,7 @@ impl AdminApp {
             min_successful_checks: config.admin.self_healing.min_successful_checks,
             max_error_rate_per_mille: config.admin.self_healing.max_error_rate_per_mille,
             state: Arc::new(Mutex::new(runtime_state)),
+            snapshot_transition: Default::default(),
             validation_deadline: Arc::new(Mutex::new(validation_deadline)),
             auth_throttle: AdminAuthThrottle::new(config.admin.auth_throttle),
         };
@@ -222,6 +227,9 @@ impl AdminApp {
     }
 
     fn status_response(&self) -> AdminResponse {
+        let Ok(_read) = self.snapshot_transition.try_read() else {
+            return snapshot_transition::busy();
+        };
         let current = match self.store.current_id() {
             Ok(current) => current,
             Err(error) => return internal_error_response(&error),
@@ -467,6 +475,8 @@ mod tests {
     mod self_heal_rollback;
     #[path = "admin_tests_snapshot.rs"]
     mod snapshot;
+    #[path = "admin_tests_snapshot_transition.rs"]
+    mod snapshot_transition;
     #[path = "admin_tests_status_limits.rs"]
     mod status_limits;
 }

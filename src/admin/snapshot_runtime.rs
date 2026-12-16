@@ -34,6 +34,12 @@ impl AdminApp {
             Ok(verified) => verified,
             Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
         };
+        if let Some(pending) = self.pending_validation() {
+            if pending.previous_snapshot.as_ref() != Some(&verified.snapshot.id) {
+                return error_response(StatusCode::CONFLICT, "snapshot_validation_pending");
+            }
+            return self.rollback_pending_validation(&pending, "manual");
+        }
         let snapshot = verified.snapshot;
         let impact =
             match self.apply_snapshot(&snapshot, verified.config, SnapshotApplyMode::Rollback) {
@@ -41,7 +47,7 @@ impl AdminApp {
                 Err(response) => return response,
             };
         if let Err(error) = self.store.set_current_snapshot(&snapshot.id) {
-            return internal_error_response(&error);
+            return snapshot_transition::uncertain(&error);
         }
 
         json_response_value(
@@ -75,6 +81,9 @@ impl AdminApp {
             Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
         };
         let snapshot = verified.snapshot;
+        if let Some(response) = self.repeat_or_conflict(&snapshot, &verified.config) {
+            return response;
+        }
         let impact =
             match self.apply_snapshot(&snapshot, verified.config, SnapshotApplyMode::Reload) {
                 Ok(impact) => impact,
@@ -117,22 +126,27 @@ impl AdminApp {
 
         self.check_baseline(mode, &old_config)?;
 
-        if let Err(error) = self.reload_proxy_from_config(&new_config) {
+        let validating = mode == SnapshotApplyMode::Reload && self.self_healing_enabled;
+        if validating {
+            self.activate_candidate(&snapshot.id, impact.kind(), &new_config)?;
+        } else if let Err(error) = self.reload_proxy_from_config(&new_config) {
             return Err(internal_error_response(&error));
         }
         self.current_config.store(Arc::new(new_config));
         self.operational.publish(&self.current_config.load());
 
         let impact = impact.kind().to_owned();
-        if mode != SnapshotApplyMode::SelfHealRollback {
+        if !validating && mode != SnapshotApplyMode::SelfHealRollback {
             self.record_applied_snapshot(snapshot.id.clone(), impact.clone(), mode)
-                .map_err(|error| internal_error_response(&error))?;
+                .map_err(|error| snapshot_transition::uncertain(&error))?;
         }
 
         Ok(impact)
     }
 
     pub(super) fn reload_proxy_from_config(&self, new_config: &Config) -> io::Result<()> {
+        #[cfg(test)]
+        snapshot_transition::fixture::before_apply()?;
         match tokio::runtime::Handle::try_current() {
             Ok(handle)
                 if matches!(
@@ -154,14 +168,12 @@ impl AdminApp {
             return error_response(StatusCode::BAD_REQUEST, "self-healing is disabled");
         }
 
-        let mut state = self.lock_runtime_state();
+        let mut state = self.runtime_state();
         let Some(snapshot) = state.confirm_pending_validation() else {
             return error_response(StatusCode::BAD_REQUEST, "no pending validation");
         };
-        drop(state);
-        self.set_validation_deadline(None);
-        if let Err(error) = self.persist_runtime_state() {
-            return internal_error_response(&error);
+        if let Err(response) = self.persist_progress(state) {
+            return response;
         }
 
         json_response_value(
@@ -199,18 +211,19 @@ impl AdminApp {
             );
         };
 
-        let outcome = {
-            self.lock_runtime_state().record_health_signal(
-                healthy,
-                self.min_successful_checks,
-                self.max_error_rate_per_mille,
-            )
-        };
-        if matches!(outcome, SnapshotHealthSignalOutcome::Confirm { .. }) {
-            self.set_validation_deadline(None);
-        }
-        if let Err(error) = self.persist_runtime_state() {
-            return internal_error_response(&error);
+        let mut state = self.runtime_state();
+        let outcome = state.record_health_signal(
+            healthy,
+            self.min_successful_checks,
+            self.max_error_rate_per_mille,
+        );
+        if !matches!(outcome, SnapshotHealthSignalOutcome::NoPendingValidation)
+            && let Err(response) = self.persist_progress(state.clone())
+        {
+            if !healthy {
+                *self.lock_runtime_state() = state;
+            }
+            return response;
         }
         match outcome {
             SnapshotHealthSignalOutcome::NoPendingValidation => {
@@ -244,7 +257,7 @@ impl AdminApp {
         }
     }
 
-    pub(super) fn enforce_self_healing_deadline(&self) -> Option<AdminResponse> {
+    pub(super) fn enforce_deadline_locked(&self) -> Option<AdminResponse> {
         if !self.self_healing_enabled {
             return None;
         }
@@ -298,6 +311,15 @@ impl AdminApp {
             self.record_failed_rollback(pending);
             return error_response(StatusCode::BAD_REQUEST, "no previous known-good snapshot");
         };
+        let state = self.runtime_state();
+        if target == pending.target_snapshot || state.known_good_snapshot.as_deref() != Some(target)
+        {
+            self.record_failed_rollback(pending);
+            return error_response(
+                StatusCode::CONFLICT,
+                "rollback target is not the confirmed baseline",
+            );
+        }
         let verified = match self.store.rollback_candidate(Some(target)) {
             Ok(verified) => verified,
             Err(error) => {
@@ -306,26 +328,33 @@ impl AdminApp {
             }
         };
         let snapshot = verified.snapshot;
-        let impact = match self.apply_snapshot(
-            &snapshot,
-            verified.config,
-            SnapshotApplyMode::SelfHealRollback,
-        ) {
-            Ok(impact) => impact,
-            Err(response) => {
-                self.record_failed_rollback(pending);
-                return response;
+        let impact = if state.runtime_snapshot.as_deref() == Some(target)
+            && self.current_config.load().as_ref() == &verified.config
+        {
+            "noop".to_owned()
+        } else {
+            match self.apply_snapshot(
+                &snapshot,
+                verified.config,
+                SnapshotApplyMode::SelfHealRollback,
+            ) {
+                Ok(impact) => impact,
+                Err(response) => {
+                    self.record_failed_rollback(pending);
+                    return response;
+                }
             }
         };
+        self.lock_runtime_state().runtime_snapshot = Some(snapshot.id.clone());
         if let Err(error) = self.store.set_current_snapshot(&snapshot.id) {
             self.record_failed_rollback(pending);
-            return internal_error_response(&error);
+            return snapshot_transition::uncertain(&error);
         }
-        self.lock_runtime_state()
-            .complete_rollback(snapshot.id.clone());
-        self.set_validation_deadline(None);
-        if let Err(error) = self.persist_runtime_state() {
-            return internal_error_response(&error);
+        let mut completed = self.runtime_state();
+        completed.complete_rollback(snapshot.id.clone());
+        if let Err(response) = self.persist_progress(completed) {
+            self.record_failed_rollback(pending);
+            return response;
         }
 
         json_response_value(
@@ -355,12 +384,7 @@ impl AdminApp {
             self.validation_window_secs,
             unix_secs(),
         );
-        let pending = self.lock_runtime_state().pending_validation.is_some();
-        self.set_validation_deadline(
-            pending.then(|| {
-                std::time::Instant::now() + Duration::from_secs(self.validation_window_secs)
-            }),
-        );
+        self.set_validation_deadline(None);
         self.persist_runtime_state()
     }
 
@@ -389,7 +413,7 @@ impl AdminApp {
         }
     }
 
-    fn validation_expired(&self) -> bool {
+    pub(super) fn validation_expired(&self) -> bool {
         let deadline = self.lock_validation_deadline();
         match *deadline {
             Some(deadline) => std::time::Instant::now() >= deadline,
@@ -401,7 +425,7 @@ impl AdminApp {
         }
     }
 
-    fn set_validation_deadline(&self, deadline: Option<std::time::Instant>) {
+    pub(super) fn set_validation_deadline(&self, deadline: Option<std::time::Instant>) {
         *self.lock_validation_deadline() = deadline;
     }
 

@@ -18,14 +18,16 @@ impl SnapshotRuntimeState {
         validation_window_secs: u64,
         now_unix_secs: u64,
     ) {
-        let previous = self.runtime_snapshot.clone();
+        if mode == SnapshotApplyMode::Reload && self.pending_validation.is_some() {
+            return;
+        }
         self.runtime_snapshot = Some(snapshot.clone());
 
         match mode {
             SnapshotApplyMode::Reload if self_healing_enabled => {
                 self.pending_validation = Some(PendingValidation {
                     target_snapshot: snapshot,
-                    previous_snapshot: previous.or_else(|| self.known_good_snapshot.clone()),
+                    previous_snapshot: self.known_good_snapshot.clone(),
                     impact,
                     expires_unix_secs: now_unix_secs.saturating_add(validation_window_secs),
                     successful_checks: 0,
@@ -107,7 +109,9 @@ impl SnapshotRuntimeState {
     ) -> Option<(PendingValidation, SnapshotRollbackReason)> {
         let pending = self.pending_validation.as_ref()?;
         let metrics = pending.metrics();
-        let reason = if metrics.failed_checks > 0
+        let reason = if pending.rollback_attempts > 0 || pending.last_rollback_failure.is_some() {
+            SnapshotRollbackReason::Retry
+        } else if metrics.failed_checks > 0
             && metrics.error_rate_per_mille() > u64::from(max_error_rate_per_mille)
         {
             SnapshotRollbackReason::ErrorRate
@@ -197,6 +201,7 @@ pub enum SnapshotHealthSignalOutcome {
 pub enum SnapshotRollbackReason {
     ErrorRate,
     Expired,
+    Retry,
 }
 
 impl SnapshotRollbackReason {
@@ -204,6 +209,7 @@ impl SnapshotRollbackReason {
         match self {
             Self::ErrorRate => "error-rate",
             Self::Expired => "expired",
+            Self::Retry => "retry",
         }
     }
 }
