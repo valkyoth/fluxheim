@@ -191,7 +191,22 @@ fn native_metrics_app_loads_bearer_token_from_config_file() {
     init().unwrap();
 
     let token_file = unique_temp_path("native-metrics-token-file");
-    std::fs::write(&token_file, "metrics-file-secret\n").unwrap();
+    {
+        use std::io::Write;
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&token_file)
+                .unwrap()
+        };
+        #[cfg(windows)]
+        let mut file = fluxheim_config::fs_trust::create_confidential_file(&token_file).unwrap();
+        file.write_all(b"metrics-file-secret\n").unwrap();
+    }
     let config = crate::config::MetricsConfig {
         token_file: Some(token_file.clone()),
         ..crate::config::MetricsConfig::default()
