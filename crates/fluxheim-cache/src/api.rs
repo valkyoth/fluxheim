@@ -70,6 +70,17 @@ pub struct CacheActivityStats {
     pub purges: u64,
 }
 
+impl CacheActivityStats {
+    pub fn accumulate(&mut self, other: Self) {
+        self.hits = self.hits.saturating_add(other.hits);
+        self.misses = self.misses.saturating_add(other.misses);
+        self.stores = self.stores.saturating_add(other.stores);
+        self.store_refusals = self.store_refusals.saturating_add(other.store_refusals);
+        self.evictions = self.evictions.saturating_add(other.evictions);
+        self.purges = self.purges.saturating_add(other.purges);
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct MemoryCacheStats {
     pub entries: u64,

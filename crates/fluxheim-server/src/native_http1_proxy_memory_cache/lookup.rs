@@ -59,16 +59,19 @@ impl NativeProxyMemoryCache {
             }
             // One disk read/retry window supplies fresh, stale and validator
             // classification. Saturation is terminal, not another read phase.
-            disk_entry = match self.disk_entry(&key, request).await {
-                Ok(entry) => entry,
-                Err(error) => {
-                    disk_error = Some(error);
-                    None
+            match self.disk_entry(&key, request).await {
+                Ok(mut entry) => {
+                    if let Some(hit) = self.fresh_disk_entry(&key, request, entry.as_mut()) {
+                        self.record_operation_duration(
+                            "hit",
+                            "lookup",
+                            lookup_started_at.elapsed(),
+                        );
+                        return NativeProxyCacheLookup::Hit { entry: hit, range };
+                    }
+                    disk_entry = entry.map(|hit| hit.entry);
                 }
-            };
-            if let Some(hit) = self.fresh_disk_entry(&key, request, disk_entry.clone()) {
-                self.record_operation_duration("hit", "lookup", lookup_started_at.elapsed());
-                return NativeProxyCacheLookup::Hit { entry: hit, range };
+                Err(error) => disk_error = Some(error),
             }
         }
         let range_key =
@@ -183,6 +186,19 @@ impl NativeProxyMemoryCache {
     }
 
     fn get_memory_fresh(
+        &self,
+        key: &str,
+        request: &NativeHttp1Request,
+    ) -> Option<NativeMemoryCacheEntry> {
+        let entry = self.find_memory_fresh(key, request);
+        if self.memory_enabled() {
+            self.activity
+                .lookup(crate::native_cache_activity::Tier::Memory, entry.is_some());
+        }
+        entry
+    }
+
+    fn find_memory_fresh(
         &self,
         key: &str,
         request: &NativeHttp1Request,

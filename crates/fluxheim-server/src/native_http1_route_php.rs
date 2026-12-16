@@ -62,6 +62,12 @@ struct NativePhpErrorPage {
 }
 
 impl NativePhpFpmRoute {
+    pub(crate) fn report_cache(&self, stats: &mut crate::NativeCacheScopeStats, reset: bool) {
+        if let Some(cache) = self.cache.as_deref() {
+            stats.record_proxy(cache, reset);
+        }
+    }
+
     pub(crate) fn error_webs(&mut self) -> impl Iterator<Item = &mut NativeHttp1StaticWeb> {
         self.error_pages.iter_mut().map(|page| &mut page.web)
     }

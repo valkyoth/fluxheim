@@ -13,7 +13,7 @@ import time
 
 from smoke_admin_examples import request as admin_request
 from smoke_cache_examples import BODY, ROOT, origin_server, replace_once, request, running, wait_for_storage_index
-from smoke_cache_operations import configuration
+from smoke_cache_operations import api, configuration
 from smoke_log_file_rotation import private_fixture, protect_directory
 from smoke_operational_events import port
 
@@ -144,9 +144,28 @@ def run_case(parent, backend, memory, encrypted):
                     time.sleep(0.05)
             assert request(public) == "MISS"
             assert request(public) == "HIT"
+            previous = api(admin, "GET", "status", token)
+            assert previous["totals"]["activity"]["hits"] == 1
+            assert previous["totals"]["disk_entries"] == 1
             publish(root, "candidate.toml")
             action(admin, token, "reload", expected=500 if encrypted else 200)
+            current = api(admin, "GET", "status", token)
+            if encrypted:
+                # A rejected candidate must not disturb the serving interval.
+                assert current == previous
+            else:
+                assert current["totals"]["activity"]["requests"] == 0
+                assert current["totals"]["disk_entries"] == 1
+                assert current["totals"]["memory_entries"] == 0
             assert request(public) == "HIT"
+            resumed = api(admin, "GET", "status", token)["vhosts"][0]
+            if not encrypted:
+                assert resumed["disk"]["activity"]["hits"] == 1
+                if memory:
+                    assert resumed["memory"]["activity"]["misses"] == 1
+                    assert resumed["memory"]["activity"]["stores"] == 1
+                    assert resumed["memory"]["entries"] == 1
+                    assert resumed["memory"]["purge_index_entries"] == 1
             before = action(admin, token, "status", method="GET")["runtime_snapshot"]
             context_change = source + '\n[vhosts.headers.request]\nenabled = true\n[vhosts.headers.request.set]\nx-tenant = "new-tenant"\n'
             (root / "context.toml").write_text(context_change, encoding="utf-8")
@@ -208,6 +227,15 @@ def run_case(parent, backend, memory, encrypted):
         with running(config, public):
             assert cached_content_type(public) is None
             assert count("/asset.css") == 2
+            if memory:
+                # The disk hit populated memory, including the original purge tag.
+                resumed = api(admin, "GET", "status", token)["vhosts"][0]
+                assert resumed["memory"]["entries"] == resumed["memory"]["purge_index_entries"] == 1
+                removed = api(admin, "POST", "purge-tag?vhost=assets&cache_tag=guide", token)
+                assert removed["memory_purged"] == 1 and removed["disk_purged"] >= 1, removed
+                current = api(admin, "GET", "status", token)["vhosts"][0]
+                assert current["memory"]["entries"] == current["disk"]["entries"] == 0
+                assert current["memory"]["activity"]["purges"] == 1
         with origin_server() as (replacement, replacement_count):
             changed = source.replace(f"127.0.0.1:{origin}", f"127.0.0.1:{replacement}")
             assert changed != source, "replacement origin was not configured"

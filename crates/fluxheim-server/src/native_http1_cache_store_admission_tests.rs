@@ -56,11 +56,23 @@ fn impossible_bin_store_preserves_objects_accounting_and_restart() {
         too_large.body_sha256 = Arc::new(native_cache_body_sha256(&too_large.body));
         too_large.content_length = Some(4096);
         // A permitted body alone fills a bin; serialized/encrypted overhead does not fit.
+        let activity = crate::native_cache_activity::CacheActivity::new(
+            Arc::from("admission"),
+            None,
+            Some(&cache),
+        );
         for key in ["new-key", keys[0].as_str()] {
-            cache.store(disk_cache_store_key(key), &too_large).unwrap();
+            cache
+                .store_reported(disk_cache_store_key(key), &too_large, Some(&activity))
+                .unwrap();
         }
         // The guard also includes response headers, not only body length.
         let mut headers_too_large = disk_cache_entry(b"small");
+        let stats = activity.snapshot(Some(&cache), false).1;
+        assert_eq!(
+            (stats.stores, stats.store_refusals, stats.evictions),
+            (0, 2, 0)
+        );
         headers_too_large
             .headers
             .push(("x-large".into(), "x".repeat(4096)));
@@ -113,6 +125,35 @@ fn encoded_object_exactly_one_bin_is_admitted() {
         assert_eq!(cache.stats().entries, 1);
         assert_eq!(cache.stats().size_bytes, encoded_size);
         assert_eq!(&*cache.get_combined("key").unwrap().body, b"boundary");
+        let activity = crate::native_cache_activity::CacheActivity::new(
+            Arc::from("capacity"),
+            None,
+            Some(&cache),
+        );
+        cache
+            .store_reported(disk_cache_store_key("key"), &entry, Some(&activity))
+            .unwrap();
+        assert_eq!(activity.snapshot(Some(&cache), false).1.evictions, 0);
+        cache
+            .store_reported(disk_cache_store_key("new"), &entry, Some(&activity))
+            .unwrap();
+        assert!(cache.get_combined("key").is_none());
+        assert_eq!(&*cache.get_combined("new").unwrap().body, b"boundary");
+        let stats = activity.snapshot(Some(&cache), false).1;
+        assert_eq!(
+            (stats.stores, stats.store_refusals, stats.evictions),
+            (2, 0, 1)
+        );
+        let guard = cache.try_lock_key_mutation("new").unwrap();
+        cache
+            .store_reported(disk_cache_store_key("new"), &entry, Some(&activity))
+            .unwrap();
+        drop(guard);
+        let stats = activity.snapshot(Some(&cache), false).1;
+        assert_eq!(
+            (stats.stores, stats.store_refusals, stats.evictions),
+            (2, 1, 1)
+        );
     }
 }
 
@@ -136,7 +177,7 @@ fn rejected_read_validation_does_not_wait_or_remove_a_new_generation() {
             .unwrap();
         let old = cache.with_state(|state| state.objects["key"].clone());
         let guard = cache.try_lock_key_read("key").unwrap();
-        let result = cache.lookup_combined_map::<()>("key", |_| None);
+        let result = cache.lookup_combined_map::<()>("key", |_, _| None);
         drop(guard);
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         assert_eq!(cache.stats().entries, 1);
@@ -147,7 +188,7 @@ fn rejected_read_validation_does_not_wait_or_remove_a_new_generation() {
         assert_eq!(&*cache.get_combined("key").unwrap().body, b"new");
         assert!(
             cache
-                .lookup_combined_map::<()>("key", |_| None)
+                .lookup_combined_map::<()>("key", |_, _| None)
                 .unwrap()
                 .is_none()
         );

@@ -84,6 +84,7 @@ pub struct NativeHttp1StaticWeb {
 
 #[derive(Clone, Debug)]
 struct NativeStaticMemoryCache {
+    activity: Arc<crate::native_cache_activity::CacheActivity>,
     config: CacheConfig,
     max_bytes: u64,
     state: Arc<Mutex<NativeStaticMemoryCacheState>>,
@@ -126,6 +127,15 @@ impl NativeHttp1StaticWeb {
     pub fn from_config_with_cache(
         config: &WebConfig,
         cache: Option<&CacheConfig>,
+    ) -> io::Result<Option<Self>> {
+        Self::from_scoped_config(config, cache, "root", None)
+    }
+
+    pub(crate) fn from_scoped_config(
+        config: &WebConfig,
+        cache: Option<&CacheConfig>,
+        vhost: &str,
+        route: Option<&str>,
     ) -> io::Result<Option<Self>> {
         let Some(root) = &config.root else {
             return Ok(None);
@@ -179,8 +189,20 @@ impl NativeHttp1StaticWeb {
             directory_listing: config.directory_listing.clone(),
             cache_control: config.cache_control.clone(),
             expires: config.expires.clone(),
-            cache: cache.and_then(NativeStaticMemoryCache::from_config),
+            cache: cache
+                .and_then(|cache| NativeStaticMemoryCache::from_config(cache, vhost, route)),
         }))
+    }
+
+    pub(crate) fn report_cache(&self, stats: &mut crate::NativeCacheScopeStats, reset: bool) {
+        if let Some(cache) = &self.cache {
+            stats.record(
+                &cache.activity,
+                Some((&cache.state, cache.max_bytes)),
+                None,
+                reset,
+            );
+        }
     }
 
     pub fn cache_supported(cache: &CacheConfig) -> bool {
@@ -540,8 +562,13 @@ impl NativeHttp1StaticWeb {
 }
 
 impl NativeStaticMemoryCache {
-    fn from_config(config: &CacheConfig) -> Option<Self> {
+    fn from_config(config: &CacheConfig, vhost: &str, route: Option<&str>) -> Option<Self> {
         NativeHttp1StaticWeb::cache_supported(config).then(|| Self {
+            activity: crate::native_cache_activity::CacheActivity::new(
+                Arc::from(vhost),
+                route.map(Arc::from),
+                None,
+            ),
             config: config.clone(),
             max_bytes: config.memory.max_size_bytes.as_u64(),
             state: Arc::new(Mutex::new(NativeStaticMemoryCacheState::default())),
@@ -566,7 +593,7 @@ impl NativeStaticMemoryCache {
     fn get(&self, key: &str) -> Option<NativeMemoryCacheEntry> {
         let now = Instant::now();
         let mut state = lock_static_cache(&self.state);
-        match state.objects.get(key) {
+        let entry = match state.objects.get(key) {
             Some(entry) if entry.expires_at > now => Some(entry.clone()),
             Some(entry) => {
                 let weight = entry.weight;
@@ -575,10 +602,24 @@ impl NativeStaticMemoryCache {
                 None
             }
             None => None,
-        }
+        };
+        drop(state);
+        self.activity
+            .lookup(crate::native_cache_activity::Tier::Memory, entry.is_some());
+        entry
     }
 
     fn store(&self, key: &str, response: &NativeHttp1Response) -> Result<(), &'static str> {
+        let result = self.store_inner(key, response);
+        self.activity.store(
+            crate::native_cache_activity::Tier::Memory,
+            result.is_ok(),
+            result.unwrap_or_default(),
+        );
+        result.map(|_| ())
+    }
+
+    fn store_inner(&self, key: &str, response: &NativeHttp1Response) -> Result<u64, &'static str> {
         if response.status() != 200 {
             return Err("status-not-cacheable");
         }
@@ -637,9 +678,9 @@ impl NativeStaticMemoryCache {
         };
         if needs_prune {
             let mut state = lock_static_cache(&self.state);
-            prune_native_memory_cache(&mut state, self.max_bytes);
+            return Ok(prune_native_memory_cache(&mut state, self.max_bytes));
         }
-        Ok(())
+        Ok(0)
     }
 }
 

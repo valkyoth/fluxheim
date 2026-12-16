@@ -135,6 +135,7 @@ fn native_peer_fill_cache_ttl_rejects_fully_aged_peer_response() {
 #[test]
 fn disk_cache_purge_callback_runs_outside_registry_lock() {
     let cache = Arc::new(NativeDiskCache {
+        purges: Default::default(),
         root: std::env::temp_dir().join(format!(
             "fluxheim-native-cache-purge-lock-{}",
             std::process::id()
@@ -165,6 +166,7 @@ fn disk_cache_purge_callback_runs_outside_registry_lock() {
 #[test]
 fn disk_cache_remove_combined_waits_for_key_mutation_lock() {
     let cache = Arc::new(NativeDiskCache {
+        purges: Default::default(),
         root: std::env::temp_dir().join(format!(
             "fluxheim-native-cache-key-lock-{}",
             std::process::id()

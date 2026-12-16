@@ -11,6 +11,8 @@ pub trait NativeCacheMetricsRecorder: Send + Sync + 'static {
 
     fn record_activity_scope(&self, vhost: &str, route: Option<&str>, tier: &str, event: &str);
 
+    fn record_evictions(&self, _vhost: &str, _route: Option<&str>, _tier: &str, _count: u64) {}
+
     fn record_operation_duration(
         &self,
         vhost: &str,
@@ -63,6 +65,17 @@ pub fn install_native_wasm_metrics_recorder(recorder: Arc<dyn NativeWasmMetricsR
 pub(crate) fn record_native_cache_activity(tier: &'static str, event: &'static str) {
     if let Some(recorder) = NATIVE_CACHE_METRICS_RECORDER.get() {
         recorder.record_activity(tier, event);
+    }
+}
+
+pub(crate) fn record_native_cache_evictions(
+    vhost: &str,
+    route: Option<&str>,
+    tier: &'static str,
+    count: u64,
+) {
+    if let Some(recorder) = NATIVE_CACHE_METRICS_RECORDER.get() {
+        recorder.record_evictions(vhost, route, tier, count);
     }
 }
 

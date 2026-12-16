@@ -118,7 +118,7 @@ the single-owner rule, reload limitations and safe layout changes.
 Admin scope compatibility is unchanged: scoped purge targets are configured
 vhosts and routes, not a new `root` alias. A configured vhost literally named
 `root` remains that vhost. Root-only policies have no vhost detail in the current
-status API; process-wide activity totals can still include their traffic. Use
+status API; their active tiers contribute to the top-level totals. Use
 named vhosts when scoped admin management is required. This CLI correction does
 not add an unauthenticated or in-process object inspection endpoint.
 
@@ -252,7 +252,7 @@ values correctly. These are POST routes, not JSON-body commands.
 | `purge-wildcard` | Indexed `pattern`, such as `/assets/*.css`; not an arbitrary regular expression |
 | `purge-tag` | Indexed `cache_tag`, matching tags retained from configured origin tag headers |
 | `purge-stale` | Bounded scan of expired entries; `limit`, `batches`, optional `dry_run` |
-| `activity/reset` | Reset activity counters, without removing objects |
+| `activity/reset` | Start a new [admin activity interval](#measure-a-cache-interval) across the serving router |
 
 Prefix, wildcard and tag purges also accept `limit`, `batches` and `soft`.
 For example, preview stale cleanup, then perform a targeted hard invalidation:
@@ -353,6 +353,56 @@ not whether an earlier batch was partial. Target counts represent visits, which
 can repeat across batches. Monitor disk usage separately: continuous churn and
 storage failures can still prevent completion.
 
+## Measure A Cache Interval
+
+Use the **control** credential to start a sample, exercise the application, then
+read the counters. Reset changes the local admin interval for **all** currently
+serving scopes. It does not empty the cache, remove purge metadata, change
+expiry times or reset Prometheus counters. Save the previous status first if
+you need it. A reset returns the configured scope and tier counts, not a copy
+of the old interval.
+
+```sh
+curl --fail-with-body --request POST \
+  --header @/run/secrets/fluxheim-admin-header \
+  http://127.0.0.1:9090/_fluxheim/cache/activity/reset
+
+# After sending some traffic to the application:
+curl --fail-with-body --silent --show-error \
+  --header @/run/secrets/fluxheim-admin-header \
+  http://127.0.0.1:9090/_fluxheim/cache/status |
+  jq '.vhosts[] | select(.name == "assets") | {memory, disk, routes}'
+```
+
+Each configured cache has its own tier results. The vhost row describes the
+fallback, not the sum of its routes. Use the nested route rows for route-owned
+caches and `totals` for the whole serving router. Multiple hostnames for one
+vhost do not multiply its counts.
+
+| What to read | What it measures |
+| --- | --- |
+| `entries`, size fields, `purge_index_entries` | Current occupancy, independent of the interval. A disk root can still contain older representations. |
+| `activity.requests` | Fresh lookups in this tier: `hits + misses`. A bypass before lookup does not count. A busy disk reader is not a disk miss. |
+| `activity.stores`, `store_refusals` | Successful writes and declined store attempts. Promoting a disk hit into memory counts as a memory store. |
+| `activity.evictions` | Objects removed to make room, not purges or routine replacement. |
+| `activity.purges` | Purge operations or batches that changed that tier. Read the purge response for the number of objects affected. |
+| `*_ratio_per_mille` | Ratios in thousandths, so 750 means 75%. A zero denominator produces zero. |
+
+For example, one cold GET followed by a repeat on a two-tier cache can
+produce a memory miss, a disk miss, one store per tier and a memory hit.
+That is **three tier lookups for two HTTP requests**. Range slices and fill
+waiters can also trigger additional lookups. Use HTTP request metrics for
+request volume, not the sum of cache lookups.
+
+An accepted reload starts new intervals. The old router can finish requests
+without adding their lookups to the new intervals. A compatible shared disk
+retains its objects and reflects actual purges on that disk. A rejected
+candidate leaves the serving intervals intact. Read and reset sample each
+cache separately, not as one transaction across a busy server. An operation
+finishing during reset can appear in the next sample. For long-term trends
+use rates of the process-wide Prometheus counters, which can include traffic
+finishing on older routers.
+
 ## Verified Recipe Scope
 
 `scripts/smoke_cache_operations.py` starts an actual local server with the
@@ -360,8 +410,11 @@ checked-in named-vhost recipe, private control/observer tokens and loopback-only
 listeners. It exercises status, exact/header purge, bulk, prefix, wildcard, tag,
 indexed purge, fresh-only stale preview and activity reset, across memory,
 filesystem-only, storage-bin-only and both tiered policies. It verifies denied
-anonymous and observer access, bodies, origin counts and over-limit batch
-completion. Dedicated Rust fixtures cover bounded sparse scans, fresh prefixes,
+anonymous and observer access, bodies, origin counts, over-limit batch
+completion and isolation of same-named routes. Run with `--metrics` on an
+observability build to check the scrape before and after reset.
+`scripts/smoke_cache_lifecycle.py` checks reload, disk promotion and purge by
+tag after restart. Dedicated Rust fixtures cover bounded sparse scans, fresh prefixes,
 soft counts, retained generations, failed mutations, encryption and restart.
 Disk preview tests also compare the quiescent cache before and after inspection.
 

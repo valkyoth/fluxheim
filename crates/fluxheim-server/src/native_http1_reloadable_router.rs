@@ -78,6 +78,16 @@ impl NativeHttp1ReloadableRouter {
 }
 
 impl NativeHttp1RouterReloadHandle {
+    /// Pin exactly one generation for the entire status traversal.
+    pub fn cache_report(&self) -> crate::NativeCacheReport {
+        crate::NativeCacheReport::collect(&self.state.active.load_full(), false)
+    }
+
+    /// Reset only the current generation's admin intervals, never its contents.
+    pub fn reset_cache_activity(&self) {
+        crate::NativeCacheReport::collect(&self.state.active.load_full(), true);
+    }
+
     pub fn reload_from_config(&self, config: &Config) -> Result<(), NativeHttp1RouterReloadError> {
         if self.state.background_load_balancer_services {
             return Err(NativeHttp1RouterReloadError::BackgroundLoadBalancerServices);

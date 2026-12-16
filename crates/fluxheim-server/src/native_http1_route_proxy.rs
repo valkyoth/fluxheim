@@ -325,7 +325,7 @@ impl NativeHttp1RouteProxy {
         let inherited_compression = vhost.compression.as_ref().or(context.inherited_compression);
         let fallback_web = if vhost.web.enabled() {
             let cache = NativeHttp1StaticWeb::cache_supported(&vhost.cache).then_some(&vhost.cache);
-            NativeHttp1StaticWeb::from_config_with_cache(&vhost.web, cache)
+            NativeHttp1StaticWeb::from_scoped_config(&vhost.web, cache, &vhost.name, None)
                 .map_err(|_| NativeHttp1RouteProxyConfigError::StaticWeb)?
         } else {
             None

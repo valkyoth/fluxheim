@@ -56,7 +56,12 @@ pub fn purge_native_memory_cache_primary(
             return true;
         }
         let mut state = lock_native_memory_cache(&state, "proxy purge");
-        purged |= purge_native_memory_state_primary(&mut state, primary_key, combined_key);
+        if purge_native_memory_state_primary(&mut state, primary_key, combined_key) {
+            purged = true;
+            if let Some(activity) = &state.activity {
+                activity.memory_purged();
+            }
+        }
         true
     });
     purged
@@ -201,6 +206,11 @@ fn purge_native_memory_cache_indexed(
             return true;
         }
         let scoped = purge(&mut state, remaining);
+        if scoped.purged > 0
+            && let Some(activity) = &state.activity
+        {
+            activity.memory_purged();
+        }
         remaining = remaining.saturating_sub(scoped.examined.max(1));
         result.examined = result.examined.saturating_add(scoped.examined);
         // Negative slice marks have no object/tag index. Any scoped mutating
@@ -252,6 +262,11 @@ fn purge_native_memory_cache_stale_indexed(
             return true;
         }
         let scoped = purge(&mut state, remaining);
+        if scoped.purged > 0
+            && let Some(activity) = &state.activity
+        {
+            activity.memory_purged();
+        }
         remaining = remaining.saturating_sub(scoped.examined.max(1));
         result.examined = result.examined.saturating_add(scoped.examined);
         result.scanned = result.scanned.saturating_add(scoped.scanned);

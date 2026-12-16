@@ -22,9 +22,11 @@ pub fn inspect_native_disk_cache_object(
             .map(std::sync::Arc::new)
     })?;
     let entry = cache
-        .lookup(primary_key, |fields| {
-            native_inspection_vary_cache_key(primary_key, fields, request_headers)
-        })
+        .lookup(
+            primary_key,
+            |fields| native_inspection_vary_cache_key(primary_key, fields, request_headers),
+            |entry, _| entry,
+        )
         .ok()??;
     let now = Instant::now();
     let fresh = entry.expires_at > now;

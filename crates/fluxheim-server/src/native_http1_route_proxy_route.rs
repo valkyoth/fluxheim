@@ -264,7 +264,7 @@ impl NativeHttp1RouteProxyRoute {
         proxy: Option<NativeHttp1Proxy>,
         base_headers: &HeaderPolicyConfig,
         inherited_compression: Option<&fluxheim_config::CompressionConfig>,
-        #[cfg_attr(not(feature = "php-fpm"), allow(unused_variables))] vhost_name: &str,
+        vhost_name: &str,
     ) -> Result<Self, NativeHttp1RouteProxyConfigError> {
         Self::from_config_with_identity(
             route,
@@ -345,9 +345,14 @@ impl NativeHttp1RouteProxyRoute {
             }
         } else if let Some(web) = route.web.as_ref().filter(|web| web.enabled()) {
             NativeHttp1RouteAction::StaticWeb(Box::new(
-                NativeHttp1StaticWeb::from_config_with_cache(web, route.cache.as_ref())
-                    .map_err(|_| NativeHttp1RouteProxyConfigError::StaticWeb)?
-                    .ok_or(NativeHttp1RouteProxyConfigError::MissingRouteAction)?,
+                NativeHttp1StaticWeb::from_scoped_config(
+                    web,
+                    route.cache.as_ref(),
+                    vhost_name,
+                    Some(&route.name),
+                )
+                .map_err(|_| NativeHttp1RouteProxyConfigError::StaticWeb)?
+                .ok_or(NativeHttp1RouteProxyConfigError::MissingRouteAction)?,
             ))
         } else {
             NativeHttp1RouteAction::Proxy(Box::new(

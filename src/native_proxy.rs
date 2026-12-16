@@ -19,7 +19,6 @@ pub use cache_snapshot::NativeProxySnapshot;
 #[cfg(feature = "cache")]
 use cache_stats::{
     native_cache_activity_reset_result_from_config, native_cache_runtime_stats_from_config,
-    overlay_native_cache_runtime_totals,
 };
 #[cfg(feature = "cache")]
 use fluxheim_cache::{CacheActivityResetResult, CacheRuntimeStats};
@@ -138,15 +137,22 @@ impl FluxProxy {
     #[cfg(feature = "cache")]
     pub fn cache_runtime_stats(&self) -> io::Result<CacheRuntimeStats> {
         let config = self.lock_config("cache runtime stats")?;
-        let mut stats = native_cache_runtime_stats_from_config(&config);
-        let native = fluxheim_server::native_cache_runtime_totals();
-        overlay_native_cache_runtime_totals(&mut stats.totals, &native);
-        Ok(stats)
+        let report = self
+            .router_reloader
+            .as_ref()
+            .map(|handle| handle.cache_report());
+        Ok(native_cache_runtime_stats_from_config(
+            &config,
+            report.as_ref(),
+        ))
     }
 
     #[cfg(feature = "cache")]
     pub fn reset_cache_activity(&self) -> CacheActivityResetResult {
         let config = self.lock_config_or_abort("cache activity reset");
+        if let Some(handle) = &self.router_reloader {
+            handle.reset_cache_activity();
+        }
         native_cache_activity_reset_result_from_config(&config)
     }
 }

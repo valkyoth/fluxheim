@@ -149,6 +149,7 @@ impl NativeDiskCache {
         &self,
         key: &str,
         remaining: &mut usize,
+        evictions: &mut u64,
     ) -> std::io::Result<Option<BinIndexReservation<'_>>> {
         match self.reserve_bin_index(key) {
             Ok(slot) => return Ok(Some(slot)),
@@ -205,6 +206,7 @@ impl NativeDiskCache {
             if !self.remove_combined_locked(&victim) {
                 return Ok(None);
             }
+            *evictions = evictions.saturating_add(1);
         }
         Ok(Some(slot))
     }

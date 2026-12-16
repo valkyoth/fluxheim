@@ -4,6 +4,23 @@ use fluxheim_cache::CacheBackgroundPurgeResult;
 use fluxheim_cache::purge_index::{CacheIndexedPurgeResult, CacheStalePurgeResult};
 
 use super::NativeDiskCache;
+use std::sync::atomic::Ordering;
+
+impl NativeDiskCache {
+    pub(crate) fn purge_count(&self) -> u64 {
+        self.purges.load(Ordering::Relaxed)
+    }
+
+    fn record_purge(&self, changed: bool) {
+        if changed {
+            let _ = self
+                .purges
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    Some(n.saturating_add(1))
+                });
+        }
+    }
+}
 
 static NATIVE_DISK_CACHE_PURGE_REGISTRY: OnceLock<Mutex<Vec<NativeDiskCachePurgeHandle>>> =
     OnceLock::new();
@@ -203,6 +220,7 @@ pub fn purge_native_disk_cache_stale_all(
                 fluxheim_cache::cache_user_tag(target.vhost.as_ref(), target.route.as_deref());
             let batch = target.cache.purge_stale(&user_tag, remaining, false);
             target.cache.checkpoint_hard_purge(batch.purged != 0)?;
+            target.cache.record_purge(batch.purged != 0);
             remaining = remaining.saturating_sub(batch.examined.max(1));
             result.scanned = result.scanned.saturating_add(batch.scanned);
             result.stale = result.stale.saturating_add(batch.stale);
@@ -226,6 +244,7 @@ pub(super) fn purge_native_disk_cache(
     for target in native_disk_cache_purge_targets_for(vhost, route) {
         let changed = purge(&target.cache);
         target.cache.checkpoint_hard_purge(changed)?;
+        target.cache.record_purge(changed);
         purged |= changed;
     }
     Ok(purged)
@@ -248,6 +267,7 @@ fn purge_native_disk_cache_indexed(
         if !soft {
             target.cache.checkpoint_hard_purge(scoped.purged != 0)?;
         }
+        target.cache.record_purge(scoped.purged != 0);
         remaining = remaining.saturating_sub(scoped.examined.max(1));
         result.examined = result.examined.saturating_add(scoped.examined);
         result.matched = result.matched.saturating_add(scoped.matched);
@@ -274,6 +294,7 @@ fn purge_native_disk_cache_stale_indexed(
         let scoped = purge(&target.cache, remaining);
         if !dry_run {
             target.cache.checkpoint_hard_purge(scoped.purged != 0)?;
+            target.cache.record_purge(scoped.purged != 0);
         }
         remaining = remaining.saturating_sub(scoped.examined.max(1));
         result.examined = result.examined.saturating_add(scoped.examined);

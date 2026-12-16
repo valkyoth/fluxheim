@@ -30,6 +30,7 @@ pub(crate) struct NativeMemoryCacheEntry {
 
 #[derive(Debug, Default)]
 pub(crate) struct NativeMemoryCacheState {
+    pub(crate) activity: Option<Arc<crate::native_cache_activity::CacheActivity>>,
     pub(crate) objects: HashMap<String, NativeMemoryCacheEntry>,
     pub(crate) variants: HashMap<String, Vec<NativeMemoryCacheVariant>>,
     pub(crate) purge_index: CachePurgeIndex,
@@ -179,7 +180,7 @@ pub(crate) fn native_cache_entry_weight(
     )
 }
 
-pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_bytes: u64) {
+pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_bytes: u64) -> u64 {
     let now = Instant::now();
     let expired = state
         .objects
@@ -202,6 +203,7 @@ pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_
         .fold(0_u64, |total, entry| total.saturating_add(entry.weight));
     state.bytes = state.bytes.saturating_sub(expired_bytes);
 
+    let before = state.objects.len();
     if state.bytes > max_bytes {
         let mut by_age = state
             .objects
@@ -227,6 +229,7 @@ pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_
             state.bytes = state.bytes.min(actual_bytes);
         }
     }
+    before.saturating_sub(state.objects.len()) as u64
 }
 
 pub(crate) fn remove_native_memory_cache_entry(

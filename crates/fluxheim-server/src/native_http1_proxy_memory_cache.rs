@@ -49,6 +49,7 @@ fn native_cache_fill_wait_timeout(
 
 #[derive(Clone, Debug)]
 pub(crate) struct NativeProxyMemoryCache {
+    pub(crate) activity: Arc<crate::native_cache_activity::CacheActivity>,
     pub(crate) config: CacheConfig,
     pub(crate) max_bytes: u64,
     pub(crate) state: Arc<Mutex<NativeMemoryCacheState>>,
@@ -154,9 +155,17 @@ impl NativeProxyMemoryCache {
         if !config.memory.enabled && disk.is_none() {
             return Ok(None);
         }
-        let state = Arc::new(Mutex::new(NativeMemoryCacheState::default()));
         let metrics_vhost = Arc::<str>::from(vhost);
         let metrics_route = route.map(Arc::<str>::from);
+        let activity = crate::native_cache_activity::CacheActivity::new(
+            metrics_vhost.clone(),
+            metrics_route.clone(),
+            disk.as_deref(),
+        );
+        let state = Arc::new(Mutex::new(NativeMemoryCacheState {
+            activity: config.memory.enabled.then(|| activity.clone()),
+            ..Default::default()
+        }));
         if config.memory.enabled || config.range.slice.enabled {
             register_native_memory_cache_purge_handle(
                 metrics_vhost.clone(),
@@ -178,6 +187,7 @@ impl NativeProxyMemoryCache {
             disk.as_ref(),
         );
         Ok(Some(Self {
+            activity,
             config: config.clone(),
             max_bytes: if config.memory.enabled {
                 config.memory.max_size_bytes.as_u64()

@@ -8,6 +8,11 @@ use fluxheim_cache::{VaryCachePolicy, cache_vary_policy};
 
 use super::NativeProxyMemoryCache;
 
+pub(super) struct DiskHit {
+    pub(super) entry: NativeMemoryCacheEntry,
+    index: Option<fluxheim_cache::purge_index::CachePurgeIndexEntry>,
+}
+
 pub(super) async fn bounded_disk_lookup<T: Send + 'static>(
     lookup: impl Fn() -> std::io::Result<Option<T>> + Send + Sync + 'static,
 ) -> Result<Option<T>, NativeDiskCacheLookupError> {
@@ -145,22 +150,26 @@ impl NativeProxyMemoryCache {
         key: &str,
         request: &NativeHttp1Request,
     ) -> Result<Option<NativeMemoryCacheEntry>, NativeDiskCacheLookupError> {
-        Ok(self.fresh_disk_entry(key, request, self.disk_entry(key, request).await?))
+        let mut hit = self.disk_entry(key, request).await?;
+        Ok(self.fresh_disk_entry(key, request, hit.as_mut()))
     }
 
     pub(super) fn fresh_disk_entry(
         &self,
         key: &str,
         request: &NativeHttp1Request,
-        entry: Option<NativeMemoryCacheEntry>,
+        hit: Option<&mut DiskHit>,
     ) -> Option<NativeMemoryCacheEntry> {
-        let entry = entry?;
-        (entry.expires_at > std::time::Instant::now()).then(|| {
-            self.record_activity("disk", "hit");
-            self.record_activity_scope("disk", "hit");
-            self.promote_disk_entry(key, request, &entry);
-            entry
-        })
+        let hit = hit.filter(|hit| hit.entry.expires_at > std::time::Instant::now());
+        if self.disk.is_some() {
+            self.activity
+                .lookup(crate::native_cache_activity::Tier::Disk, hit.is_some());
+        }
+        let hit = hit?;
+        if let Some(index) = hit.index.take() {
+            self.promote_disk_entry(key, request, &hit.entry, index);
+        }
+        Some(hit.entry.clone())
     }
 
     pub(super) async fn get_disk_stale_if_error(
@@ -168,7 +177,7 @@ impl NativeProxyMemoryCache {
         key: &str,
         request: &NativeHttp1Request,
     ) -> Result<Option<NativeMemoryCacheEntry>, NativeDiskCacheLookupError> {
-        let Some(entry) = self.disk_entry(key, request).await? else {
+        let Some(DiskHit { entry, .. }) = self.disk_entry(key, request).await? else {
             return Ok(None);
         };
         let now = std::time::Instant::now();
@@ -182,14 +191,34 @@ impl NativeProxyMemoryCache {
         &self,
         key: &str,
         request: &NativeHttp1Request,
-    ) -> Result<Option<NativeMemoryCacheEntry>, NativeDiskCacheLookupError> {
+    ) -> Result<Option<DiskHit>, NativeDiskCacheLookupError> {
         let Some(disk) = self.disk.as_ref().cloned() else {
             return Ok(None);
         };
         let key = key.to_owned();
         let request = request.metadata_snapshot();
         let result = bounded_disk_lookup(move || {
-            disk.lookup(&key, |fields| native_vary_cache_key(&key, fields, &request))
+            disk.lookup(
+                &key,
+                |fields| native_vary_cache_key(&key, fields, &request),
+                |entry, object| {
+                    // Preserve purge metadata from the same pinned read, including
+                    // tags that may have been removed from the stored headers.
+                    let index = match (object.combined_key, object.primary_key, object.user_tag) {
+                        (Some(combined_key), Some(primary_key), Some(user_tag)) => {
+                            Some(fluxheim_cache::purge_index::CachePurgeIndexEntry {
+                                combined_key,
+                                primary_key,
+                                user_tag,
+                                path: object.index_path,
+                                cache_tags: object.cache_tags,
+                            })
+                        }
+                        _ => None,
+                    };
+                    DiskHit { entry, index }
+                },
+            )
         })
         .await;
         match result {
@@ -217,6 +246,7 @@ impl NativeProxyMemoryCache {
         key: &str,
         request: &NativeHttp1Request,
         entry: &NativeMemoryCacheEntry,
+        index: fluxheim_cache::purge_index::CachePurgeIndexEntry,
     ) {
         if !self.memory_enabled() || entry.weight > self.max_bytes {
             return;
@@ -235,6 +265,12 @@ impl NativeProxyMemoryCache {
         } else {
             key.to_owned()
         };
+        if index.combined_key != store_key
+            || index.primary_key != key
+            || index.user_tag != self.user_tag()
+        {
+            return;
+        }
         let needs_prune = {
             let mut state = lock_native_memory_cache(&self.state, "proxy");
             if let Some(fields) = vary_fields {
@@ -245,15 +281,26 @@ impl NativeProxyMemoryCache {
                     key: store_key.clone(),
                 });
             }
+            state.purge_index.insert_with_path_and_tags(
+                index.combined_key,
+                index.primary_key,
+                index.user_tag,
+                index.path,
+                index.cache_tags,
+            );
             if let Some(previous) = state.objects.insert(store_key, entry.clone()) {
                 state.bytes = state.bytes.saturating_sub(previous.weight);
             }
             state.bytes = state.bytes.saturating_add(entry.weight);
             state.bytes > self.max_bytes
         };
-        if needs_prune {
+        let evictions = if needs_prune {
             let mut state = lock_native_memory_cache(&self.state, "proxy");
-            prune_native_memory_cache(&mut state, self.max_bytes);
-        }
+            prune_native_memory_cache(&mut state, self.max_bytes)
+        } else {
+            0
+        };
+        self.activity
+            .store(crate::native_cache_activity::Tier::Memory, true, evictions);
     }
 }

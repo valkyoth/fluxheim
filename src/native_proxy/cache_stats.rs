@@ -5,6 +5,7 @@ use fluxheim_cache::{
 
 pub(super) fn native_cache_runtime_stats_from_config(
     config: &crate::config::Config,
+    report: Option<&fluxheim_server::NativeCacheReport>,
 ) -> CacheRuntimeStats {
     let mut totals = CacheRuntimeTotals {
         vhosts: config.vhosts.len() as u64,
@@ -12,11 +13,20 @@ pub(super) fn native_cache_runtime_stats_from_config(
     };
     let mut vhosts = Vec::with_capacity(config.vhosts.len());
 
+    // A root-only server has no vhost row or addressable admin alias.
+    if config.vhosts.is_empty() {
+        let (memory, disk) =
+            native_scope_stats(&config.cache, report.and_then(|r| r.scope("root", None)));
+        native_accumulate_cache_stats(&mut totals, memory.as_ref(), disk.as_ref());
+    }
+
     for vhost in &config.vhosts {
         let configured_routes = vhost.routes.len() as u64;
         totals.configured_routes = totals.configured_routes.saturating_add(configured_routes);
-        let memory = native_memory_cache_stats(&vhost.cache);
-        let disk = native_disk_cache_stats(&vhost.cache);
+        let (memory, disk) = native_scope_stats(
+            &vhost.cache,
+            report.and_then(|r| r.scope(&vhost.name, None)),
+        );
         let storage = memory.is_some() || disk.is_some();
         let tiered = memory.is_some() && disk.is_some();
         if vhost.cache.enabled {
@@ -40,8 +50,10 @@ pub(super) fn native_cache_runtime_stats_from_config(
                 continue;
             };
             totals.routes_total = totals.routes_total.saturating_add(1);
-            let route_memory = native_memory_cache_stats(cache);
-            let route_disk = native_disk_cache_stats(cache);
+            let (route_memory, route_disk) = native_scope_stats(
+                cache,
+                report.and_then(|r| r.scope(&vhost.name, Some(&route.name))),
+            );
             let route_storage = route_memory.is_some() || route_disk.is_some();
             let route_tiered = route_memory.is_some() && route_disk.is_some();
             if cache.enabled {
@@ -108,7 +120,7 @@ pub(super) fn native_cache_runtime_stats_from_config(
 pub(super) fn native_cache_activity_reset_result_from_config(
     config: &crate::config::Config,
 ) -> CacheActivityResetResult {
-    let stats = native_cache_runtime_stats_from_config(config);
+    let stats = native_cache_runtime_stats_from_config(config, None);
     CacheActivityResetResult {
         vhosts: stats.totals.vhosts,
         enabled_vhosts: stats.totals.enabled_vhosts,
@@ -122,37 +134,44 @@ pub(super) fn native_cache_activity_reset_result_from_config(
     }
 }
 
-fn native_memory_cache_stats(cache: &crate::config::CacheConfig) -> Option<MemoryCacheStats> {
-    (cache.enabled && cache.memory.enabled).then_some(MemoryCacheStats {
-        entries: 0,
-        weighted_size_bytes: 0,
-        max_size_bytes: cache.memory.max_size_bytes,
+fn native_scope_stats(
+    cache: &crate::config::CacheConfig,
+    scope: Option<&fluxheim_server::NativeCacheScopeStats>,
+) -> (Option<MemoryCacheStats>, Option<DiskCacheStats>) {
+    let occupancy = scope.map(|s| s.occupancy).unwrap_or_default();
+    let memory = (cache.enabled && cache.memory.enabled).then_some(MemoryCacheStats {
+        entries: occupancy.memory_entries,
+        weighted_size_bytes: occupancy.memory_weighted_size_bytes,
+        // A scope can own separate static and upstream memory caches.
+        max_size_bytes: if occupancy.memory_tiers > 0 {
+            fluxheim_config::ByteSize::from_bytes(occupancy.memory_max_size_bytes)
+        } else {
+            cache.memory.max_size_bytes
+        },
         max_object_bytes: cache.max_object_bytes,
-        purge_index_entries: 0,
+        purge_index_entries: occupancy.memory_purge_index_entries,
         purge_index_max_entries: u64::MAX,
-        activity: CacheActivityStats::default(),
-    })
-}
-
-fn native_disk_cache_stats(cache: &crate::config::CacheConfig) -> Option<DiskCacheStats> {
-    (cache.enabled && cache.disk.enabled).then_some(DiskCacheStats {
+        activity: scope.map(|s| s.memory).unwrap_or_default(),
+    });
+    let disk = (cache.enabled && cache.disk.enabled).then_some(DiskCacheStats {
         backend: match cache.disk.backend {
             crate::config::CacheDiskBackend::Filesystem => "filesystem",
             crate::config::CacheDiskBackend::StorageBin => "storage-bin",
         },
-        entries: 0,
-        size_bytes: 0,
-        allocated_size_bytes: 0,
-        free_size_bytes: 0,
-        free_range_count: 0,
-        largest_free_range_bytes: 0,
-        bin_files: 0,
+        entries: occupancy.disk_entries,
+        size_bytes: occupancy.disk_size_bytes,
+        allocated_size_bytes: occupancy.disk_allocated_size_bytes,
+        free_size_bytes: occupancy.disk_free_size_bytes,
+        free_range_count: occupancy.disk_free_range_count,
+        largest_free_range_bytes: occupancy.disk_largest_free_range_bytes,
+        bin_files: occupancy.disk_bin_files,
         max_size_bytes: cache.disk.max_size_bytes,
         max_object_bytes: cache.max_object_bytes,
-        purge_index_entries: 0,
+        purge_index_entries: occupancy.disk_purge_index_entries,
         purge_index_max_entries: u64::MAX,
-        activity: CacheActivityStats::default(),
-    })
+        activity: scope.map(|s| s.disk).unwrap_or_default(),
+    });
+    (memory, disk)
 }
 
 fn native_accumulate_cache_stats(
@@ -161,6 +180,7 @@ fn native_accumulate_cache_stats(
     disk: Option<&DiskCacheStats>,
 ) {
     if let Some(memory) = memory {
+        accumulate_activity(totals, memory.activity);
         totals.memory_tiers = totals.memory_tiers.saturating_add(1);
         totals.memory_entries = totals.memory_entries.saturating_add(memory.entries);
         totals.memory_weighted_size_bytes = totals
@@ -177,6 +197,7 @@ fn native_accumulate_cache_stats(
             .saturating_add(memory.purge_index_max_entries);
     }
     if let Some(disk) = disk {
+        accumulate_activity(totals, disk.activity);
         totals.disk_tiers = totals.disk_tiers.saturating_add(1);
         totals.disk_entries = totals.disk_entries.saturating_add(disk.entries);
         totals.disk_size_bytes = totals.disk_size_bytes.saturating_add(disk.size_bytes);
@@ -235,19 +256,13 @@ fn native_accumulate_origin_protection_stats(
         .max(cache.origin_protection.max_concurrent_fills as u64);
 }
 
-pub(super) fn overlay_native_cache_runtime_totals(
-    totals: &mut CacheRuntimeTotals,
-    native: &fluxheim_server::NativeCacheRuntimeTotals,
-) {
-    totals.memory_entries = native.memory_entries;
-    totals.memory_weighted_size_bytes = native.memory_weighted_size_bytes;
-    totals.memory_purge_index_entries = native.memory_purge_index_entries;
-    totals.disk_entries = native.disk_entries;
-    totals.disk_size_bytes = native.disk_size_bytes;
-    totals.disk_allocated_size_bytes = native.disk_allocated_size_bytes;
-    totals.disk_free_size_bytes = native.disk_free_size_bytes;
-    totals.disk_free_range_count = native.disk_free_range_count;
-    totals.disk_largest_free_range_bytes = native.disk_largest_free_range_bytes;
-    totals.disk_bin_files = native.disk_bin_files;
-    totals.disk_purge_index_entries = native.disk_purge_index_entries;
+fn accumulate_activity(totals: &mut CacheRuntimeTotals, activity: CacheActivityStats) {
+    totals.hits = totals.hits.saturating_add(activity.hits);
+    totals.misses = totals.misses.saturating_add(activity.misses);
+    totals.stores = totals.stores.saturating_add(activity.stores);
+    totals.store_refusals = totals
+        .store_refusals
+        .saturating_add(activity.store_refusals);
+    totals.evictions = totals.evictions.saturating_add(activity.evictions);
+    totals.purges = totals.purges.saturating_add(activity.purges);
 }

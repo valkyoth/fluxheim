@@ -66,16 +66,7 @@ async fn origin_cutover_isolates_warm_entries_late_fills_and_restart() {
             let mut baseline = config(&old_root, origin_a);
             baseline.cache.disk.backend = backend;
             baseline.cache.memory.enabled = memory;
-            let initial =
-                NativeHttp1HostRouter::from_config(&baseline, DownstreamHttp1Policy::default(), 0)
-                    .unwrap();
-            let (router, reloader) = NativeHttp1ReloadableRouter::new(
-                initial,
-                DownstreamHttp1Policy::default(),
-                0,
-                false,
-                NativeRequestBodyBudget::new(1024 * 1024),
-            );
+            let (router, reloader) = reloadable(&baseline);
             assert_eq!(cache_status(&get(&router).await), Some("MISS"));
             assert_eq!(cache_status(&get(&router).await), Some("HIT"));
             let pinned = router.pin_request_handler().unwrap();
@@ -101,6 +92,12 @@ async fn origin_cutover_isolates_warm_entries_late_fills_and_restart() {
                 b"body"
             );
             origin_task.await.unwrap();
+            let report = reloader.cache_report();
+            let scope = report.scope("root", None).unwrap();
+            assert_eq!(scope.memory, Default::default());
+            assert_eq!(scope.disk, Default::default());
+            assert_eq!(scope.occupancy.memory_entries, 0);
+            assert_eq!(scope.occupancy.disk_entries, 0);
             for path in ["/asset.png", "/late.png"] {
                 let response = router.handle(route_test_request(path)).await;
                 assert_eq!(response.body(), b"new!");
@@ -137,6 +134,23 @@ fn config(root: &std::path::Path, upstream: std::net::SocketAddr) -> fluxheim_co
     config
 }
 
+fn reloadable(
+    config: &fluxheim_config::Config,
+) -> (
+    NativeHttp1ReloadableRouter,
+    crate::NativeHttp1RouterReloadHandle,
+) {
+    let policy = DownstreamHttp1Policy::default();
+    let initial = NativeHttp1HostRouter::from_config(config, policy, 0).unwrap();
+    NativeHttp1ReloadableRouter::new(
+        initial,
+        policy,
+        0,
+        false,
+        NativeRequestBodyBudget::new(1024 * 1024),
+    )
+}
+
 async fn get(handler: &(impl NativeHttp1Handler + ?Sized)) -> NativeHttp1Response {
     let response = tokio::time::timeout(
         Duration::from_secs(5),
@@ -154,6 +168,52 @@ fn cache_status(response: &NativeHttp1Response) -> Option<&str> {
         name.eq_ignore_ascii_case("x-cache-status")
             .then_some(value.as_str())
     })
+}
+
+#[tokio::test]
+async fn root_memory_reset_and_reload_count_only_the_serving_generation() {
+    let origin = upstream_raw_response_sequence(&[
+        ("/asset.png", ORIGIN_RESPONSE),
+        ("/asset.png", ORIGIN_RESPONSE),
+    ])
+    .await;
+    let mut baseline = fluxheim_config::Config::default();
+    baseline.proxy.upstream = Some(origin.to_string());
+    baseline.proxy.upstream_tls = false;
+    baseline.cache = super::native_proxy_memory_cache_config();
+    let (router, reloader) = reloadable(&baseline);
+    assert_eq!(cache_status(&get(&router).await), Some("MISS"));
+    let old = router.pin_request_handler().unwrap();
+    reloader.reload_from_config(&baseline).unwrap();
+    assert_eq!(cache_status(&get(old.as_ref()).await), Some("HIT"));
+    let report = reloader.cache_report();
+    let root = report.scope("root", None).unwrap();
+    assert_eq!(root.occupancy.memory_entries, 0);
+    assert_eq!(root.memory, Default::default());
+    assert_eq!(cache_status(&get(&router).await), Some("MISS"));
+    assert_eq!(cache_status(&get(&router).await), Some("HIT"));
+    let report = reloader.cache_report();
+    let root = report.scope("root", None).unwrap();
+    assert_eq!(
+        (root.memory.misses, root.memory.hits, root.memory.stores),
+        (1, 1, 1)
+    );
+    reloader.reset_cache_activity();
+    assert_eq!(cache_status(&get(old.as_ref()).await), Some("HIT"));
+    let report = reloader.cache_report();
+    let root = report.scope("root", None).unwrap();
+    assert_eq!(root.memory, Default::default());
+    assert_eq!(root.occupancy.memory_entries, 1);
+    assert_eq!(cache_status(&get(&router).await), Some("HIT"));
+    assert_eq!(
+        reloader
+            .cache_report()
+            .scope("root", None)
+            .unwrap()
+            .memory
+            .hits,
+        1
+    );
 }
 
 #[tokio::test]
@@ -180,22 +240,44 @@ async fn named_scope_reload_and_late_failure_preserve_disk_and_release_cancelled
                 vhost.cache = baseline.cache.clone();
             }
             baseline.vhosts.push(vhost);
-            let initial =
-                NativeHttp1HostRouter::from_config(&baseline, DownstreamHttp1Policy::default(), 0)
-                    .unwrap();
-            let (router, reloader) = NativeHttp1ReloadableRouter::new(
-                initial,
-                DownstreamHttp1Policy::default(),
-                0,
-                false,
-                NativeRequestBodyBudget::new(1024 * 1024),
-            );
+            let (router, reloader) = reloadable(&baseline);
             assert_eq!(cache_status(&get(&router).await), Some("MISS"));
+            let retained = router.pin_request_handler().unwrap();
             reloader.reload_from_config(&baseline).unwrap();
+            let route = route_scope.then_some("route");
+            let report = reloader.cache_report();
+            let scope = report.scope("route.test", route).unwrap();
+            assert_eq!(scope.occupancy.disk_entries, 1);
+            assert_eq!(scope.disk, Default::default());
+            assert_eq!(cache_status(&get(retained.as_ref()).await), Some("HIT"));
+            assert_eq!(
+                reloader
+                    .cache_report()
+                    .scope("route.test", route)
+                    .unwrap()
+                    .disk
+                    .hits,
+                0
+            );
+            drop(retained);
             let mut invalid = baseline.clone();
             invalid.server.default_vhost = Some("missing".into());
             assert!(reloader.reload_from_config(&invalid).is_err());
             assert_eq!(cache_status(&get(&router).await), Some("HIT"));
+            assert_eq!(
+                reloader
+                    .cache_report()
+                    .scope("route.test", route)
+                    .unwrap()
+                    .disk
+                    .hits,
+                1
+            );
+            reloader.reset_cache_activity();
+            let report = reloader.cache_report();
+            let scope = report.scope("route.test", route).unwrap();
+            assert_eq!(scope.occupancy.disk_entries, 1);
+            assert_eq!(scope.disk, Default::default());
             let pin = router.pin_request_handler().unwrap();
             let (started, ready) = tokio::sync::oneshot::channel();
             let task = tokio::spawn(async move {
@@ -234,16 +316,7 @@ async fn disk_reload_reuses_allocator_preserves_pins_and_rejects_incompatible_ca
             let mut baseline = config(&root.path().canonicalize().unwrap(), upstream);
             baseline.cache.disk.backend = backend;
             baseline.cache.memory.enabled = memory;
-            let handler =
-                NativeHttp1HostRouter::from_config(&baseline, DownstreamHttp1Policy::default(), 0)
-                    .unwrap();
-            let (router, reloader) = NativeHttp1ReloadableRouter::new(
-                handler,
-                DownstreamHttp1Policy::default(),
-                0,
-                false,
-                NativeRequestBodyBudget::new(1024 * 1024),
-            );
+            let (router, reloader) = reloadable(&baseline);
             assert_eq!(cache_status(&get(&router).await), Some("MISS"));
             assert_eq!(cache_status(&get(&router).await), Some("HIT"));
             let pinned = router.pin_request_handler().unwrap();
@@ -381,16 +454,7 @@ async fn encrypted_reload_requires_restart_and_preserves_active_cache_and_key_st
             baseline.cache.memory.enabled = memory;
             baseline.cache.disk.encryption.enabled = true;
             baseline.cache.disk.encryption.key_file = Some(key);
-            let initial =
-                NativeHttp1HostRouter::from_config(&baseline, DownstreamHttp1Policy::default(), 0)
-                    .unwrap();
-            let (router, reloader) = NativeHttp1ReloadableRouter::new(
-                initial,
-                DownstreamHttp1Policy::default(),
-                0,
-                false,
-                NativeRequestBodyBudget::new(1024 * 1024),
-            );
+            let (router, reloader) = reloadable(&baseline);
             assert_eq!(cache_status(&get(&router).await), Some("MISS"));
             let key_state = path.join("cache/.fluxheim-encryption-key-v1");
             let before = std::fs::read(&key_state).unwrap();

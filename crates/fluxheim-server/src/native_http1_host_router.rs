@@ -169,6 +169,16 @@ impl From<NativeHttp1RouteProxyConfigError> for NativeHttp1HostRouterConfigError
 }
 
 impl NativeHttp1HostRouter {
+    pub(crate) fn cache_proxies(&self) -> impl Iterator<Item = &NativeHttp1RouteProxy> {
+        std::iter::once(self.default_proxy.as_ref())
+            .chain(self.exact_hosts.values().map(Arc::as_ref))
+            .chain(
+                self.wildcard_hosts
+                    .iter()
+                    .map(|wildcard| wildcard.proxy.as_ref()),
+            )
+    }
+
     pub fn from_config(
         config: &Config,
         policy: DownstreamHttp1Policy,

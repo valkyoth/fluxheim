@@ -12,10 +12,13 @@ mod control;
 mod http1;
 mod http2;
 mod listener;
+mod native_cache_activity;
+mod native_cache_report;
 mod native_cache_representation;
 mod native_http1;
 #[cfg(feature = "acme")]
 mod native_http1_acme;
+pub use native_cache_report::{NativeCacheReport, NativeCacheScopeStats};
 mod native_http1_cache;
 mod native_http1_cache_lifecycle;
 pub use native_cache_representation::{

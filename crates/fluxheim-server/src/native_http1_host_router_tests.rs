@@ -281,7 +281,7 @@ async fn native_host_router_caches_root_static_web_without_vhosts() {
 
     let router =
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
-    let proxy = router_listener(router).await;
+    let proxy = router_listener(router.clone()).await;
 
     let first = downstream_get_path(proxy, Some("anything.test"), "/asset.png").await;
     let second = downstream_get_path(proxy, Some("anything.test"), "/asset.png").await;
@@ -298,6 +298,18 @@ async fn native_host_router_caches_root_static_web_without_vhosts() {
         Some("HIT")
     );
     assert!(second.ends_with("root cached"));
+    let report = crate::NativeCacheReport::collect(&router, false);
+    let root = report.scope("root", None).unwrap();
+    assert_eq!(root.occupancy.memory_entries, 1);
+    assert_eq!(
+        (root.memory.hits, root.memory.misses, root.memory.stores),
+        (1, 1, 1)
+    );
+    crate::NativeCacheReport::collect(&router, true);
+    let report = crate::NativeCacheReport::collect(&router, false);
+    let root = report.scope("root", None).unwrap();
+    assert_eq!(root.memory, Default::default());
+    assert_eq!(root.occupancy.memory_entries, 1);
 }
 
 #[test]

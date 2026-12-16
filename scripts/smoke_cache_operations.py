@@ -2,6 +2,7 @@
 """Check documented protected cache operations against the trusted local binary."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 from pathlib import Path
@@ -41,6 +42,45 @@ snapshot_store = "snapshots"
 '''
 
 
+def with_route_scopes(source, origin, backend):
+    source = replace_once(source, 'hosts = ["cache.test"]',
+                          'hosts = ["cache.test", "alias.test", "*.cache.test"]')
+    for host in ("assets", "second"):
+        if host == "second":
+            source += '\n[[vhosts]]\nname = "second"\nhosts = ["second.test"]\n'
+        source += f'''
+[[vhosts.routes]]
+name = "css"
+path_prefix = "/route/"
+[vhosts.routes.proxy]
+upstreams = ["127.0.0.1:{origin}"]
+upstream_tls = false
+[vhosts.routes.cache]
+enabled = true
+status_header = "x-cache-status"
+content_types = ["text/css"]
+extensions = ["css"]
+methods = ["GET"]
+max_object_bytes = "256KiB"
+key_namespace = "route-{host}"
+status_ttls = {{ "200" = 120 }}
+[vhosts.routes.cache.memory]
+enabled = {str(backend == "memory" or backend.startswith("tiered-")).lower()}
+max_size_bytes = "8MiB"
+'''
+        if backend != "memory":
+            source += f'''
+[vhosts.routes.cache.disk]
+enabled = true
+backend = "{backend.removeprefix('tiered-')}"
+path = "state/{host}"
+max_size_bytes = "8MiB"
+'''
+            if backend.endswith("storage-bin"):
+                source += '[vhosts.routes.cache.disk.storage_bin]\nbin_size_bytes = "1MiB"\n'
+    return source
+
+
 def api(port, method, path, token=None, headers=None, expected=200):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     fields = dict(headers or {})
@@ -55,6 +95,37 @@ def api(port, method, path, token=None, headers=None, expected=200):
         return json.loads(body) if expected == 200 else None
     finally:
         connection.close()
+
+
+def route_intervals(public, admin, control, tiers):
+    def rows():
+        return {host["name"]: host["routes"][0]
+                for host in api(admin, "GET", "status", control)["vhosts"]}
+
+    path = "/route/scoped.css"
+    assert request(public, path) == "MISS"
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        assert list(workers.map(lambda _: request(public, path), range(12))) == ["HIT"] * 12
+    status = rows()
+    for tier in tiers:
+        primary = status["assets"][tier]
+        assert primary["entries"] == 1 and primary["activity"]["stores"] == 1, primary
+        assert primary["activity"]["hits"] == (12 if tier == tiers[0] else 0)
+        assert status["second"][tier]["activity"]["requests"] == 0
+    assert request(public, path, {"Host": "second.test"}) == "MISS"
+    api(admin, "POST", "activity/reset", control)
+    for row in rows().values():
+        for tier in tiers:
+            assert row[tier]["entries"] == 1 and row[tier]["activity"]["requests"] == 0
+    result = api(admin, "POST", "purge-prefix?vhost=assets&route=css&path_prefix=/route/", control)
+    assert result["purged"] == len(tiers), result
+    assert request(public, path, {"Host": "second.test"}) == "HIT"
+    status = rows()
+    for tier in tiers:
+        assert status["assets"][tier]["activity"]["purges"] == 1
+        assert status["assets"][tier]["entries"] == 0
+        assert status["second"][tier]["activity"]["purges"] == 0
+        assert status["second"][tier]["entries"] == 1
 
 
 def connect_metrics(connection):
@@ -75,7 +146,7 @@ def run_case(parent, backend, metrics=False):
     with private_fixture(parent) as directory, \
             origin_server() as (origin, count):
         root = Path(directory)
-        for relative in ("state", "state/cache"):
+        for relative in ("state", "state/cache", "state/assets", "state/second"):
             path = root / relative
             path.mkdir()
             protect_directory(path)
@@ -92,7 +163,7 @@ def run_case(parent, backend, metrics=False):
             public, admin = one.getsockname()[1], two.getsockname()[1]
             metrics_port = three.getsockname()[1]
         config = root / "fluxheim.toml"
-        source = configuration(public, origin, admin, backend)
+        source = with_route_scopes(configuration(public, origin, admin, backend), origin, backend)
         if metrics:
             source += f'\n[metrics]\nenabled = true\nlisten = "127.0.0.1:{metrics_port}"\nrequire_loopback = true\n'
         config.write_text(source, encoding="utf-8")
@@ -122,14 +193,48 @@ def run_case(parent, backend, metrics=False):
             def purge(path, headers=None):
                 return api(admin, "POST", path, control, headers)
 
+            tiers = (("memory", "disk") if copies == 2 else
+                     ("memory",) if backend == "memory" else ("disk",))
+
+            def interval(entries, hits, misses, stores, purges):
+                status = api(admin, "GET", "status", control)
+                scope = status["vhosts"][0]
+                totals = status["totals"]
+                assert scope["name"] == "assets"
+                for tier in tiers:
+                    row = scope[tier]
+                    assert row["entries"] == totals[tier + "_entries"] == entries, (tier, row)
+                    size = "weighted_size_bytes" if tier == "memory" else "size_bytes"
+                    assert row[size] == totals[tier + "_" + size]
+                    assert (row[size] > 0) == bool(entries)
+                    assert row["purge_index_entries"] == entries
+                    stats = row["activity"]
+                    assert stats["hits"] == (hits if tier == tiers[0] else 0), (tier, stats)
+                    assert stats["misses"] == misses, (tier, stats)
+                    assert stats["stores"] == stores and stats["purges"] == purges, (tier, stats)
+                combined = totals["activity"]
+                assert combined["hits"] == hits
+                assert combined["misses"] == copies * misses
+                assert combined["stores"] == copies * stores
+                assert combined["purges"] == copies * purges
+
             fill("/assets/app.css")
+            interval(1, 1, 1, 1, 0)
+            api(admin, "POST", "activity/reset", expected=401)
+            api(admin, "POST", "activity/reset", observer, expected=403)
+            interval(1, 1, 1, 1, 0)
             purge("activity/reset")
+            interval(1, 0, 0, 0, 0)
+            assert request(public, "/assets/app.css") == "HIT"
+            assert count("/assets/app.css") == 1
+            interval(1, 1, 0, 0, 0)
             exact = purge("purge", {
                 "x-fluxheim-cache-vhost": "assets",
                 "x-fluxheim-cache-host": "cache.test",
                 "x-fluxheim-cache-path": "/assets/app.css",
             })
             assert exact["purged"]
+            interval(0, 1, 0, 0, 1)
             if metrics:
                 connection = http.client.HTTPConnection("127.0.0.1", metrics_port, timeout=3)
                 try:
@@ -139,12 +244,22 @@ def run_case(parent, backend, metrics=False):
                     text = response.read(2 * 1024 * 1024 + 1).decode("utf-8")
                     assert response.status == 200 and len(text) <= 2 * 1024 * 1024
                     lines = set(text.splitlines())
-                    tiers = ("memory", "disk") if copies == 2 else (("memory",) if backend == "memory" else ("disk",))
                     for tier in tiers:
-                        assert f'fluxheim_cache_activity_total{{event="purge",tier="{tier}"}} 1' in lines
-                        assert f'fluxheim_cache_activity_scope_total{{event="purge",route="",scope="vhost",tier="{tier}",vhost="assets"}} 1' in lines
+                        expected = {"miss": 1, "store": 1, "purge": 1}
+                        if tier == tiers[0]:
+                            expected["hit"] = 2
+                        for event, value in expected.items():
+                            assert f'fluxheim_cache_activity_total{{event="{event}",tier="{tier}"}} {value}' in lines, (tier, event)
+                            assert f'fluxheim_cache_activity_scope_total{{event="{event}",route="",scope="vhost",tier="{tier}",vhost="assets"}} {value}' in lines, (tier, event)
                 finally:
                     connection.close()
+            purge("activity/reset")
+            assert request(public, "/skip.css", headers={"Cookie": "session=fixture"}) == "BYPASS"
+            interval(0, 0, 0, 0, 0)
+            assert request(public, "/private.css") != "HIT"
+            interval(0, 0, 1, 0, 0)
+            totals = api(admin, "GET", "status", control)["totals"]
+            assert totals["activity"]["store_refusals"] == copies, totals["activity"]
             fill("/assets/app.css")
             fill("/assets/second.css")
             bulk = purge("purge-bulk?vhost=assets&host=cache.test"
@@ -228,6 +343,7 @@ def run_case(parent, backend, metrics=False):
             finish_soft(soft, first, 35)
             fill("/b.css")
             purge("activity/reset")
+            route_intervals(public, admin, control, tiers)
         print(f"cache operations {backend}: protected commands and bounded purge continuation ok")
 
 

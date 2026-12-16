@@ -109,6 +109,7 @@ pub(crate) struct NativeDiskCache {
     state: Arc<Mutex<NativeDiskCacheState>>,
     mutation_locks: Box<[RwLock<()>]>,
     index_flush: Option<NativeStorageBinIndexFlush>,
+    purges: std::sync::atomic::AtomicU64,
     recovery_lease: Option<native_http1_cache_recovery::FilesystemRecoveryLease>,
 }
 
@@ -180,6 +181,7 @@ impl NativeDiskCache {
             state: Arc::new(Mutex::new(NativeDiskCacheState::default())),
             mutation_locks: native_disk_cache_mutation_locks(),
             index_flush: None,
+            purges: Default::default(),
             recovery_lease,
         };
         if cache
@@ -259,11 +261,14 @@ impl NativeDiskCache {
         stats
     }
 
-    pub(crate) fn lookup(
+    pub(crate) fn lookup<T>(
         &self,
         key: &str,
         request_variant_key: impl Fn(&[String]) -> Option<String>,
-    ) -> std::io::Result<Option<NativeMemoryCacheEntry>> {
+        map: impl FnOnce(NativeMemoryCacheEntry, SerializedCacheObject) -> T,
+    ) -> std::io::Result<Option<T>> {
+        let read =
+            |key: &str| self.lookup_combined_map(key, |entry, object| Some(map(entry, object)));
         if let Some(variants) = self.with_state(|state| state.variants.get(key).cloned()) {
             for variant in variants {
                 let Some(variant_key) = request_variant_key(&variant.fields) else {
@@ -272,11 +277,11 @@ impl NativeDiskCache {
                 if variant_key != variant.key {
                     continue;
                 }
-                return self.lookup_combined(&variant.key);
+                return read(&variant.key);
             }
             return Ok(None);
         }
-        self.lookup_combined(key)
+        read(key)
     }
 
     #[cfg(test)]
@@ -285,7 +290,7 @@ impl NativeDiskCache {
         key: &str,
         variant: impl Fn(&[String]) -> Option<String>,
     ) -> Option<NativeMemoryCacheEntry> {
-        self.lookup(key, variant)
+        self.lookup(key, variant, |entry, _| entry)
             .expect("test cache lookup must not be saturated")
     }
 
@@ -295,12 +300,31 @@ impl NativeDiskCache {
             .expect("test cache lookup must not be saturated")
     }
 
+    #[cfg(test)]
     pub(crate) fn store(
         &self,
         key: NativeDiskCacheStoreKey,
         entry: &NativeMemoryCacheEntry,
     ) -> std::io::Result<()> {
-        self.store_inner(key, entry).inspect_err(|_| {
+        self.store_reported(key, entry, None)
+    }
+
+    pub(crate) fn store_reported(
+        &self,
+        key: NativeDiskCacheStoreKey,
+        entry: &NativeMemoryCacheEntry,
+        activity: Option<&crate::native_cache_activity::CacheActivity>,
+    ) -> std::io::Result<()> {
+        let mut evictions = 0;
+        let result = self.store_inner(key, entry, &mut evictions);
+        if let Some(activity) = activity {
+            activity.store(
+                crate::native_cache_activity::Tier::Disk,
+                matches!(result, Ok(true)),
+                evictions,
+            );
+        }
+        result.map(|_| ()).inspect_err(|_| {
             fluxheim_observability::operational::failure(
                 fluxheim_observability::event::FailureReason::CacheWrite,
             )
@@ -311,7 +335,8 @@ impl NativeDiskCache {
         &self,
         key: NativeDiskCacheStoreKey,
         entry: &NativeMemoryCacheEntry,
-    ) -> std::io::Result<()> {
+        evictions: &mut u64,
+    ) -> std::io::Result<bool> {
         let meta = NativeDiskCacheMeta::from_entry(entry, key.vary_fields.clone());
         let disk_key = DiskCacheObjectKey {
             combined: key.combined.clone(),
@@ -351,23 +376,24 @@ impl NativeDiskCache {
             fluxheim_observability::operational::security(
                 fluxheim_observability::event::SecurityReason::AdmissionRejected,
             );
-            return Ok(());
+            return Ok(false);
         }
         let mut index_evictions = native_http1_cache_admission::BIN_INDEX_EVICTIONS_PER_FILL;
         loop {
             let mutation = match self.try_lock_key_mutation(&key.combined) {
                 Ok(guard) => guard,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
                 Err(error) => return Err(error),
             };
             let index_reservation = if matches!(self.backend, NativeDiskCacheBackend::StorageBin(_))
             {
-                let Some(slot) = self.reserve_bin_for_store(&key.combined, &mut index_evictions)?
+                let Some(slot) =
+                    self.reserve_bin_for_store(&key.combined, &mut index_evictions, evictions)?
                 else {
                     fluxheim_observability::operational::security(
                         fluxheim_observability::event::SecurityReason::AdmissionRejected,
                     );
-                    return Ok(());
+                    return Ok(false);
                 };
                 Some(slot)
             } else {
@@ -376,8 +402,8 @@ impl NativeDiskCache {
             let Some(admission) = self.reserve_admission(&key.combined, encoded_len) else {
                 drop(index_reservation);
                 drop(mutation);
-                if !self.evict_until_admissible(&key.combined, encoded_len)? {
-                    return Ok(());
+                if !self.evict_until_admissible(&key.combined, encoded_len, evictions)? {
+                    return Ok(false);
                 }
                 continue;
             };
@@ -385,7 +411,7 @@ impl NativeDiskCache {
             if self.with_state(|state| state.objects.contains_key(&key.combined)) {
                 // A failed unlink must not lose accounting or overwrite a
                 // still-owned object with a second charged representation.
-                return Ok(());
+                return Ok(false);
             }
             let Some(location) = self.write_encoded_object(&key.combined, &encoded)? else {
                 // Fragmentation can require eviction even with sufficient
@@ -395,8 +421,9 @@ impl NativeDiskCache {
                 drop(index_reservation);
                 drop(mutation);
                 if !self.evict_oldest()? {
-                    return Ok(());
+                    return Ok(false);
                 }
+                *evictions = evictions.saturating_add(1);
                 continue;
             };
             let abandoned = self.with_state_mut(|state| {
@@ -435,18 +462,19 @@ impl NativeDiskCache {
             });
             if let Some(NativeDiskCacheLocation::StorageBin(location)) = abandoned {
                 self.release_storage_bin_location(location)?;
-                return Ok(());
+                return Ok(false);
             }
             break;
         }
         self.persist_storage_bin_index();
-        Ok(())
+        Ok(true)
     }
 
     fn evict_until_admissible(
         &self,
         incoming_key: &str,
         incoming_weight: u64,
+        evictions: &mut u64,
     ) -> std::io::Result<bool> {
         if incoming_weight > self.max_bytes {
             return Ok(false);
@@ -467,6 +495,7 @@ impl NativeDiskCache {
             if !self.evict_oldest()? {
                 return Ok(false);
             }
+            *evictions = evictions.saturating_add(1);
             evicted = true;
         }
     }
@@ -500,17 +529,18 @@ impl NativeDiskCache {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn lookup_combined(
         &self,
         combined_key: &str,
     ) -> std::io::Result<Option<NativeMemoryCacheEntry>> {
-        self.lookup_combined_map(combined_key, Some)
+        self.lookup_combined_map(combined_key, |entry, _| Some(entry))
     }
 
     pub(crate) fn lookup_combined_map<T>(
         &self,
         combined_key: &str,
-        validate: impl FnOnce(NativeMemoryCacheEntry) -> Option<T>,
+        validate: impl FnOnce(NativeMemoryCacheEntry, SerializedCacheObject) -> Option<T>,
     ) -> std::io::Result<Option<T>> {
         #[cfg(test)]
         self.with_state_mut(|state| state.lookup_attempts += 1);
@@ -527,14 +557,14 @@ impl NativeDiskCache {
         combined_key: &str,
         read: impl FnOnce(&NativeDiskCacheRecord) -> std::io::Result<SerializedCacheObject>,
     ) -> std::io::Result<Option<NativeMemoryCacheEntry>> {
-        self.get_combined_with_reader_and_validation(combined_key, read, Some)
+        self.get_combined_with_reader_and_validation(combined_key, read, |entry, _| Some(entry))
     }
 
     fn get_combined_with_reader_and_validation<T>(
         &self,
         combined_key: &str,
         read: impl FnOnce(&NativeDiskCacheRecord) -> std::io::Result<SerializedCacheObject>,
-        validate: impl FnOnce(NativeMemoryCacheEntry) -> Option<T>,
+        validate: impl FnOnce(NativeMemoryCacheEntry, SerializedCacheObject) -> Option<T>,
     ) -> std::io::Result<Option<T>> {
         // Keep the allocation owned until reading finishes; purge/replacement
         // must not recycle a range beneath an active storage-bin reader.
@@ -571,7 +601,9 @@ impl NativeDiskCache {
             self.remove_if_unchanged(combined_key, &record)?;
             return Ok(None);
         }
-        let entry = match native_memory_entry_from_disk_object(&object).and_then(validate) {
+        let entry = match native_memory_entry_from_disk_object(&object)
+            .and_then(|entry| validate(entry, object))
+        {
             Some(entry) => entry,
             None => {
                 drop(read_guard);

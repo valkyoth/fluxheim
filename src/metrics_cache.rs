@@ -97,15 +97,23 @@ pub fn record_native_cache_runtime_totals(totals: &fluxheim_server::NativeCacheR
 }
 
 pub fn record_cache_activity(tier: &str, event: &str) {
+    add_cache_activity(tier, event, 1);
+}
+
+fn add_cache_activity(tier: &str, event: &str, count: u64) {
     match cache_activity_total() {
         Ok(counter) => counter
             .with_label_values(&[cache_tier_label(tier), cache_event_label(event)])
-            .inc(),
+            .inc_by(count),
         Err(error) => log::debug!("metrics counter unavailable: {error}"),
     }
 }
 
 pub fn record_cache_activity_scope(vhost: &str, route: Option<&str>, tier: &str, event: &str) {
+    add_cache_activity_scope(vhost, route, tier, event, 1);
+}
+
+fn add_cache_activity_scope(vhost: &str, route: Option<&str>, tier: &str, event: &str, count: u64) {
     match cache_activity_scope_total() {
         Ok(counter) => counter
             .with_label_values(&[
@@ -115,7 +123,7 @@ pub fn record_cache_activity_scope(vhost: &str, route: Option<&str>, tier: &str,
                 cache_tier_label(tier),
                 cache_event_label(event),
             ])
-            .inc(),
+            .inc_by(count),
         Err(error) => log::debug!("metrics scoped cache counter unavailable: {error}"),
     }
 }
@@ -131,6 +139,11 @@ impl fluxheim_server::NativeCacheMetricsRecorder for NativeCachePrometheusRecord
 
     fn record_activity_scope(&self, vhost: &str, route: Option<&str>, tier: &str, event: &str) {
         record_cache_activity_scope(vhost, route, tier, event);
+    }
+
+    fn record_evictions(&self, vhost: &str, route: Option<&str>, tier: &str, count: u64) {
+        add_cache_activity(tier, "eviction", count);
+        add_cache_activity_scope(vhost, route, tier, "eviction", count);
     }
 
     fn record_operation_duration(

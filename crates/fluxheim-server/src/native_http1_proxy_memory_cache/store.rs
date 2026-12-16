@@ -1,3 +1,4 @@
+use crate::native_cache_activity::Tier;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -208,6 +209,26 @@ impl NativeProxyMemoryCache {
         mode: NativeCacheStoreMode,
         metadata: NativeProxyCacheStoreMetadata,
     ) -> Result<(), &'static str> {
+        self.store_candidate(key, request, response, mode, metadata)
+            .await
+            .inspect_err(|_| {
+                if self.memory_enabled() {
+                    self.activity.store(Tier::Memory, false, 0);
+                }
+                if self.disk.is_some() {
+                    self.activity.store(Tier::Disk, false, 0);
+                }
+            })
+    }
+
+    async fn store_candidate(
+        &self,
+        key: &str,
+        request: &NativeHttp1Request,
+        response: &NativeHttp1Response,
+        mode: NativeCacheStoreMode,
+        metadata: NativeProxyCacheStoreMetadata,
+    ) -> Result<(), &'static str> {
         // Cache records have no trailer section; never store a partial representation.
         if response.trailers.is_some() {
             return Err("response-trailers");
@@ -382,10 +403,13 @@ impl NativeProxyMemoryCache {
                 state.bytes = state.bytes.saturating_add(weight);
                 state.bytes > self.max_bytes
             };
-            if needs_prune {
+            let evictions = if needs_prune {
                 let mut state = lock_native_memory_cache(&self.state, "proxy");
-                prune_native_memory_cache(&mut state, self.max_bytes);
-            }
+                prune_native_memory_cache(&mut state, self.max_bytes)
+            } else {
+                0
+            };
+            self.activity.store(Tier::Memory, true, evictions);
         }
         if let Some(disk) = &self.disk {
             let disk = Arc::clone(disk);
@@ -396,11 +420,13 @@ impl NativeProxyMemoryCache {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AdmissionRejected,
                 );
+                self.activity.store(Tier::Disk, false, 0);
                 return Ok(());
             };
+            let activity = self.activity.clone();
             match tokio::task::spawn_blocking(move || {
                 let _blocking_permit = blocking_permit;
-                disk.store(disk_key, &entry)
+                disk.store_reported(disk_key, &entry, Some(&activity))
             })
             .await
             {
@@ -412,6 +438,7 @@ impl NativeProxyMemoryCache {
                     );
                 }
                 Err(error) => {
+                    self.activity.store(Tier::Disk, false, 0);
                     fluxheim_observability::operational::failure(
                         fluxheim_observability::event::FailureReason::CacheWrite,
                     );

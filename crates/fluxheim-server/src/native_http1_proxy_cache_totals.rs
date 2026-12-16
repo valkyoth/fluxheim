@@ -64,20 +64,7 @@ fn totals_from_handles(registry: &mut Vec<NativeCacheStatsHandle>) -> NativeCach
         if handle.memory_enabled
             && let Some(memory_state) = memory_state
         {
-            let state = lock_native_memory_cache(&memory_state, "proxy stats");
-            totals.memory_tiers = totals.memory_tiers.saturating_add(1);
-            totals.memory_entries = totals
-                .memory_entries
-                .saturating_add(state.objects.len() as u64);
-            totals.memory_weighted_size_bytes = totals
-                .memory_weighted_size_bytes
-                .saturating_add(state.bytes);
-            totals.memory_max_size_bytes = totals
-                .memory_max_size_bytes
-                .saturating_add(handle.memory_max_bytes);
-            totals.memory_purge_index_entries = totals
-                .memory_purge_index_entries
-                .saturating_add(state.purge_index.len() as u64);
+            totals.add_memory(&memory_state, handle.memory_max_bytes);
         }
         if let Some(disk) = disk
             && !counted_disks
@@ -93,7 +80,25 @@ fn totals_from_handles(registry: &mut Vec<NativeCacheStatsHandle>) -> NativeCach
 }
 
 impl NativeCacheRuntimeTotals {
-    fn add_disk(&mut self, disk: NativeDiskCacheStats) {
+    pub(crate) fn add_memory(
+        &mut self,
+        memory_state: &Mutex<NativeMemoryCacheState>,
+        max_bytes: u64,
+    ) {
+        let state = lock_native_memory_cache(memory_state, "proxy stats");
+        self.memory_tiers = self.memory_tiers.saturating_add(1);
+        self.memory_entries = self
+            .memory_entries
+            .saturating_add(state.objects.len() as u64);
+        self.memory_weighted_size_bytes =
+            self.memory_weighted_size_bytes.saturating_add(state.bytes);
+        self.memory_max_size_bytes = self.memory_max_size_bytes.saturating_add(max_bytes);
+        self.memory_purge_index_entries = self
+            .memory_purge_index_entries
+            .saturating_add(state.purge_index.len() as u64);
+    }
+
+    pub(crate) fn add_disk(&mut self, disk: NativeDiskCacheStats) {
         self.disk_tiers = self.disk_tiers.saturating_add(1);
         self.disk_entries = self.disk_entries.saturating_add(disk.entries);
         self.disk_size_bytes = self.disk_size_bytes.saturating_add(disk.size_bytes);

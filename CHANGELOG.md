@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Protected cache status now reports live per-vhost and per-route occupancy
+  and activity. [Resetting the admin interval](docs/guides/cache-operations.md#measure-a-cache-interval)
+  leaves cached objects and Prometheus counters intact. Disk hits promoted to
+  memory retain their purge path and tags.
+
 - Server builds without metrics now reject `[metrics] enabled = true` before
   starting listeners. Disable it in shared configuration or select a build
   with the metrics feature. ACME-only operations keep their narrower checks.

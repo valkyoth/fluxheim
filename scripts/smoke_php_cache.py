@@ -59,6 +59,13 @@ def page_cases(listen):
 
 
 def variants_and_purge(listen, admin, token, route):
+    def serving_tier():
+        host = api(admin, "GET", "status", token)["vhosts"][0]
+        scope = host["routes"][0] if route else host
+        return scope["memory"] or scope["disk"]
+
+    api(admin, "POST", "activity/reset", token)
+    assert serving_tier()["activity"]["requests"] == 0
     counters = set()
     for lang in ("sv", "en"):
         headers = {"Accept-Language": lang}
@@ -66,6 +73,9 @@ def variants_and_purge(listen, admin, token, route):
         assert cached(listen, "/languages", "HIT", headers=headers) == first
         counters.add(first)
     assert len(counters) == 2
+    before = serving_tier()
+    assert before["activity"]["hits"] == before["activity"]["stores"] == 2
+    assert before["activity"]["misses"] == 2
     params = {
         "x-fluxheim-cache-vhost": "php.example.test",
         "x-fluxheim-cache-host": "php.example.test",
@@ -75,6 +85,9 @@ def variants_and_purge(listen, admin, token, route):
         params["x-fluxheim-cache-route"] = "php-route"
     result = api(admin, "POST", "purge", token, params)
     assert result["purged"]
+    after = serving_tier()
+    assert after["activity"]["purges"] == 1
+    assert after["entries"] == before["entries"] - 2
     for lang in ("sv", "en"):
         assert cached(listen, "/languages", "MISS", headers={"Accept-Language": lang}) not in counters
 
