@@ -41,9 +41,10 @@ codecs and the live ACME client. PHP-FPM itself is not part of a native archive.
 | `php` | Yes | No | No | Yes | No | No | No |
 
 The seventh archive, `config-tester`, contains only `fluxheim-config-tester`,
-built with `profile-development`. It does not start a server and is not a
-substitute for validating/running the executable you will actually deploy.
-Its feature set does not include Wasm or an alternative TLS backend.
+built with `profile-development,profile-wasm`. It includes Wasm and PHP
+validation but not an alternative TLS backend. [Choose the server profile](command-line.md#choose-the-target-profile)
+you intend to deploy. The tester does not start a server and is not a
+substitute for validating and running that executable with its real mounts.
 
 Important choices:
 

@@ -121,12 +121,17 @@ class InstallationProfileTests(unittest.TestCase):
         columns = ({"web"}, {"cache"}, {"load-balancer"}, {"php-fpm"}, {"wasm"},
                    {"metrics", "metrics-otlp", "otel-tracing", "otel-otlp"},
                    {"geoip", "stream-proxy", "traffic-mirror"})
+        tester = expanded(PROFILES["config-tester"].split(","))
+        self.assertIn(f'built with `{PROFILES["config-tester"]}`', guide)
+        self.assertTrue({"wasm", "php-fpm"} <= tester)
+        self.assertNotIn("tls-openssl", tester)
         for profile, selection in PROFILES.items():
             features = expanded(selection.split(","))
             self.assertNotIn("udp-proxy", features)
             if profile == "config-tester":
-                self.assertNotIn("wasm", features)
                 continue
+            required = {f for f in features if not f.startswith("profile-")}
+            self.assertFalse(required - tester, f"{profile}: tester missing {required - tester}")
             common = {"proxy", "tls-rustls", "acme-client", "compression-gzip",
                       "compression-zstd", "compression-brotli"}
             self.assertTrue(common <= features)

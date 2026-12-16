@@ -159,11 +159,13 @@ class BuildGuideTests(unittest.TestCase):
             self.assertIn(boundary, GUIDE)
 
     def test_config_checks_are_not_documented_as_runtime_qualification(self):
+        prose = " ".join(GUIDE.split())
         for phrase in ("does not start an HTTP", "not every filesystem read",
-                       "not a strict readiness gate", "not complete release-profile models",
+                       "not a strict readiness gate", "target server profile",
+                       "Validate with the actual server binary and mounts as well",
                        "includes nested root features", "assumes defaults are disabled",
                        "not a substitute for compilation", "does not install an external daemon"):
-            self.assertIn(phrase, GUIDE)
+            self.assertIn(phrase, prose)
         self.assertIn("command-line.md#standalone-configuration-tester", GUIDE)
 
 
