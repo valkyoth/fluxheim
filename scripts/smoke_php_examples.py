@@ -260,6 +260,24 @@ def upload_checks(root, source, listen, *, measure=False):
 request_body_spool_threshold_bytes = "64KiB"
 request_body_spool_dir = "incoming"''')
 
+    limited = replace_once(direct, "[server.process]", "[server.process]\nmax_php_uploads = 1")
+    with gateway(root, limited, listen):
+        # A partial upload owns the sole process slot before FastCGI runs.
+        with socket.create_connection(("127.0.0.1", listen), timeout=5) as first:
+            first.sendall(b"PUT /index.php?upload HTTP/1.1\r\nHost: php.example.test\r\n"
+                          b"Content-Length: 65538\r\nConnection: close\r\n\r\n" + b"a" * (threshold + 1))
+            deadline = time.monotonic() + 3
+            while not spool.is_dir():
+                assert time.monotonic() < deadline, "upload did not open a spool"
+                time.sleep(0.01)
+            assert request(listen, "/index.php?upload", "PUT", b"b" * (threshold + 1))[0] == 503
+            first.sendall(b"a")
+            response = http.client.HTTPResponse(first)
+            response.begin()
+            assert response.status == 200 and len(response.read(8193)) < 8193
+        assert request(listen, "/index.php?upload", "PUT", b"c" * (threshold + 1))[0] == 200
+    spool.rmdir()
+
     def check(data, body, chunked):
         headers = {} if chunked else {"Content-Length": str(len(data))}
         status, _, reply = request(listen, "/index.php?upload", "PUT", body, headers)

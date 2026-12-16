@@ -491,10 +491,18 @@ for a custom no-store signal and [fill locks](cache.md#protect-the-origin).
   X-Forwarded-Host and X-Forwarded-Proto). Other application headers bypass
   the cache, even when later removed by policy. Request and correlation IDs,
   traceparent and tracestate are not passed to PHP on a shared page fill.
-- Remaining header names and values, including their order, are part of the
-  variant. This can reduce sharing across clients when client IP headers are
-  enabled. Existing PHP cache entries start cold after the upgrade. Only
-  enable page caching for public responses independent of session state.
+- On a shared fill, PHP does not receive `REMOTE_ADDR`, `REMOTE_PORT`,
+  `Forwarded`, `X-Forwarded-For` or `X-Real-IP`. Fluxheim also omits
+  `User-Agent` by default. These fields do not split the cache by visitor.
+  The remaining header names, values and order still distinguish variants.
+  Existing PHP entries start cold after the upgrade.
+- If PHP selects a public layout by browser, add
+  `vary_request_headers = ["User-Agent"]` to the same cache table. This
+  passes the header to PHP and caches each distinct value separately, which
+  can reduce hits. For IP-dependent pages, use a separate uncached route
+  or add the path to `bypass_path_prefixes` **before** the first request.
+  Bypass uses the normal PHP request policy. Also return
+  `Cache-Control: private, no-store` for personalized content.
 - Only nonempty 200 responses of allowed types and sizes can be stored.
   The configured TTL is a ceiling and applies when PHP supplies no freshness
   lifetime. A shorter shared lifetime wins. Set-Cookie, private, no-cache,

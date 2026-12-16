@@ -121,7 +121,7 @@ fn lookup_request(
 ) -> NativeHttp1Request {
     let mut snapshot = request.metadata_snapshot();
     let mut hash = Sha256::new();
-    hash.update(b"fluxheim-fastcgi-context-v2\0");
+    hash.update(b"fluxheim-fastcgi-context-v3\0");
     hash.update([u8::from(request.downstream_tls)]);
     for value in [
         native_php_request_host(request).unwrap_or_default(),
@@ -183,22 +183,40 @@ impl NativePhpFpmRoute {
                 .uncached(cache, request, plan, reason, only_cached)
                 .await;
         }
-        // Per-request diagnostics must neither personalize a shared fill nor
-        // make every generated request ID a unique cache entry.
+        // A public fill must not depend on the caller's network or browser.
+        // Both views already exist: sanitize the lookup AND the FastCGI input.
+        let vary_agent = cache
+            .config
+            .vary_request_headers
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("user-agent"));
         request.headers.retain(|(field, _)| {
-            !matches!(
-                field.to_ascii_lowercase().as_str(),
-                "x-request-id" | "x-correlation-id" | "traceparent" | "tracestate"
-            )
+            (vary_agent || !field.eq_ignore_ascii_case("user-agent"))
+                && !matches!(
+                    field.to_ascii_lowercase().as_str(),
+                    "x-request-id"
+                        | "x-correlation-id"
+                        | "traceparent"
+                        | "tracestate"
+                        | "forwarded"
+                        | "x-forwarded-for"
+                        | "x-real-ip"
+                )
         });
         plan.params.retain(|(field, _)| {
-            !matches!(
-                field.as_str(),
-                "HTTP_X_REQUEST_ID"
-                    | "HTTP_X_CORRELATION_ID"
-                    | "HTTP_TRACEPARENT"
-                    | "HTTP_TRACESTATE"
-            )
+            (vary_agent || field != "HTTP_USER_AGENT")
+                && !matches!(
+                    field.as_str(),
+                    "REMOTE_ADDR"
+                        | "REMOTE_PORT"
+                        | "HTTP_FORWARDED"
+                        | "HTTP_X_FORWARDED_FOR"
+                        | "HTTP_X_REAL_IP"
+                        | "HTTP_X_REQUEST_ID"
+                        | "HTTP_X_CORRELATION_ID"
+                        | "HTTP_TRACEPARENT"
+                        | "HTTP_TRACESTATE"
+                )
         });
         let snapshot = lookup_request(request, public_url.0, plan);
         let key = match cache.lookup_with_key_components(&snapshot, &[]).await {

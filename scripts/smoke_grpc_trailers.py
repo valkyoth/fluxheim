@@ -65,7 +65,7 @@ def streaming(stub, service):
     except grpc.RpcError as error:
         assert error.code() == grpc.StatusCode.UNAVAILABLE, error
     else:
-        raise AssertionError("an open server stream released route admission")
+        raise AssertionError("an open server stream released admission early")
     service.next_reply.set()
     assert list(watch) == [second]
     assert tuple(watch.trailing_metadata()) == METADATA
@@ -101,7 +101,7 @@ def streaming(stub, service):
     assert stub.Hello(first, timeout=5).text == "hello first"
 
 
-def exercise(root, origin, service):
+def exercise(root, origin, service, *, process_limit=False):
     with socket.socket() as public, socket.socket() as secure:
         public.bind(("127.0.0.1", 0))
         secure.bind(("127.0.0.1", 0))
@@ -112,7 +112,10 @@ def exercise(root, origin, service):
                               f'tls_listen = ["127.0.0.1:{port}"]')
     source = replace_once(source, "127.0.0.1:9001", f"127.0.0.1:{origin}")
     source = replace_once(source, "app.example.test", "localhost")
-    source += """
+    if process_limit:
+        source = replace_once(source, "[server.process]", "[server.process]\nmax_grpc_streams = 1")
+    else:
+        source += """
 [vhosts.routes.concurrency]
 enabled = true
 max_in_flight = 1
@@ -173,6 +176,9 @@ def main():
         server.start()
         try:
             exercise(Path(directory), port, service)
+            for event in (service.next_reply, service.got_first, service.cancelled):
+                event.clear()
+            exercise(Path(directory), port, service, process_limit=True)
         finally:
             server.stop(0).wait(timeout=5)
     print("Generated gRPC unary, server/client streaming, duplex, cancellation and trailers passed")

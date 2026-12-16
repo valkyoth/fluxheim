@@ -36,6 +36,8 @@ defaults is rejected rather than silently ignored.
 | Setting | Default / accepted values | Actual native behavior |
 | --- | --- | --- |
 | `threads` | `1`; integer `1..1024` | Number of Tokio async worker threads. Not the total OS thread count or a request concurrency limit. |
+| `max_grpc_streams` | `256`; integer `1..1024` | Active [streaming gRPC calls](grpc.md#streaming-limits) across listeners. Each client is still limited to 16. |
+| `max_php_uploads` | `64`; integer `1..256` | Open [PHP upload files](php-runtime-support.md#bodies-spooling-and-memory) across handlers. Each client is still limited to four. |
 | `upstream_keepalive_pool_size` | `128`; integer `1..16384` | Passed to native HTTP proxy client construction for connection reuse. Not a global connection/admission budget; see [proxy transport](reverse-proxy.md). |
 | `grace_period_seconds` | Omitted; positive integer seconds when set | Wait before asking listeners/background services to stop. New requests can still arrive during this delay. Omit it for no delay; `0` is rejected. |
 | `graceful_shutdown_timeout_seconds` | Omitted means effective `30`; positive integer seconds when set | Bounds the tracked async task drain after the grace delay. Ongoing work is aborted on timeout. It is not a total process-exit deadline. |
@@ -54,6 +56,28 @@ Naming a path alone never activates either feature. Paths are still checked even
 an unsafe PID path can therefore fail validation. Relative paths use the defining
 configuration file's directory, not the working directory. These fields do not
 create missing runtime directories or relax filesystem ownership requirements.
+
+### Size Streaming And Upload Capacity
+
+For example, to allow up to 128 simultaneous gRPC streams and 32 PHP spool
+files behind a single gateway, merge these settings into your configuration:
+
+```toml
+[server]
+trusted_proxies = ["192.0.2.10"]
+
+[server.process]
+max_grpc_streams = 128
+max_php_uploads = 32
+```
+
+Replace the example address with your actual proxy or use only reviewed
+[CDN ranges](cloudflare-origin-support.md). The edge must supply accurate
+`X-Forwarded-For` values. Without trusted forwarding, visitors behind one
+proxy may all count as one client. Omit `trusted_proxies` for direct traffic.
+Each effective IPv4 address or IPv6 /64 shares a client allowance. Raising
+the totals does not raise individual limits. Restart or replace the process
+to change either total; a snapshot reload cannot resize them.
 
 ### Track A Process
 

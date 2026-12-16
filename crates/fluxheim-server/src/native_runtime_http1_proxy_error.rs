@@ -6,6 +6,9 @@ use super::NativeHttp1ProxyRuntimeError;
 impl fmt::Display for NativeHttp1ProxyRuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ProcessAdmission => formatter.write_str(
+                "invalid or conflicting process limits; changing admission limits requires a process restart",
+            ),
             Self::Bind { addr, source } => {
                 write!(
                     formatter,
@@ -110,6 +113,7 @@ impl Error for NativeHttp1ProxyRuntimeError {
             Self::DuplicateInheritedListener { .. }
             | Self::InheritedListenerCount { .. }
             | Self::InheritedListenerNotListening { .. }
+            | Self::ProcessAdmission
             | Self::MissingProxyHttpListener
             | Self::MissingInheritedListener { .. }
             | Self::UnsupportedTlsAlpn { .. }

@@ -91,8 +91,10 @@ def rates(source):
                 before = len(hits)
                 statuses = [get(port, headers={"X-Forwarded-For": f"192.0.2.{last}"})[0]
                             for last in range(1, 33)]
-                assert statuses == [200] * (limit + 1) + [429] * (31 - limit), statuses
-                assert len(hits) == before + limit + 1
+                # Consecutive last octets visit all 16 overflow shards.
+                allowed = min(limit + 16, len(statuses))
+                assert statuses == [200] * allowed + [429] * (len(statuses) - allowed), statuses
+                assert len(hits) == before + allowed
         expiring = replace_once(trusted, "table_max_entries = 65536", "table_max_entries = 1")
         expiring = replace_once(expiring, "entry_ttl_secs = 300", "entry_ttl_secs = 1")
         with gateway(expiring, upstream) as port:

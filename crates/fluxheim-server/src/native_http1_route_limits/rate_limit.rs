@@ -42,7 +42,6 @@ struct NativeRateLimitBucket {
 
 #[derive(Debug)]
 struct NativeRateLimitState {
-    overflow: Mutex<Option<NativeRateLimitBucket>>,
     slots: Arc<Semaphore>,
     next_prune: AtomicUsize,
     shards: Box<[Mutex<NativeRateLimitBuckets>]>,
@@ -57,7 +56,6 @@ impl NativeRateLimitState {
         };
         Self {
             slots: Arc::new(Semaphore::new(capacity)),
-            overflow: Mutex::new(None),
             next_prune: AtomicUsize::new(0),
             shards: native_rate_limit_shards(),
         }
@@ -76,6 +74,7 @@ impl NativeRateLimitState {
 
 #[derive(Debug)]
 struct NativeRateLimitBuckets {
+    overflow: Option<NativeRateLimitBucket>,
     entries: HashMap<NativeRateLimitKey, NativeRateLimitBucket>,
     prune_queue: VecDeque<NativeRateLimitKey>,
     last_pruned_at: Option<Instant>,
@@ -203,21 +202,21 @@ impl NativeRateLimit {
         }
         if !buckets.entries.contains_key(&key) {
             let Ok(slot) = self.state.slots.clone().try_acquire_owned() else {
-                drop(buckets);
                 if !(1..=fluxheim_config::config_access::MAX_RATE_LIMIT_TABLE_ENTRIES)
                     .contains(&self.table_max_entries)
                 {
                     return NativeRateLimitDecision::Reject(self.status);
                 }
-                let Ok(mut shared) = self.state.overflow.lock() else {
-                    return NativeRateLimitDecision::Reject(self.status);
-                };
-                let bucket = shared.get_or_insert_with(|| NativeRateLimitBucket {
-                    _slot: None,
-                    tokens: self.burst,
-                    updated_at: now,
-                    last_seen: now,
-                });
+                // Keep one bounded fallback per shard. A single client cannot
+                // spend the other shards' bursts, even at full table capacity.
+                let bucket = buckets
+                    .overflow
+                    .get_or_insert_with(|| NativeRateLimitBucket {
+                        _slot: None,
+                        tokens: self.burst,
+                        updated_at: now,
+                        last_seen: now,
+                    });
                 return self.charge(bucket, now);
             };
             if buckets.entries.try_reserve(1).is_err()
@@ -311,6 +310,7 @@ fn native_rate_limit_shards() -> Box<[Mutex<NativeRateLimitBuckets>]> {
     (0..NATIVE_RATE_LIMIT_SHARDS)
         .map(|_| {
             Mutex::new(NativeRateLimitBuckets {
+                overflow: None,
                 entries: HashMap::new(),
                 prune_queue: VecDeque::new(),
                 last_pruned_at: None,

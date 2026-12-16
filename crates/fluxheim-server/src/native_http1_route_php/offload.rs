@@ -25,15 +25,22 @@ impl NativePhpFpmRoute {
             && plan.response.status() == 200
             && matches!(request.method.as_str(), "GET" | "HEAD")
         {
-            if request
-                .headers
+            if plan
+                .response
+                .headers()
                 .iter()
-                .chain(&request.trailers)
-                .any(|(name, _)| {
-                    name.eq_ignore_ascii_case("authorization")
-                        || name.eq_ignore_ascii_case("cookie")
-                })
+                .any(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                || request
+                    .headers
+                    .iter()
+                    .chain(&request.trailers)
+                    .any(|(name, _)| {
+                        name.eq_ignore_ascii_case("authorization")
+                            || name.eq_ignore_ascii_case("cookie")
+                    })
             {
+                plan.response.remove_header("cache-control");
+                plan.response.remove_header("expires");
                 plan.response
                     .push_header("cache-control", "private, no-store");
             } else {

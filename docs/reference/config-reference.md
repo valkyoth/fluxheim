@@ -117,6 +117,8 @@ upgrade_sock = "/run/fluxheim/fluxheim-upgrade.sock"
 certificate_reload_sock = "/run/fluxheim/fluxheim-cert-reload.sock"
 threads = 1
 upstream_keepalive_pool_size = 128
+max_grpc_streams = 256
+max_php_uploads = 64
 grace_period_seconds = 10
 graceful_shutdown_timeout_seconds = 30
 
@@ -208,6 +210,11 @@ Notes:
   for defaults, limits and supported alternatives. Process-plan changes require
   a process upgrade, not a live snapshot reload. `threads` controls Tokio async
   workers, not total process threads or admission limits.
+- `server.process.max_grpc_streams` (1 to 1024, default 256) limits streaming
+  gRPC calls. `server.process.max_php_uploads` (1 to 256, default 64) limits
+  open PHP spool files. These are separate process totals, in addition to
+  per-client limits of 16 calls and four files. See the
+  [proxy and capacity example](../guides/service-lifecycle.md#size-streaming-and-upload-capacity).
 - On process shutdown, `grace_period_seconds` delays the drain request when it
   is configured. Fluxheim then drops native accept sockets while established
   HTTP, HTTPS, HTTP/2, and local HTTP connections drain.
@@ -3937,7 +3944,8 @@ rejects instead of queueing indefinitely. If `burst` is omitted or zero,
 Fluxheim uses `requests_per_second` as the burst. `table_max_entries` is a
 strict identity budget shared across the shards of each policy. At capacity,
 existing clients retain their buckets. Until a slot becomes available, new
-clients share one overflow bucket with the same rate and burst. IPv6 clients
+clients share one overflow bucket per shard (16 total), each with the same
+rate and burst as an individual client. IPv6 clients
 share a /64; IPv4-mapped addresses use the IPv4 key.
 A bounded scan under pressure can remove entries idle for
 longer than `entry_ttl_secs` once they have fully refilled. Very large values can still
@@ -4251,7 +4259,8 @@ only complete uploads. A route-decision hook that can change the destination
 requires initial buffering. See [upload budgets and examples](../guides/php-runtime-support.md#bodies-spooling-and-memory).
 The directory and threshold must be configured together. Optionally set
 `php.request_body_spool_max_in_flight` (1 to 64, default 16) per PHP action.
-The process cap is 64 files and a client can hold four across actions.
+The process cap defaults to 64 files (`server.process.max_php_uploads`)
+and a client can hold four across actions.
 On Unix, the securely
 created spool entry is unlinked immediately and Fluxheim retains its open file
 descriptor for request and retry readers, preventing a crash from leaving a

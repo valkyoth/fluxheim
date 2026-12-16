@@ -75,6 +75,8 @@ policy_fragment!(ProcessFragment => ServerProcessConfig {
         listener_tasks_per_fd: usize,
         work_stealing: bool,
         upstream_keepalive_pool_size: usize,
+        max_grpc_streams: usize,
+        max_php_uploads: usize,
         max_retries: usize,
     }
     optional {

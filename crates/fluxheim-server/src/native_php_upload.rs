@@ -8,10 +8,7 @@ use fluxheim_php_fpm::{PhpRequestBody, PhpUploadSpool};
 use tokio::sync::Semaphore;
 use tokio::time::{Duration, Instant};
 
-use crate::client_capacity::Capacity;
 use crate::{NativeHttp1Request, NativeHttp1RequestBody};
-
-static CLIENTS: std::sync::LazyLock<Capacity> = std::sync::LazyLock::new(|| Capacity::new(64, 4));
 
 async fn open_spool(
     dir: &std::path::Path,
@@ -22,7 +19,10 @@ async fn open_spool(
         .clone()
         .try_acquire_owned()
         .map_err(|_| io::ErrorKind::WouldBlock)?;
-    let client = CLIENTS.acquire(client).ok_or(io::ErrorKind::WouldBlock)?;
+    let client = crate::client_capacity::process()
+        .uploads
+        .acquire(client)
+        .ok_or(io::ErrorKind::WouldBlock)?;
     PhpUploadSpool::open_with_admission(dir, (pool, client)).await
 }
 

@@ -145,8 +145,10 @@ change the destination, the HTTP layer must buffer first; PHP can move the
 body to disk after selection, but that does not lower peak ingress memory.
 
 The shared `server.limits.max_buffered_request_body_bytes` budget still
-counts the **full** upload, including disk-backed bytes. A process can hold
-at most 64 PHP upload files across receivers, writers and replay readers.
+counts the **full** upload, including disk-backed bytes. By default a process
+can hold 64 PHP upload files across receivers, writers and replay readers.
+Set [`server.process.max_php_uploads`](service-lifecycle.md#size-streaming-and-upload-capacity)
+to 1 through 256 to change this total. It does not enable spooling by itself.
 Each PHP handler has a separate `request_body_spool_max_in_flight` limit
 (default 16, range 1 to 64; set it only with spooling enabled). In this
 example up to eight files can be in use while up to four calls execute in

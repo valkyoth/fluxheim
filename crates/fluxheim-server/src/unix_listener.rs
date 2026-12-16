@@ -115,8 +115,9 @@ impl<'a> Stage<'a> {
             {
                 // Serialize stale-name reclamation by cooperating publishers.
                 // The lock is released when the pinned directory is dropped.
-                fs::flock(self.parent, fs::FlockOperation::NonBlockingLockExclusive)
-                    .map_err(|_| io::ErrorKind::AddrInUse)?;
+                lock_for_reclaim(self.parent, || {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                })?;
                 let probe =
                     socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
                 probe.set_nonblocking(true)?;
@@ -151,6 +152,21 @@ impl<'a> Stage<'a> {
         #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
         fs::linkat(&self.directory, LEAF, self.parent, name, AtFlags::empty())?;
         Ok(())
+    }
+}
+
+fn lock_for_reclaim(parent: BorrowedFd<'_>, mut pause: impl FnMut()) -> io::Result<()> {
+    // Independent stale sockets can share a directory during startup.
+    let mut retries = 4;
+    loop {
+        match fs::flock(parent, fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::AGAIN) if retries > 0 => {
+                retries -= 1;
+                pause();
+            }
+            Err(_) => return Err(io::ErrorKind::AddrInUse.into()),
+        }
     }
 }
 
@@ -195,6 +211,27 @@ fn private_stage_does_not_change_concurrent_creation_or_overwrite_a_new_file() {
     }
     assert_eq!(std::fs::read(dest).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn reclaim_retries_brief_contention_but_never_waits_indefinitely() {
+    let root = tempfile::tempdir_in(".").unwrap();
+    let holder = fluxheim_config::fs_trust::open_listener_directory(root.path()).unwrap();
+    let other = fluxheim_config::fs_trust::open_listener_directory(root.path()).unwrap();
+    fs::flock(&holder, fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let mut pauses = 0;
+    let error = lock_for_reclaim(other.as_fd(), || pauses += 1).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    assert_eq!(pauses, 4);
+    lock_for_reclaim(other.as_fd(), || {
+        fs::flock(&holder, fs::FlockOperation::Unlock).unwrap();
+    })
+    .unwrap();
+    assert_eq!(
+        fs::flock(&holder, fs::FlockOperation::NonBlockingLockExclusive),
+        Err(rustix::io::Errno::AGAIN)
+    );
 }
 
 #[cfg(test)]

@@ -32,6 +32,26 @@ fn totals(limiter: &NativeRateLimit) -> usize {
 }
 
 #[test]
+fn full_table_isolates_overflow_clients_across_shards() {
+    use NativeRateLimitDecision::*;
+    let now = Instant::now();
+    let limiter = rate_policy(1);
+    assert_eq!(limiter.check_at(Some(ip(0)), now), Allow);
+    let mut seen = std::collections::HashSet::new();
+    for id in 1..=64 {
+        let client = Some(ip(id));
+        let first = seen.insert(native_rate_limit_shard(client.into()));
+        assert_eq!(
+            limiter.check_at(client, now),
+            if first { Allow } else { Reject(429) }
+        );
+        assert_eq!(limiter.check_at(client, now), Reject(429));
+    }
+    assert_eq!(seen.len(), NATIVE_RATE_LIMIT_SHARDS);
+    assert_eq!(totals(&limiter), 1);
+}
+
+#[test]
 fn exact_table_budget_across_shards_and_existing_clients() {
     use NativeRateLimitDecision::*;
     let now = Instant::now();
@@ -40,11 +60,16 @@ fn exact_table_budget_across_shards_and_existing_clients() {
         for id in 1..=max as u32 {
             assert_eq!(limiter.check_at(Some(ip(id)), now), Allow);
         }
-        assert_eq!(limiter.check_at(Some(ip(max as u32 + 1)), now), Allow);
-        for id in 2..=96 {
+        let mut overflow = std::collections::HashSet::new();
+        for id in 1..=96 {
+            let client = Some(ip(max as u32 + id));
             assert_eq!(
-                limiter.check_at(Some(ip(max as u32 + id)), now),
-                Reject(429)
+                limiter.check_at(client, now),
+                if overflow.insert(native_rate_limit_shard(client.into())) {
+                    Allow
+                } else {
+                    Reject(429)
+                }
             );
         }
         assert_eq!(totals(&limiter), max);
@@ -207,7 +232,12 @@ fn cloned_policy_charges_each_distinct_bucket_once_under_races() {
         let expected = if same_client { 1 } else { 17 };
         assert_eq!(
             allowed.load(Ordering::Relaxed),
-            expected + usize::from(!same_client)
+            expected
+                + if same_client {
+                    0
+                } else {
+                    NATIVE_RATE_LIMIT_SHARDS
+                }
         );
         assert_eq!(totals(&limiter), expected);
     }
@@ -225,7 +255,8 @@ fn indeterminate_and_mapped_identity_use_the_same_table_budget() {
         Reject(429)
     );
     assert_eq!(limiter.check_at(Some(ip(2)), now), Allow);
-    assert_eq!(limiter.check_at(Some(ip(3)), now), Reject(429));
+    assert_eq!(limiter.check_at(Some(ip(2)), now), Reject(429));
+    assert_eq!(limiter.check_at(Some(ip(3)), now), Allow);
     assert_eq!(totals(&limiter), 2);
     for max in [0, usize::MAX] {
         let invalid = NativeRateLimit::from_config(&RateLimitConfig {
@@ -248,8 +279,11 @@ fn ipv6_prefix_shares_debt_and_overflow_refills_once() {
     assert_eq!(charge("2001:db8:0:1:ffff::1", now), Reject(429));
     assert_eq!(charge("2001:db8:0:2::1", now), Allow);
     assert_eq!(charge("2001:db8:0:3::1", now), Allow);
-    assert_eq!(charge("192.0.2.1", now), Reject(429));
-    assert_eq!(charge("192.0.2.2", now + Duration::from_secs(1)), Allow);
+    assert_eq!(charge("2001:db8:0:3::2", now), Reject(429));
+    assert_eq!(
+        charge("2001:db8:0:3::2", now + Duration::from_secs(1)),
+        Allow
+    );
     assert_eq!(totals(&limiter), 2);
 }
 

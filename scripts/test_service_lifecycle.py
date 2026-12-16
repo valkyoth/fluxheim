@@ -47,13 +47,20 @@ class ServiceLifecycleTests(unittest.TestCase):
         source = (ROOT / "crates/fluxheim-config/src/config_server.rs").read_text()
         fields = re.findall(r"pub (\w+):", source.split("pub struct ServerProcessConfig {", 1)[1]
                             .split("\n}", 1)[0])
-        self.assertEqual(len(fields), 14)
+        self.assertEqual(len(fields), 16)
         guide = (ROOT / "docs/guides/service-lifecycle.md").read_text()
         for field in fields:
             self.assertIn(f"| `{field}` |", guide)
         for requirement in ("not a total process-exit deadline",
                             "CTRL_BREAK", "SIGHUP", "exit status zero"):
             self.assertIn(requirement, guide)
+
+    def test_capacity_example_sets_separate_process_budgets(self):
+        guide = (ROOT / "docs/guides/service-lifecycle.md").read_text()
+        section = guide.split("### Size Streaming And Upload Capacity", 1)[1]
+        server = tomllib.loads(section.split("```toml", 1)[1].split("```", 1)[0])["server"]
+        self.assertEqual(server["trusted_proxies"], ["192.0.2.10"])
+        self.assertEqual(server["process"], {"max_grpc_streams": 128, "max_php_uploads": 32})
 
     def test_unit_leaves_headroom_for_defaults_and_packaged_examples(self):
         unit = configparser.ConfigParser(interpolation=None)

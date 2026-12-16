@@ -97,6 +97,7 @@ struct NativeHttp1ProxyListenerHandle {
 
 #[derive(Debug)]
 pub enum NativeHttp1ProxyRuntimeError {
+    ProcessAdmission,
     Bind {
         addr: SocketAddr,
         source: io::Error,
@@ -253,6 +254,9 @@ impl NativeHttp1ProxyRuntime {
             });
         }
         let listeners = native_proxy_runtime_listeners(launch_plan, inherited_listeners).await?;
+        if !crate::client_capacity::configure(&config.server.process) {
+            return Err(NativeHttp1ProxyRuntimeError::ProcessAdmission);
+        }
         Ok(Self {
             policy: launch_plan.downstream_http1(),
             #[cfg(any(

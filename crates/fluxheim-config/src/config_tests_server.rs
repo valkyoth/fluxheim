@@ -7,6 +7,47 @@ use crate::{
 };
 
 #[test]
+fn process_admission_limits_merge_validate_and_require_restart() {
+    let dir = TestDir::new("process-admission");
+    let source = dir.child("fluxheim.toml");
+    fs::create_dir(dir.child("conf.d")).unwrap();
+    fs::write(
+        &source,
+        "include_conf_d = true\n[server.process]\nmax_grpc_streams = 1024\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.child("conf.d/10-upload.toml"),
+        "[server.process]\nmax_php_uploads = 256\n",
+    )
+    .unwrap();
+    let cfg = Config::load(Some(&source)).unwrap();
+    let mut baseline = cfg.clone();
+    let defaults = crate::ServerProcessConfig::default();
+    assert_eq!(
+        (defaults.max_grpc_streams, defaults.max_php_uploads),
+        (256, 64)
+    );
+    assert_eq!(cfg.server.process.max_grpc_streams, 1024);
+    assert_eq!(cfg.server.process.max_php_uploads, 256);
+    baseline.server.process.max_php_uploads = 1;
+    assert!(!crate::reload::classify_reload(&baseline, &cfg).is_snapshot_safe());
+    baseline.server.process.max_php_uploads = 256;
+    baseline.server.process.max_grpc_streams = 1;
+    assert!(!crate::reload::classify_reload(&baseline, &cfg).is_snapshot_safe());
+    for (field, invalid) in [("max_grpc_streams", 1025), ("max_php_uploads", 257)] {
+        for value in [0, invalid] {
+            let config: Config =
+                toml::from_str(&format!("[server.process]\n{field} = {value}")).unwrap();
+            assert!(
+                matches!(config.validate(), Err(ConfigError::InvalidProcessSetting { field: name })
+                if name == format!("server.process.{field}"))
+            );
+        }
+    }
+}
+
+#[test]
 fn parses_server_limits() {
     let config: Config = toml::from_str(
         r#"

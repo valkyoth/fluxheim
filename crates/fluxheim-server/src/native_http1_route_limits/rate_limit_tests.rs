@@ -10,6 +10,7 @@ fn native_rate_limit_prune_is_bounded_and_incremental() {
     let second = NativeRateLimitKey::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)));
     let third = NativeRateLimitKey::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)));
     let mut buckets = NativeRateLimitBuckets {
+        overflow: None,
         entries: HashMap::from([
             (
                 first,
@@ -76,6 +77,7 @@ fn native_rate_limit_prune_tolerates_future_bucket_times() {
     let future = now + Duration::from_secs(5);
     let key = NativeRateLimitKey::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)));
     let mut buckets = NativeRateLimitBuckets {
+        overflow: None,
         entries: HashMap::from([(
             key,
             NativeRateLimitBucket {

@@ -135,10 +135,13 @@ entry_ttl_secs = 120
 The 16 internal shards share one budget. A single busy shard may use all
 10,000 slots. A limit of 1 tracks only one identity individually, including
 the shared anonymous identity if used. Existing clients continue using their
-own buckets. When all slots are occupied, new identities share a single
-overflow bucket with the same rate, burst and delay policy. For this example
-they share 5 requests per second, not 5 each. A busy client can exhaust that
-allowance. Storage allocation failure still rejects. There is no waiting list or
+own buckets. When all slots are occupied, a new identity uses the overflow
+bucket of its shard. Each of the 16 shards has one such bucket with the same
+rate, burst and delay policy. In this example, clients in the same overflow
+bucket share 5 requests per second and a burst of 10. Across all shards that
+allows up to 80 additional requests per second sustained. A busy client can
+exhaust its shard's allowance but cannot spend another shard's tokens.
+Storage allocation failure still rejects. There is no waiting list or
 guaranteed admission order. Each policy has its own budget per process;
 the setting bounds identities, not bytes or allocator capacity.
 

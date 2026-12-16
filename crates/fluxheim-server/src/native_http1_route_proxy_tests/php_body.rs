@@ -13,7 +13,7 @@ fn length(bytes: &mut &[u8]) -> usize {
     }
 }
 
-fn value<'a>(mut data: &'a [u8], name: &[u8]) -> Option<&'a str> {
+pub(super) fn value<'a>(mut data: &'a [u8], name: &[u8]) -> Option<&'a str> {
     let mut result = None;
     while !data.is_empty() {
         let n = length(&mut data);

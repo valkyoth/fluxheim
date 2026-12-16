@@ -147,7 +147,11 @@ mod tests {
         for declared in [None, Some(131072)] {
             let budget = NativeRequestBodyBudget::new(131072);
             let mut reservation = budget.reserve(declared.unwrap_or(0)).await.unwrap();
-            let plan = NativePhpUploadPlan::new(&config, &owner, None).unwrap();
+            // Do not share the process-wide anonymous allowance with other
+            // concurrent upload fixtures. This test exhausts the byte budget.
+            let plan = NativePhpUploadPlan::new(&config, &owner, None)
+                .unwrap()
+                .for_client(Some("192.0.2.181".parse().unwrap()));
             let mut collector = BodyCollector::new(131073, declared, Some(plan));
             collector
                 .append(&[1; 8192], &mut reservation)
@@ -197,7 +201,9 @@ mod tests {
         };
         let owner = Arc::new(Semaphore::new(1));
         for (size, expected) in [(2, None), (3, Some("unavailable")), (4, Some("limit"))] {
-            let plan = NativePhpUploadPlan::new(&config, &owner, Some(3)).unwrap();
+            let plan = NativePhpUploadPlan::new(&config, &owner, Some(3))
+                .unwrap()
+                .for_client(Some("192.0.2.182".parse().unwrap()));
             let mut collector = BodyCollector::new(100, None, Some(plan));
             let mut reservation = NativeRequestBodyBudget::new(1024).reservation();
             let result = collector.append(&b"data"[..size], &mut reservation).await;

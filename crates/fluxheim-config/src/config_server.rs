@@ -283,6 +283,10 @@ pub struct ServerProcessConfig {
     pub work_stealing: bool,
     #[serde(default = "default_process_upstream_keepalive_pool_size")]
     pub upstream_keepalive_pool_size: usize,
+    #[serde(default = "ServerProcessConfig::default_max_grpc_streams")]
+    pub max_grpc_streams: usize,
+    #[serde(default = "ServerProcessConfig::default_max_php_uploads")]
+    pub max_php_uploads: usize,
     #[serde(default = "default_process_max_retries")]
     pub max_retries: usize,
     #[serde(default)]
@@ -305,6 +309,8 @@ impl Default for ServerProcessConfig {
             listener_tasks_per_fd: default_process_listener_tasks_per_fd(),
             work_stealing: true,
             upstream_keepalive_pool_size: default_process_upstream_keepalive_pool_size(),
+            max_grpc_streams: Self::default_max_grpc_streams(),
+            max_php_uploads: Self::default_max_php_uploads(),
             max_retries: default_process_max_retries(),
             grace_period_seconds: None,
             graceful_shutdown_timeout_seconds: None,
@@ -320,8 +326,30 @@ pub enum HandoffSlot {
 }
 
 impl ServerProcessConfig {
+    pub const MAX_PHP_UPLOADS: usize = 256;
+
+    const fn default_max_grpc_streams() -> usize {
+        256
+    }
+
+    const fn default_max_php_uploads() -> usize {
+        64
+    }
+
     /// Also used by callers constructing a native server plan without a file loader.
     pub fn validate_native_settings(&self) -> Result<(), ConfigError> {
+        validate_process_usize(
+            "server.process.max_grpc_streams",
+            self.max_grpc_streams,
+            1,
+            1024,
+        )?;
+        validate_process_usize(
+            "server.process.max_php_uploads",
+            self.max_php_uploads,
+            1,
+            Self::MAX_PHP_UPLOADS,
+        )?;
         let (field, migration) = if self.daemon {
             (
                 "server.process.daemon",

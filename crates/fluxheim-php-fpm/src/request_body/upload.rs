@@ -8,7 +8,11 @@ use tokio::sync::Semaphore;
 use super::{PhpRequestBody, PhpRequestBodyInner, PhpRequestBodySpool};
 
 const WRITE_CHUNK: usize = 64 * 1024;
-static UPLOADS: Semaphore = Semaphore::const_new(64);
+// The server supplies a configurable process permit as well as a pool permit.
+// Retain a separate ceiling even for callers outside the native server.
+static UPLOADS: Semaphore =
+    Semaphore::const_new(fluxheim_config::ServerProcessConfig::MAX_PHP_UPLOADS);
+static STANDALONE: Semaphore = Semaphore::const_new(64);
 
 /// A private, single-writer upload. No reader is exposed until the HTTP
 /// framing and the full byte count have both been validated.
@@ -19,7 +23,10 @@ pub struct PhpUploadSpool {
 
 impl PhpUploadSpool {
     pub async fn open(path: &Path) -> io::Result<Self> {
-        Self::open_with_admission(path, ()).await
+        let slot = STANDALONE
+            .try_acquire()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        Self::open_with_admission(path, slot).await
     }
 
     /// Keep caller admission charged through blocking I/O and every replay reader.

@@ -11,13 +11,17 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
-- Apply request-header policy to fallback PHP, isolate page-cache variants
-  and start the PHP cache cold. Limit spool files by handler and client and
-  require upload progress. See [PHP upload limits](docs/guides/php-runtime-support.md#bodies-spooling-and-memory).
-- Share IPv6 rate buckets by /64 and provide a bounded overflow bucket.
-  Admit streaming gRPC calls after authorization with a per-client cap.
-- Preserve live Unix listeners, retry handoff control accepts and start Linux
-  workers from the checked file descriptor.
+- Apply request-header policy to fallback PHP. [Shared PHP page fills](docs/guides/php.md#cache-public-php-pages)
+  omit client addresses and, by default, User-Agent. Existing PHP entries
+  start cold. Offloaded responses with Set-Cookie stay private.
+- Share IPv6 rate buckets by /64. At capacity, new identities share
+  [one overflow bucket per shard](docs/guides/rate-and-concurrency-limits.md).
+- Admit streaming gRPC calls after authorization and limit calls per client.
+  Limit PHP spool files by handler and client and require upload progress.
+  Set process totals with [max_grpc_streams and max_php_uploads](docs/guides/service-lifecycle.md#process-options).
+- Preserve live Unix listeners, briefly retry directory lock contention during
+  stale socket recovery, retry handoff control accepts and start Linux workers
+  from the checked file descriptor.
 
 - Added an [ASP.NET Core reverse-proxy example](docs/guides/aspnet-core.md)
   with HTTPS termination, Kestrel forwarding and application restart checks

@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::client_capacity::{Capacity, Slot};
+use crate::client_capacity::{Slot, process};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use tokio::sync::OwnedSemaphorePermit;
@@ -23,8 +23,6 @@ use crate::{
     NativeRequestBodyBudget,
 };
 
-static CALLS: std::sync::LazyLock<Capacity> = std::sync::LazyLock::new(|| Capacity::new(256, 16));
-
 pub(crate) struct Incoming {
     recv: h2::RecvStream,
     declared: Option<usize>,
@@ -37,7 +35,7 @@ pub(crate) struct Incoming {
 
 impl Incoming {
     pub(crate) fn admit(&mut self, client: Option<std::net::IpAddr>) -> bool {
-        self.slot = CALLS.acquire(client);
+        self.slot = process().grpc.acquire(client);
         self.slot.is_some()
     }
 

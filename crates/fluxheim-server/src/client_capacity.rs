@@ -1,6 +1,48 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+use fluxheim_config::ServerProcessConfig;
+
+// Listener clones and concurrent generations in this process must share the
+// same counters. Never replace live budgets when a second runtime binds.
+static PROCESS: OnceLock<ProcessCapacity> = OnceLock::new();
+
+pub(crate) struct ProcessCapacity {
+    pub(crate) grpc: Capacity,
+    #[cfg(feature = "php-fpm")]
+    pub(crate) uploads: Capacity,
+}
+
+impl ProcessCapacity {
+    fn new(process: &ServerProcessConfig) -> Self {
+        Self {
+            grpc: Capacity::new(process.max_grpc_streams, 16),
+            #[cfg(feature = "php-fpm")]
+            uploads: Capacity::new(process.max_php_uploads, 4),
+        }
+    }
+
+    fn install(cell: &OnceLock<Self>, process: &ServerProcessConfig) -> bool {
+        if process.validate_native_settings().is_err() {
+            return false;
+        }
+        let current = cell.get_or_init(|| Self::new(process));
+        #[cfg(feature = "php-fpm")]
+        if current.uploads.total != process.max_php_uploads {
+            return false;
+        }
+        current.grpc.total == process.max_grpc_streams
+    }
+}
+
+pub(crate) fn configure(process: &ServerProcessConfig) -> bool {
+    ProcessCapacity::install(&PROCESS, process)
+}
+
+pub(crate) fn process() -> &'static ProcessCapacity {
+    PROCESS.get_or_init(|| ProcessCapacity::new(&ServerProcessConfig::default()))
+}
 
 pub(crate) fn client_network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
@@ -71,6 +113,48 @@ impl Drop for Slot {
             active.total = active.total.saturating_sub(1);
         }
     }
+}
+
+#[test]
+fn configured_process_limits_are_shared_and_never_reinitialized() {
+    static TEST: OnceLock<ProcessCapacity> = OnceLock::new();
+    let mut cfg = ServerProcessConfig {
+        max_grpc_streams: 0,
+        max_php_uploads: 1,
+        ..Default::default()
+    };
+    assert!(!ProcessCapacity::install(&TEST, &cfg));
+    assert!(TEST.get().is_none());
+    cfg.max_grpc_streams = 1;
+    assert!(ProcessCapacity::install(&TEST, &cfg));
+    let current = TEST.get().unwrap();
+    let call = current.grpc.acquire(None).unwrap();
+    assert!(ProcessCapacity::install(&TEST, &cfg));
+    assert!(
+        current
+            .grpc
+            .acquire(Some("192.0.2.1".parse().unwrap()))
+            .is_none()
+    );
+    #[cfg(feature = "php-fpm")]
+    {
+        let upload = current.uploads.acquire(None).unwrap();
+        assert!(
+            current
+                .uploads
+                .acquire(Some("192.0.2.2".parse().unwrap()))
+                .is_none()
+        );
+        cfg.max_php_uploads = 2;
+        assert!(!ProcessCapacity::install(&TEST, &cfg));
+        cfg.max_php_uploads = 1;
+        drop(upload);
+        assert!(current.uploads.acquire(None).is_some());
+    }
+    cfg.max_grpc_streams = 2;
+    assert!(!ProcessCapacity::install(&TEST, &cfg));
+    drop(call);
+    assert!(current.grpc.acquire(None).is_some());
 }
 
 #[test]

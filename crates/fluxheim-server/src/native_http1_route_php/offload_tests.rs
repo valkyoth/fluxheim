@@ -136,6 +136,24 @@ async fn php_download_rejects_nonfiles_aliases_outside_roots_and_scripts() {
 }
 
 #[tokio::test]
+async fn php_finalization_rechecks_cookies_added_after_expiry_parsing() {
+    let (_dir, route) = fixture();
+    for method in ["GET", "HEAD"] {
+        let mut reply = plan(&route, "X-Accel-Expires: 60", method).unwrap();
+        assert_eq!(reply.expiry_hint, Some(60));
+        reply.response.push_header("SeT-CoOkIe", "example=1");
+        let response = route.finish_response(&request(method), reply).await;
+        let controls = response
+            .headers()
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(controls, ["private, no-store"]);
+    }
+}
+
+#[tokio::test]
 async fn php_expiry_is_bounded_and_never_promotes_private_data() {
     let (_dir, mut route) = fixture();
     for (field, expected) in [

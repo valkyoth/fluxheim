@@ -26,6 +26,8 @@ def cached(listen, path, expected, method="GET", headers=None, body=None, code=2
 def page_cases(listen):
     original = cached(listen, "/", "MISS")
     assert cached(listen, "/", "HIT") == original
+    for agent in ("first-browser", "second-browser"):
+        assert cached(listen, "/", "HIT", headers={"User-Agent": agent}) == original
     for headers in ({"Cookie": "wordpress_logged_in_fixture=1"}, {"Cookie": "custom=1"},
                     {"Authorization": "Bearer example"}, {"Cache-Control": "no-store"},
                     {"Range": "bytes=0-9"}, {"If-None-Match": '"etag"'}):

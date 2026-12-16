@@ -119,7 +119,7 @@ async fn grpc_authorization_precedes_stream_admission() {
     use tokio::io::AsyncWriteExt;
     let peer = "192.0.2.112:4567".parse::<std::net::SocketAddr>().unwrap();
     let _slots: Vec<_> = (0..16)
-        .map(|_| CALLS.acquire(Some(peer.ip())).unwrap())
+        .map(|_| process().grpc.acquire(Some(peer.ip())).unwrap())
         .collect();
     let auth = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = auth.local_addr().unwrap();
@@ -153,7 +153,7 @@ async fn client_capacity_rejects_before_origin_and_recovers() {
     let peer = "192.0.2.111:4567".parse::<std::net::SocketAddr>().unwrap();
     let mut routed = Routed::with_peer(16384, Some(peer)).await;
     let slots: Vec<_> = (0..16)
-        .map(|_| CALLS.acquire(Some(peer.ip())).unwrap())
+        .map(|_| process().grpc.acquire(Some(peer.ip())).unwrap())
         .collect();
     let (reply, _) = routed.begin("3S").await;
     assert_eq!(reply.await.unwrap().status(), 503);
