@@ -29,6 +29,8 @@ mod native_http1_cache_memory;
 mod native_http1_cache_meta;
 #[path = "native_http1_cache_purge.rs"]
 mod native_http1_cache_purge;
+#[path = "native_http1_cache_purge_scan.rs"]
+mod native_http1_cache_purge_scan;
 #[path = "native_http1_cache_recovery.rs"]
 mod native_http1_cache_recovery;
 #[path = "native_http1_cache_state.rs"]

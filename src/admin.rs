@@ -455,6 +455,8 @@ mod tests {
     mod cache_purge_stale_wildcard;
     #[path = "admin_tests_cache_status.rs"]
     mod cache_status;
+    #[path = "admin_tests_cache_summary.rs"]
+    mod cache_summary;
     #[path = "admin_tests_core.rs"]
     mod core;
     #[path = "admin_tests_events.rs"]
