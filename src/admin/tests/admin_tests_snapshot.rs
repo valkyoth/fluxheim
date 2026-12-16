@@ -48,7 +48,7 @@ fn snapshot_endpoint_rejects_oversized_message() {
 fn admin_from_config_does_not_install_proxy_health_reporter_for_self_healing() {
     let dir = TestDir::new("admin-proxy-health-reporter");
     let token_file = dir.path.join("admin-token");
-    std::fs::write(&token_file, "secret-token\n").unwrap();
+    write_private(&token_file, b"secret-token\n");
     let config = Config {
         admin: AdminConfig {
             enabled: true,

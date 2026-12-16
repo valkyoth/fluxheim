@@ -65,12 +65,20 @@ nonempty UTF-8 strings; token files and resulting tokens are limited to 8 KiB.
 Use randomly generated values, not passwords or the example names. Files are
 loaded at startup; changing them is not credential rotation until restart.
 
-**Current limitation:** the control
-token reader rejects unsafe parents and symlinks but does not reject a readable
-`0644` or group-writable `0660` leaf. Observer tokens do use the confidential
-file policy. Set control tokens to service-owned `0600` yourself; successful
-startup is not evidence that those leaf permissions were checked. Windows
-control tokens use the confidential ACL policy. This gap is queued for correction.
+**Before upgrading:** control and observer files now have the same confidentiality
+checks. On Unix provision each as a service-owned regular file with mode `0600`
+or `0400`. Group or other access (including `0640`, `0644` and `0660`) prevents
+startup even inside a private directory. Use a trusted local filesystem, no
+symlinks, no extended grants and no group- or world-writable ancestors. On
+Windows check the file's ACL as well as the service directory. Fluxheim rejects
+unsafe files without changing their permissions or contents.
+
+To rotate a token, create a **new**, distinct credential in a private file
+beside the original, set its ownership and permissions, then replace the
+original atomically. Restart the service and check that the new token works
+and the old one no longer does. A configuration reload does not reread tokens
+or continuously recheck their permissions. Leave the snapshot integrity key
+alone: existing manifests depend on it.
 
 ## Send Requests Without Publishing Credentials
 

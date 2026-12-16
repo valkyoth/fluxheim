@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Admin control and observer tokens now use the same confidential file policy.
+  Provision private service-owned files before upgrading (Unix: `0600`, Windows:
+  restricted ACLs). Restart Fluxheim after rotating either token.
+
 - Unix operations sockets now honor `admin.ops_socket.mode`. Review existing
   `0660` settings before restart: they now grant group access where traversal
   permits. Keep `0600` for private use. Socket parents require trusted local

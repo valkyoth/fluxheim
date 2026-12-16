@@ -51,7 +51,7 @@ mkdir -p "$TMP_DIR/public" "$TMP_DIR/run" "$TMP_DIR/admin-snapshots"
 chmod 0700 "$TMP_DIR/admin-snapshots"
 printf '%s\n' "fluxheim-admin-smoke-token" > "$TMP_DIR/admin-token"
 printf '%s' "0123456789abcdef0123456789abcdef" > "$TMP_DIR/snapshot-integrity.key"
-chmod 0600 "$TMP_DIR/snapshot-integrity.key"
+chmod 0600 "$TMP_DIR/admin-token" "$TMP_DIR/snapshot-integrity.key"
 printf '%s\n' '<!doctype html><title>admin smoke</title><h1>admin smoke ok</h1>' \
     > "$TMP_DIR/public/index.html"
 

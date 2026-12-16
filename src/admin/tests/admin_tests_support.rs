@@ -258,6 +258,23 @@ pub(super) fn uncached_api_route() -> RouteConfig {
     }
 }
 
+pub(super) fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    #[cfg(windows)]
+    let mut file = fluxheim_config::fs_trust::create_confidential_file(path).unwrap();
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    };
+    file.write_all(bytes).unwrap();
+}
+
 pub(super) struct TestDir {
     pub(super) path: std::path::PathBuf,
 }

@@ -26,11 +26,38 @@ def client():
             return 0 if reader.readline(256).startswith(b"HTTP/1.1 200 ") else 1
 
 
+def foreign_credentials():
+    # Even a process able to read a private file must reject an unrelated owner.
+    root = WORK / "credentials"
+    root.mkdir(mode=0o700)
+    (root / "public").mkdir(mode=0o700)
+    config = root / "fluxheim.toml"
+    config.write_text(Path("/example").read_text())
+    names = ("control-token", "observer-token", "snapshot-integrity.key")
+    for name in names:
+        token = root / name
+        token.write_text(os.urandom(24).hex())
+        token.chmod(0o600)
+    for name in names[:2]:
+        token = root / name
+        os.chown(token, 1104, 1104)
+        value = token.read_bytes()
+        result = subprocess.run(["/fluxheim", "--config", str(config)], cwd=root,
+                                capture_output=True, timeout=8, umask=0o077)
+        assert result.returncode != 0
+        assert b"confidential file has untrusted permissions" in result.stderr
+        assert value not in result.stderr + result.stdout
+        assert token.stat().st_uid == 1104 and token.read_bytes() == value
+        os.chown(token, 0, 0)
+    print("control and observer files: unrelated ownership rejected")
+
+
 def exercise():
     if not (__debug__ and os.geteuid() == 0 and WORK.is_mount()
             and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())
             and not any(WORK.iterdir())):
         raise RuntimeError("run in the isolated container fixture with an empty /work tmpfs")
+    foreign_credentials()
     root = WORK / "private"
     for path in (root, root / "public", SOCKET.parent):
         path.mkdir(mode=0o700)

@@ -181,6 +181,7 @@ index_files = ["index.html"]
         snapshots.mkdir(mode=0o700)
         token = generation / "admin-token"
         token.write_text("fluxheim-upgrade-smoke-token\n", encoding="ascii")
+        token.chmod(0o600)
         integrity_key = generation / "snapshot-integrity.key"
         integrity_key.write_text(
             "0123456789abcdef0123456789abcdef", encoding="ascii"

@@ -42,7 +42,7 @@ def request(admin, path=STATUS, token=None, method="GET", *, unix=None, headers=
 
 
 @contextmanager
-def server(binary, root, source, public, *, rejected=False, mask=-1):
+def server(binary, root, source, public, *, rejection=None, mask=-1):
     config = root / "fluxheim.toml"
     config.write_text(source)
     env = {name: value for name, value in os.environ.items()
@@ -52,12 +52,9 @@ def server(binary, root, source, public, *, rejected=False, mask=-1):
         child = subprocess.Popen([str(binary), "--config", str(config)], cwd=root,
                                  env=env, stdout=output, stderr=output, umask=mask)
         try:
-            if rejected:
-                assert child.wait(timeout=15) != 0, "unsafe observer token unexpectedly accepted"
-                assert any(message in log.read_bytes() for message in (
-                    b"confidential file has untrusted permissions",
-                    b"file has an untrusted owner, symlink, or writable path component",
-                )), "unexpected startup failure"
+            if rejection is not None:
+                assert child.wait(timeout=15) != 0, "unsafe token unexpectedly accepted"
+                assert rejection in log.read_bytes(), "unexpected startup failure"
             else:
                 assert request(public, "/", starting=child)[2] == b"ready"
             yield
@@ -110,7 +107,10 @@ def exercise(binary):
                 assert request(admin, token=OBSERVER, unix=unix)[0] == 200
                 assert request(admin, "/_fluxheim/snapshots", unix=unix)[0] == 401
                 assert request(admin, "/_fluxheim/reload", CONTROL, "POST", unix=unix)[0] == 404
-            (root / "control-token").write_text(ROTATED)
+            replacement = root / "replacement"
+            replacement.write_text(ROTATED)
+            replacement.chmod(0o600)
+            replacement.replace(root / "control-token")
             assert request(admin, token=CONTROL)[0] == 200
             assert request(admin, token=ROTATED)[0] == 401
 
@@ -144,16 +144,24 @@ def exercise(binary):
                         assert stat.S_IMODE(unix.stat().st_mode) == mode
                         assert request(admin, "/_fluxheim/status", unix=unix)[0] == 200
                         assert request(admin, unix=unix)[0] == 401
-            for mode in (0o644, 0o660):
-                # documented contract: invert control acceptance with the follow-up.
-                (root / "control-token").chmod(mode)
-                with server(binary, root, source, public):
-                    assert request(admin, token=ROTATED)[0] == 200
-                (root / "control-token").chmod(0o600)
-                (root / "observer-token").chmod(mode)
-                with server(binary, root, source, public, rejected=True):
-                    pass
-                (root / "observer-token").chmod(0o600)
+            for name in ("control-token", "observer-token"):
+                token = root / name
+                original = token.read_bytes()
+                for mode in (0o640, 0o644, 0o660):
+                    token.chmod(mode)
+                    with server(binary, root, source, public, rejection=b"confidential file has untrusted permissions"):
+                        assert stat.S_IMODE(token.stat().st_mode) == mode
+                        assert token.read_bytes() == original
+                token.chmod(0o600)
+                token.unlink()
+                os.mkfifo(token, 0o600)
+                try:
+                    with server(binary, root, source, public, rejection=b"not a regular file"):
+                        assert stat.S_ISFIFO(token.lstat().st_mode)
+                finally:
+                    token.unlink()
+                    token.write_bytes(original)
+                    token.chmod(0o600)
     print("admin guide: roles, transport, methods, restart and assertion checks passed")
     if os.name == "posix":
         print("operations socket: private and group modes under permissive and restrictive umasks passed")

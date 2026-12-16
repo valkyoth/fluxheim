@@ -48,7 +48,7 @@ fn operational_observer_obeys_certificate_policy_and_auth_throttle() {
 
 #[cfg(windows)]
 #[test]
-fn operational_observer_rejects_everyone_read_acl() {
+fn control_and_operational_tokens_reject_everyone_read_acl() {
     use windows_permissions::constants::{SeObjectType, SecurityInformation};
     use windows_permissions::{LocalBox, SecurityDescriptor};
     let dir = TestDir::new("observer-windows-acl");
@@ -59,6 +59,11 @@ fn operational_observer_rejects_everyone_read_acl() {
         ..Default::default()
     };
     let control = AdminToken::new("secret-token", false);
+    let control_config = AdminConfig {
+        token_file: Some(path.clone()),
+        ..Default::default()
+    };
+    assert!(super::super::load_admin_token(&control_config).is_ok());
     assert!(super::super::load_operational_token(&config, &control, false).is_ok());
     let current = windows_permissions::utilities::current_process_sid().unwrap();
     let descriptor: LocalBox<SecurityDescriptor> =
@@ -76,6 +81,7 @@ fn operational_observer_rejects_everyone_read_acl() {
     )
     .unwrap();
     assert!(super::super::load_operational_token(&config, &control, false).is_err());
+    assert!(super::super::load_admin_token(&control_config).is_err());
 }
 
 #[test]
@@ -219,23 +225,6 @@ fn operational_observer_socket_cannot_read_snapshots_or_mutate() {
         .status,
         StatusCode::OK
     );
-}
-
-fn write_private(path: &std::path::Path, bytes: &[u8]) {
-    use std::io::Write;
-    #[cfg(windows)]
-    let mut file = fluxheim_config::fs_trust::create_confidential_file(path).unwrap();
-    #[cfg(unix)]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .unwrap()
-    };
-    file.write_all(bytes).unwrap();
 }
 
 #[test]

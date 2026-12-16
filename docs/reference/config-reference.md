@@ -524,11 +524,10 @@ max_error_rate_per_mille = 100
 ```
 
 If `admin.enabled = true`, configure exactly one of `token_env` or `token_file`
-and a `snapshot_store`, including for read-only use. Keep control tokens private
-and service-owned (`0600` on Unix). The current Unix control-token loader does
-not enforce confidential leaf permissions, unlike the observer-token loader;
-the documented limitation / the local follow-up tracks that gap. Do not infer safe leaf permissions
-from successful startup.
+and a `snapshot_store`, including for read-only use. The control and observer
+token files must be separate, confidential regular files in trusted directories.
+Use service-owned `0600` files on Unix or private service ACLs on Windows.
+Fluxheim loads the credentials at startup; restart after rotating either one.
 `snapshot_integrity_key_file` is optional; when set, snapshot creation writes
 HMAC-SHA-256 manifests and rollback requires a valid manifest. Keep the key
 outside the store in a private regular file containing 32..=4096 bytes. On

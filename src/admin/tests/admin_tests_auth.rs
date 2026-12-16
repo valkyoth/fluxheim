@@ -123,24 +123,24 @@ fn admin_token_file_must_be_regular_file() {
 
     let error = read_secret_file(&token_dir).unwrap_err();
 
-    assert!(
-        error.to_string().contains("must be a regular file"),
-        "unexpected error: {error}"
-    );
+    assert!(error.downcast_ref::<std::io::Error>().is_some());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn admin_token_file_must_not_be_symlink() {
     let dir = TestDir::new("admin-token-symlink");
     let token_file = dir.path.join("admin-token");
     let token_link = dir.path.join("admin-token-link");
-    std::fs::write(&token_file, "secret-token\n").unwrap();
+    write_private(&token_file, b"secret-token\n");
     std::os::unix::fs::symlink(&token_file, &token_link).unwrap();
 
     let error = read_secret_file(&token_link).unwrap_err();
 
-    assert!(error.to_string().contains("without following symlinks"));
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
 }
 
 #[cfg(unix)]
@@ -150,16 +150,13 @@ fn admin_token_file_must_not_be_below_symlinked_directory() {
     let real_dir = dir.path.join("real");
     let linked_dir = dir.path.join("linked");
     std::fs::create_dir(&real_dir).unwrap();
-    std::fs::write(real_dir.join("admin-token"), "secret-token\n").unwrap();
+    write_private(&real_dir.join("admin-token"), b"secret-token\n");
     std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
 
     let error = read_secret_file(&linked_dir.join("admin-token")).unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("must not be below a symlinked directory")
-    );
+    assert!(error.downcast_ref::<std::io::Error>().is_some());
+    assert!(read_secret_file(&real_dir.join("admin-token")).is_ok());
 }
 
 #[cfg(unix)]
@@ -167,14 +164,13 @@ fn admin_token_file_must_not_be_below_symlinked_directory() {
 fn admin_token_file_must_not_be_below_world_writable_directory() {
     let token_file =
         unique_world_writable_child("admin-token-world-writable-parent", "admin-token");
-    std::fs::write(&token_file, "secret-token\n").unwrap();
+    write_private(&token_file, b"secret-token\n");
 
     let error = read_secret_file(&token_file).unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("must not be below a group- or world-writable directory")
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
     );
     let _ = std::fs::remove_file(token_file);
 }
@@ -184,14 +180,13 @@ fn admin_token_file_must_not_be_below_world_writable_directory() {
 fn admin_token_file_must_not_be_below_group_writable_directory() {
     let token_file =
         unique_group_writable_child("admin-token-group-writable-parent", "admin-token");
-    std::fs::write(&token_file, "secret-token\n").unwrap();
+    write_private(&token_file, b"secret-token\n");
 
     let error = read_secret_file(&token_file).unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("must not be below a group- or world-writable directory")
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
     );
     let _ = std::fs::remove_file(token_file);
 }
@@ -200,11 +195,10 @@ fn admin_token_file_must_not_be_below_group_writable_directory() {
 fn admin_token_file_has_size_limit() {
     let dir = TestDir::new("admin-token-large");
     let token_file = dir.path.join("admin-token");
-    std::fs::write(
+    write_private(
         &token_file,
-        vec![b'a'; (MAX_ADMIN_TOKEN_FILE_BYTES + 1) as usize],
-    )
-    .unwrap();
+        &vec![b'a'; (MAX_ADMIN_TOKEN_FILE_BYTES + 1) as usize],
+    );
 
     let error = read_secret_file(&token_file).unwrap_err();
 
@@ -218,7 +212,70 @@ fn admin_token_read_is_bounded() {
     std::fs::write(&token_file, b"123456789").unwrap();
     let file = std::fs::File::open(&token_file).unwrap();
 
-    let error = read_bounded_secret_file(file, &token_file, 8).unwrap_err();
+    let error = read_bounded_secret_file(file, 8).unwrap_err();
 
     assert!(error.to_string().contains("exceeded 8 bytes"));
+}
+
+#[test]
+fn control_token_contents_and_replacement_are_checked_on_each_load() {
+    let dir = TestDir::new("control-reload");
+    let path = dir.path.join("token");
+    let config = AdminConfig {
+        token_file: Some(path.clone()),
+        ..Default::default()
+    };
+    let load = || super::super::load_admin_token(&config);
+    assert!(load().is_err());
+    write_private(&path, b"  value  \n");
+    let previous = load().unwrap();
+    assert_eq!(previous.as_str(), "value");
+    std::fs::remove_file(&path).unwrap();
+    write_private(&path, &vec![b'b'; MAX_ADMIN_TOKEN_FILE_BYTES as usize]);
+    assert_eq!(load().unwrap().len(), MAX_ADMIN_TOKEN_FILE_BYTES as usize);
+    assert_eq!(previous.as_str(), "value");
+    for invalid in [b"".as_slice(), b"  \t\n", b"private-canary\xff"] {
+        std::fs::remove_file(&path).unwrap();
+        write_private(&path, invalid);
+        let error = load().unwrap_err().to_string();
+        assert!(!error.contains("private-canary"));
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn control_token_rejects_non_private_file_without_repairing_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("control-mode");
+    let path = dir.path.join("token");
+    write_private(&path, b"control-canary");
+    for mode in [0o640, 0o644, 0o660, 0o601] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let err = read_secret_file(&path).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(!err.to_string().contains("control-canary"));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"control-canary");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(read_secret_file(&path).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn control_token_read_error_closes_handle_without_printing_input() {
+    let dir = TestDir::new("control-read-error");
+    let path = dir.path.join("token");
+    write_private(&path, b"private-canary");
+    let handle = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let error = read_bounded_secret_file(handle, 256).unwrap_err();
+    assert!(!error.to_string().contains("private-canary"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"private-canary");
 }
