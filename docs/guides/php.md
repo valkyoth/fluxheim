@@ -441,8 +441,9 @@ Expiry metadata alone never enables a server-side cache.
 
 Use this only for pages that are the same for every anonymous visitor, such
 as a public news index. A hit returns the saved response **without running
-PHP**. Do not use it for checkout, account pages or pages that personalize
-content by IP, device, session or an application-specific request header.
+PHP**. Do not use it for checkout, account pages, personalized content or
+pages that rely on PHP to check IP bans, permissions or rate limits on every
+request. Put those checks before the cache or bypass the path entirely.
 Prefer a dedicated public route. A PHP runtime is still required for misses.
 
 Build with both `php-fpm` and `cache`, for example
@@ -474,7 +475,24 @@ route if you also want a local static cache. The PHP WordPress preset governs
 script selection; the cache preset adds bypass rules for login, administration
 and other dynamic paths. Neither enables page caching on its own.
 
-Try two anonymous GETs to the same public URL. Expect `X-Page-Cache: MISS`
+PHP must explicitly allow sharing. For example, before sending the body of
+a public HTML page, use **one** of these response policies:
+
+```php
+// Allow browser and shared caches to reuse this public page for 60 seconds.
+header('Cache-Control: public, max-age=60');
+
+// Alternatively, set a lifetime specifically for shared caches:
+// header('Cache-Control: s-maxage=30');
+```
+
+Without `public` or a positive `s-maxage`, Fluxheim returns the PHP response
+with `BYPASS` when the status header is enabled. A configured TTL, `max-age`
+alone or `X-Accel-Expires` alone does not grant sharing. This also applies
+to WordPress: the preset does not mark pages public. Do not add a blanket
+public header to an entire site.
+
+Try two anonymous GETs to the same opted-in URL. Expect `X-Page-Cache: MISS`
 then `HIT` with an `Age` header. Try the URL with a query or a cookie and
 expect `BYPASS`. A cache-only request (`Cache-Control: only-if-cached`) without
 a usable entry returns 504. See the [complete fragment](../../examples/php/page-cache.toml)
@@ -491,21 +509,20 @@ for a custom no-store signal and [fill locks](cache.md#protect-the-origin).
   X-Forwarded-Host and X-Forwarded-Proto). Other application headers bypass
   the cache, even when later removed by policy. Request and correlation IDs,
   traceparent and tracestate are not passed to PHP on a shared page fill.
-- On a shared fill, PHP does not receive `REMOTE_ADDR`, `REMOTE_PORT`,
-  `Forwarded`, `X-Forwarded-For` or `X-Real-IP`. Fluxheim also omits
-  `User-Agent` by default. These fields do not split the cache by visitor.
-  The remaining header names, values and order still distinguish variants.
-  Existing PHP entries start cold after the upgrade.
-- If PHP selects a public layout by browser, add
-  `vary_request_headers = ["User-Agent"]` to the same cache table. This
-  passes the header to PHP and caches each distinct value separately, which
+- When PHP runs, it receives the normal `REMOTE_ADDR`, `REMOTE_PORT` and
+  policy-approved headers, including User-Agent. Client addresses and
+  browser identifiers do not split public pages by default. Existing PHP
+  entries start cold after the upgrade.
+- If PHP selects a public layout by browser, return `Vary: User-Agent` or
+  add `vary_request_headers = ["User-Agent"]` to the same cache table.
+  This caches each distinct value separately, which
   can reduce hits. For IP-dependent pages, use a separate uncached route
   or add the path to `bypass_path_prefixes` **before** the first request.
   Bypass uses the normal PHP request policy. Also return
   `Cache-Control: private, no-store` for personalized content.
 - Only nonempty 200 responses of allowed types and sizes can be stored.
-  The configured TTL is a ceiling and applies when PHP supplies no freshness
-  lifetime. A shorter shared lifetime wins. Set-Cookie, private, no-cache,
+  The configured TTL is a ceiling and applies to `public` responses without
+  a freshness lifetime. A shorter shared lifetime wins. Set-Cookie, private, no-cache,
   no-store, zero age limits, Vary: *, Expires, offloaded files and error
   pages are not cached. Do not hide these signals or ignore origin headers.
 - Method, host and public path are mandatory keys. The scheme, full authority,

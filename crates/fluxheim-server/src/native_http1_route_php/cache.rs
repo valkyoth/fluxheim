@@ -1,10 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fluxheim_cache::{
-    CacheRequestView, ResponseFreshness, request_cache_bypass_reason,
-    response_cache_control_freshness,
-};
+use fluxheim_cache::{CacheRequestView, fastcgi_shared_ttl, request_cache_bypass_reason};
 use fluxheim_config::{CacheConfig, PhpConfig};
 use sha2::{Digest, Sha256};
 
@@ -121,7 +118,7 @@ fn lookup_request(
 ) -> NativeHttp1Request {
     let mut snapshot = request.metadata_snapshot();
     let mut hash = Sha256::new();
-    hash.update(b"fluxheim-fastcgi-context-v3\0");
+    hash.update(b"fluxheim-fastcgi-context-v4\0");
     hash.update([u8::from(request.downstream_tls)]);
     for value in [
         native_php_request_host(request).unwrap_or_default(),
@@ -133,14 +130,26 @@ fn lookup_request(
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
     }
-    // Bind all remaining application inputs, including repeated values and
-    // their order. The only allowed cache-control is a lookup-only directive.
+    // Keep client fields in the snapshot for configured and response Vary.
+    // They do not partition explicitly public pages by default.
     for (name, value) in &request.headers {
-        if !name.eq_ignore_ascii_case("cache-control") {
-            for field in [name, value] {
-                hash.update((field.len() as u64).to_be_bytes());
-                hash.update(field.as_bytes());
-            }
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "cache-control"
+                | "forwarded"
+                | "x-forwarded-for"
+                | "x-real-ip"
+                | "user-agent"
+                | "x-request-id"
+                | "x-correlation-id"
+                | "traceparent"
+                | "tracestate"
+        ) {
+            continue;
+        }
+        for field in [name, value] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field.as_bytes());
         }
     }
     snapshot.target = public_path.to_owned();
@@ -183,41 +192,6 @@ impl NativePhpFpmRoute {
                 .uncached(cache, request, plan, reason, only_cached)
                 .await;
         }
-        // A public fill must not depend on the caller's network or browser.
-        // Both views already exist: sanitize the lookup AND the FastCGI input.
-        let vary_agent = cache
-            .config
-            .vary_request_headers
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case("user-agent"));
-        request.headers.retain(|(field, _)| {
-            (vary_agent || !field.eq_ignore_ascii_case("user-agent"))
-                && !matches!(
-                    field.to_ascii_lowercase().as_str(),
-                    "x-request-id"
-                        | "x-correlation-id"
-                        | "traceparent"
-                        | "tracestate"
-                        | "forwarded"
-                        | "x-forwarded-for"
-                        | "x-real-ip"
-                )
-        });
-        plan.params.retain(|(field, _)| {
-            (vary_agent || field != "HTTP_USER_AGENT")
-                && !matches!(
-                    field.as_str(),
-                    "REMOTE_ADDR"
-                        | "REMOTE_PORT"
-                        | "HTTP_FORWARDED"
-                        | "HTTP_X_FORWARDED_FOR"
-                        | "HTTP_X_REAL_IP"
-                        | "HTTP_X_REQUEST_ID"
-                        | "HTTP_X_CORRELATION_ID"
-                        | "HTTP_TRACEPARENT"
-                        | "HTTP_TRACESTATE"
-                )
-        });
         let snapshot = lookup_request(request, public_url.0, plan);
         let key = match cache.lookup_with_key_components(&snapshot, &[]).await {
             NativeProxyCacheLookup::Hit { entry, .. } => return hit(cache, entry).await,
@@ -255,6 +229,16 @@ impl NativePhpFpmRoute {
         let Some(_origin) = cache.acquire_origin_fill_permit() else {
             return busy(cache, "origin-protected");
         };
+        // Keep per-request trace identifiers out of potential shared fills.
+        plan.params.retain(|(field, _)| {
+            !matches!(
+                field.as_str(),
+                "HTTP_X_REQUEST_ID"
+                    | "HTTP_X_CORRELATION_ID"
+                    | "HTTP_TRACEPARENT"
+                    | "HTTP_TRACESTATE"
+            )
+        });
         let (response, can_store) = self.execute(request, plan).await;
         let stored = match page_ttl(cache, &response, can_store) {
             Ok(ttl) => {
@@ -318,11 +302,12 @@ fn page_ttl(
         return Err("response-header");
     }
     let limit = *cache.config.status_ttls.get(&200).ok_or("ttl-missing")?;
-    let seconds = match response_cache_control_freshness(&headers) {
-        ResponseFreshness::Invalid => return Err("ttl-invalid"),
-        ResponseFreshness::Seconds(ttl) => ttl.min(limit),
-        ResponseFreshness::Absent => limit,
-    };
+    let controls = response
+        .headers()
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+        .map(|(_, value)| value.as_str());
+    let seconds = fastcgi_shared_ttl(controls, limit).ok_or("php-not-public")?;
     Ok(Duration::from_secs(u64::from(seconds)))
 }
 

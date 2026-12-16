@@ -141,6 +141,10 @@ rate, burst and delay policy. In this example, clients in the same overflow
 bucket share 5 requests per second and a burst of 10. Across all shards that
 allows up to 80 additional requests per second sustained. A busy client can
 exhaust its shard's allowance but cannot spend another shard's tokens.
+If enough clients exhaust all 16 overflow buckets, new visitors can still
+receive 429 (or the configured rejection status) until tokens refill or a
+table slot becomes available. Size `table_max_entries` for the expected
+active client population, not just the request rate.
 Storage allocation failure still rejects. There is no waiting list or
 guaranteed admission order. Each policy has its own budget per process;
 the setting bounds identities, not bytes or allocator capacity.

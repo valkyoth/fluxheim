@@ -11,9 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
-- Apply request-header policy to fallback PHP. [Shared PHP page fills](docs/guides/php.md#cache-public-php-pages)
-  omit client addresses and, by default, User-Agent. Existing PHP entries
-  start cold. Offloaded responses with Set-Cookie stay private.
+- Apply request-header policy to fallback PHP. [PHP page caching](docs/guides/php.md#cache-public-php-pages)
+  preserves normal client information when PHP runs and requires an explicit
+  `Cache-Control: public` or positive `s-maxage` response to share a page.
+  Existing PHP entries start cold. Expiry hints respect existing cache policy.
 - Share IPv6 rate buckets by /64. At capacity, new identities share
   [one overflow bucket per shard](docs/guides/rate-and-concurrency-limits.md).
 - Admit streaming gRPC calls after authorization and limit calls per client.

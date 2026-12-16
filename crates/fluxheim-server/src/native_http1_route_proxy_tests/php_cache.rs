@@ -139,16 +139,21 @@ async fn php_page_cache_binds_variants_and_preserves_input_exclusions_before_hea
                 assert_eq!(fields["x-page-cache"], expected);
             }
             let (params, _) = capture.await.unwrap();
-            for name in [
-                "HTTP_X_REQUEST_ID",
-                "HTTP_X_FORWARDED_FOR",
-                "HTTP_X_REAL_IP",
-                "HTTP_FORWARDED",
-                "HTTP_USER_AGENT",
-                "REMOTE_ADDR",
-                "REMOTE_PORT",
-            ] {
-                assert_eq!(value(&params, name.as_bytes()), None, "{name}");
+            assert_eq!(value(&params, b"HTTP_X_REQUEST_ID"), None);
+            assert_eq!(value(&params, b"HTTP_USER_AGENT"), Some("MISS"));
+            assert!(value(&params, b"REMOTE_PORT").is_some());
+            let expected_ip = if cfg!(feature = "privacy-mode") {
+                "127.0.0.1"
+            } else {
+                "192.0.2.1"
+            };
+            assert_eq!(value(&params, b"REMOTE_ADDR"), Some(expected_ip));
+            for name in ["HTTP_X_FORWARDED_FOR", "HTTP_X_REAL_IP"] {
+                assert_eq!(
+                    value(&params, name.as_bytes()),
+                    (!cfg!(feature = "privacy-mode")).then_some("192.0.2.1"),
+                    "{name}"
+                );
             }
             // The one-shot FastCGI service has exited. No miss can execute PHP here.
             for extra in [

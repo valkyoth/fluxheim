@@ -43,7 +43,9 @@ impl NativePhpFpmRoute {
                 plan.response.remove_header("expires");
                 plan.response
                     .push_header("cache-control", "private, no-store");
-            } else {
+            } else if !plan.response.headers().iter().any(|(name, _)| {
+                name.eq_ignore_ascii_case("cache-control") || name.eq_ignore_ascii_case("expires")
+            }) {
                 plan.response
                     .push_header("cache-control", format!("max-age={ttl}"));
             }

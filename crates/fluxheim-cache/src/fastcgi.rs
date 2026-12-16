@@ -1,6 +1,17 @@
 use crate::{CacheKey, CacheRequest, append_cache_key_component};
 use fluxheim_config::{CacheConfig, normalize_host};
 
+/// A configured TTL limits an application's grant; it cannot grant sharing.
+pub fn fastcgi_shared_ttl<'a>(
+    cache_control: impl IntoIterator<Item = &'a str>,
+    limit: u32,
+) -> Option<u32> {
+    let policy =
+        crate::headers_directives::parse_response_cache_control_values(cache_control).ok()?;
+    let ttl = policy.freshness_secs.unwrap_or(limit).min(limit);
+    (policy.explicitly_shared && policy.shared_rejection.is_none() && ttl > 0).then_some(ttl)
+}
+
 /// Primary identity shared by serving and exact purge. Scheme, full authority,
 /// CGI script and response Vary fields select variants below this primary.
 pub fn fastcgi_cache_key(config: &CacheConfig, request: &CacheRequest<'_>) -> Option<CacheKey> {
@@ -40,6 +51,35 @@ pub fn plain_page_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fastcgi_requires_a_real_shared_directive_and_respects_both_limits() {
+        assert_eq!(fastcgi_shared_ttl([], 60), None);
+        for value in [
+            "max-age=20",
+            "public=1",
+            "not-public",
+            "s-maxage=0",
+            "public, max-age=0",
+            "public, private",
+            "public, no-cache",
+            "no-store, s-maxage=10",
+            "s-maxage=10, s-maxage=30",
+            "s-maxage=oops",
+            r#"ext="abc, public, s-maxage=10, def""#,
+        ] {
+            assert_eq!(fastcgi_shared_ttl([value], 60), None, "{value}");
+        }
+        assert_eq!(fastcgi_shared_ttl(["PUBLIC"], 60), Some(60));
+        assert_eq!(fastcgi_shared_ttl(["public", "max-age=20"], 60), Some(20));
+        assert_eq!(fastcgi_shared_ttl(["s-maxage=90"], 60), Some(60));
+        assert_eq!(
+            fastcgi_shared_ttl(["max-age=90", "S-Maxage=10"], 60),
+            Some(10)
+        );
+        assert_eq!(fastcgi_shared_ttl(["public", "no-store"], 60), None);
+    }
+
     #[test]
     fn fastcgi_keys_are_explicit_separate_and_indexable() {
         let mut config = CacheConfig {

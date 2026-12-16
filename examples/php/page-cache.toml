@@ -1,5 +1,6 @@
 # Append to examples/php/external.toml or managed.toml for public pages only.
 # Requires a build with both php-fpm and cache.
+# PHP must send Cache-Control: public or a positive s-maxage on shareable pages.
 [vhosts.cache]
 enabled = true
 fastcgi = true

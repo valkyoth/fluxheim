@@ -37,7 +37,11 @@ switch ($_SERVER['REQUEST_URI']) {
     case '/uncacheable': header('X-Do-Not-Store: yes'); break;
     case '/zero': header('X-Accel-Expires: 0'); break;
     case '/zero-age': header('Cache-Control: max-age=0'); break;
-    case '/expire': header('Cache-Control: max-age=1'); break;
+    case '/expire': header('Cache-Control: public, max-age=1'); break;
+    case '/implicit': header_remove('Cache-Control'); break;
+    case '/browser-only': header('Cache-Control: max-age=60'); break;
+    case '/shared': header('Cache-Control: s-maxage=60'); break;
+    case '/agent': header('Vary: User-Agent'); break;
     case '/bad-status': http_response_code(404); break;
     case '/languages': header('Vary: Accept-Language'); break;
     case '/star': header('Vary: *'); break;
@@ -85,6 +89,8 @@ echo json_encode([
     'path_info' => $_SERVER['PATH_INFO'] ?? '',
     'length' => $_SERVER['CONTENT_LENGTH'] ?? '',
     'body' => file_get_contents('php://input'),
+    'client_present' => !empty($_SERVER['REMOTE_ADDR']) && isset($_SERVER['REMOTE_PORT']),
+    'agent_present' => isset($_SERVER['HTTP_USER_AGENT']),
     'counter' => $n + 1
 ]);
 """

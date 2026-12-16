@@ -200,6 +200,13 @@ define('WP_AUTO_UPDATE_CORE', false);
 define('DISABLE_WP_CRON', true);
 if ( ! defined( 'ABSPATH' ) ) { define( 'ABSPATH', __DIR__ . '/' ); }
 require_once ABSPATH . 'wp-settings.php';
+// Only this fixture's anonymous home page opts in to shared storage.
+add_action('template_redirect', static function () {
+    if (is_front_page() && !is_user_logged_in() && empty(\$_COOKIE)
+        && \$_SERVER['REQUEST_METHOD'] === 'GET' && \$_SERVER['REQUEST_URI'] === '/') {
+        header('Cache-Control: public, max-age=60');
+    }
+});
 EOF
     chmod 644 "$site/wp-config.php"
 

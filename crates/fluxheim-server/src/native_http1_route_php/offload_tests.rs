@@ -154,6 +154,38 @@ async fn php_finalization_rechecks_cookies_added_after_expiry_parsing() {
 }
 
 #[tokio::test]
+async fn php_expiry_hint_does_not_duplicate_or_replace_cache_control() {
+    let (_dir, route) = fixture();
+    for method in ["GET", "HEAD"] {
+        for late in [false, true] {
+            let mut reply = if late {
+                plan(&route, "X-Accel-Expires: 3600", method).unwrap()
+            } else {
+                plan(
+                    &route,
+                    "X-Accel-Expires: 3600\r\nCache-Control: public, max-age=60",
+                    method,
+                )
+                .unwrap()
+            };
+            if late {
+                reply
+                    .response
+                    .push_header("Cache-Control", "public, max-age=60");
+            }
+            let response = route.finish_response(&request(method), reply).await;
+            let controls = response
+                .headers()
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(controls, ["public, max-age=60"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn php_expiry_is_bounded_and_never_promotes_private_data() {
     let (_dir, mut route) = fixture();
     for (field, expected) in [

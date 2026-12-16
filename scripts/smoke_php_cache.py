@@ -28,13 +28,24 @@ def page_cases(listen):
     assert cached(listen, "/", "HIT") == original
     for agent in ("first-browser", "second-browser"):
         assert cached(listen, "/", "HIT", headers={"User-Agent": agent}) == original
+    for path, code in (("/implicit", 200), ("/browser-only", 200), ("/sets-cookie", 200),
+                       ("/private", 200), ("/bad-status", 404), ("/?preview=true", 200)):
+        status, fields, body = request(listen, path, headers={"User-Agent": "fixture"})
+        assert status == code and fields["x-page-cache"] == "BYPASS", (path, fields)
+        values = json.loads(body)
+        assert values["client_present"] and values["agent_present"], path
+        assert cached(listen, path, "BYPASS", headers={"User-Agent": "fixture"}, code=code) != values["counter"]
+    assert cached(listen, "/shared", "MISS") == cached(listen, "/shared", "HIT")
+    for agent in ("first-browser", "second-browser"):
+        headers = {"User-Agent": agent}
+        assert cached(listen, "/agent", "MISS", headers=headers) == cached(listen, "/agent", "HIT", headers=headers)
     for headers in ({"Cookie": "wordpress_logged_in_fixture=1"}, {"Cookie": "custom=1"},
                     {"Authorization": "Bearer example"}, {"Cache-Control": "no-store"},
                     {"Range": "bytes=0-9"}, {"If-None-Match": '"etag"'}):
         assert cached(listen, "/", "BYPASS", headers=headers) != original
         assert cached(listen, "/", "HIT") == original
-    for path in ("/?preview=true", "/?v=1", "/wp-admin/install/", "/index.php",
-                 "/sets-cookie", "/no-store", "/no-cache", "/private", "/uncacheable",
+    for path in ("/?v=1", "/wp-admin/install/", "/index.php",
+                 "/no-store", "/no-cache", "/uncacheable",
                  "/zero", "/zero-age", "/star", "/%6eews"):
         assert cached(listen, path, "BYPASS") != cached(listen, path, "BYPASS")
     for _ in range(2):
@@ -42,8 +53,6 @@ def page_cases(listen):
         assert (status, data) == (200, b"download")
         assert fields["x-page-cache"] == "BYPASS"
         assert fields["cache-control"] == "private, no-store"
-    cached(listen, "/bad-status", "BYPASS", code=404)
-    cached(listen, "/bad-status", "BYPASS", code=404)
     cached(listen, "/", "BYPASS", "HEAD")
     cached(listen, "/", "BYPASS", "POST", body=b"payload")
     cached(listen, "/", "BYPASS", body=b"payload")

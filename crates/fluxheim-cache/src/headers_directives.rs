@@ -38,6 +38,7 @@ pub(crate) fn cache_control_directive_parts(directive: &str) -> (&str, Option<&s
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ResponseCacheControlPolicy {
     pub(crate) freshness_secs: Option<u32>,
+    pub(crate) explicitly_shared: bool,
     pub(crate) stale_reuse_forbidden: bool,
     pub(crate) shared_rejection: Option<&'static str>,
 }
@@ -81,7 +82,10 @@ pub(crate) fn parse_response_cache_control_values<'a>(
                     return Err(());
                 }
                 shared_max_age = Some(parse_cache_control_delta_seconds(value)?);
+                policy.explicitly_shared = true;
                 policy.stale_reuse_forbidden = true;
+            } else if name.eq_ignore_ascii_case("public") && value.is_none() {
+                policy.explicitly_shared = true;
             } else if name.eq_ignore_ascii_case("no-store") {
                 reject_duplicate_flag(value, &mut seen_no_store)?;
                 policy
