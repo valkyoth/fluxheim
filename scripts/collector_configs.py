@@ -3,6 +3,22 @@ from collector_stack import ROOT, write
 
 
 def fixtures(root):
+    # Distinct instance, no OTLP: a direct-only witness for filter and outage checks.
+    write(root, "secondary.toml", '''[server]
+listen = ["0.0.0.0:8089"]
+[server.process]
+threads = 1
+pid_file = "/fixture/secondary.pid"
+upgrade_sock = "/fixture/secondary.sock"
+certificate_reload_sock = "/fixture/reload.sock"
+grace_period_seconds = 1
+graceful_shutdown_timeout_seconds = 3
+[metrics]
+enabled = true
+listen = "127.0.0.1:9092"
+[proxy]
+upstreams = ["127.0.0.1:8081"]
+''')
     write(root, "index.php", "<?php header('Content-Type: text/plain'); echo 'collector-proof-php';")
     for source, dest in (("localhost-cert.pem", "cert.pem"), ("localhost-key.pem", "key.pem")):
         write(root, dest, (ROOT / "tests/fixtures/tls" / source).read_text(), private=True)
@@ -135,9 +151,12 @@ def collector(root, signoz=False):
         "exporters": exporters, "service": {"telemetry": {"metrics": {"level": "none"}}, "pipelines": pipelines}})
 
 
-def grafana_configs(root, password):
+def grafana_configs(root, password, *, secondary=False):
+    direct = ["127.0.0.1:9091"]
+    if secondary:
+        direct.append("127.0.0.1:9092")
     write(root, "prometheus.json", {"global": {"scrape_interval": "1s"}, "scrape_configs": [
-        {"job_name": "fluxheim-scrape", "static_configs": [{"targets": ["127.0.0.1:9091"]}]},
+        {"job_name": "fluxheim-scrape", "static_configs": [{"targets": direct}]},
         {"job_name": "fluxheim-otlp", "static_configs": [{"targets": ["127.0.0.1:9464"]}]}]})
     write(root, "jaeger.json", {"extensions": {"jaeger_storage": {"backends": {"memory": {"memory": {"max_traces": 5000}}}},
                                "jaeger_query": {"storage": {"traces": "memory"}, "http": {"endpoint": "0.0.0.0:16686"}}},

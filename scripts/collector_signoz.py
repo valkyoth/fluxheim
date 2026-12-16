@@ -4,7 +4,7 @@ import math
 import time
 from urllib.parse import urlencode
 from collector_stack import ASSETS, api, http, poll, write
-from generate_observability_dashboards import PANELS, signoz_query
+from generate_observability_dashboards import DIRECT_ONLY, ON_ACTIVITY, signoz_query
 
 
 def has_chart_points(response, minimum=1):
@@ -100,13 +100,24 @@ def verify(stack, password, observations):
         for name in ("fluxheim_php_requests_total", "fluxheim_php_request_duration_seconds_count"):
             expression = name + '{%s,vhost="' + vhost + '",method="GET",status_class="' + status + '",outcome="response"}'
             poll(lambda: populated(expression, minimum), "SigNoz PHP handler sample " + vhost + " " + name)
-    for _, expression, _ in PANELS[:3]:
-        poll(lambda: populated(expression), "SigNoz finite traffic/error/latency panel")
-    for _, expression, _ in PANELS:
-        query(signoz_query(expression) % selector)
+    assert f"panel-{DIRECT_ONLY}" not in dashboard["spec"]["panels"]
+    assert not query('fluxheim_otlp_failed_total{' + selector + '}')
     # Match the UI's v5 query and variable path, including minute-aligned bins.
     # A new stack can answer instant queries before it has a populated chart bin.
-    for panel in list(dashboard["spec"]["panels"].values())[:4]:
+    for key, panel in dashboard["spec"]["panels"].items():
+        spec = panel["spec"]["queries"][0]["spec"]["plugin"]["spec"]
+        expression = spec["query"].replace("$service", "fluxheim-collector-proof").replace("$vhost", ".*")
+        title = panel["spec"]["display"]["name"]
+        if int(key.removeprefix("panel-")) in ON_ACTIVITY:
+            assert not query(expression), title
+            continue
+
+        def instant():
+            values = query(expression)
+            return bool(values) and all(math.isfinite(float(v["value"][1])) for v in values)
+
+        poll(instant, "SigNoz finite instant panel: " + title)
+
         def chart():
             end = int(time.time() * 1000)
             response = api(port, "/api/v5/query_range", {"schemaVersion": "v1", "start": end - 300000,
@@ -114,7 +125,7 @@ def verify(stack, password, observations):
                     "service": {"type": "text", "value": "fluxheim-collector-proof"},
                     "vhost": {"type": "text", "value": ".*"}},
                 "compositeQuery": {"queries": [{"type": "promql",
-                    "spec": panel["spec"]["queries"][0]["spec"]["plugin"]["spec"]}]}}, auth)
+                    "spec": spec}]}}, auth)
             assert "collector-proof-secret-canary" not in json.dumps(response)
             # Two gauge samples form a visible line; one valid sample can be
             # only a tiny dot and fail the independent canvas-pixel check.

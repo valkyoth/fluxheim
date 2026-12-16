@@ -196,7 +196,10 @@ summary/screenshots, not failure logs.
 3. Select the Prometheus data source, scrape job and instance. The configured
    vhost filter applies only to cache, PHP and load-balancer panels; global
    request and connection counters deliberately have no vhost label.
-4. Add a Jaeger data source for the trace backend receiving Fluxheim's OTLP
+4. For exporter diagnostics, set **Direct scrape job** to the job that scrapes
+   Fluxheim itself. Select **Direct instance** separately. If only the
+   Collector is scraped, there is no direct series to select.
+5. Add a Jaeger data source for the trace backend receiving Fluxheim's OTLP
    spans. Find an access event's `correlation.trace_id` in Jaeger and match its
    `correlation.span_id` to the server span, not merely to any trace at that time.
 
@@ -241,7 +244,8 @@ See [logging](logging.md) for lifecycle and platform details.
 
 ## Read Each Dashboard Panel
 
-Both files contain 17 panels generated from the same templates. Rate panels
+Grafana contains 17 panels. SigNoz shares 16 and deliberately omits the
+direct-scrape-only panel. Rate panels
 use a fixed **one-minute window**, not the whole visible time range. They need
 multiple samples; a scrape interval near or above one minute can produce no
 usable rate. Adjust queries deliberately for your scrape interval. Counts are
@@ -260,9 +264,9 @@ process-lifetime observations and reset on restart unless described as rates.
 | PHP requests / second | Native PHP handler requests, not PHP-FPM worker count or database queries |
 | TLS handshakes | Cumulative outcomes, not certificate expiration or current sessions |
 | ACME events (when enabled) | Bounded lifecycle event totals; an idle/absent producer can have no series |
-| Exporter failures | Local `fluxheim_otlp_failed_total`; **requires direct scraping**, see the gap below |
+| Exporter failures (direct scrape only) | Grafana only: local `fluxheim_otlp_failed_total` by direct instance and signal |
 | Connection admission | Cumulative accepted/rejected connection observations |
-| Admin operations / reloads | Mutation outcome totals, not unique humans or durable audit records |
+| Admin operations / reloads (when active) | Mutation outcome totals, not unique humans or durable audit records |
 | Log sink errors | Cumulative worker write errors; zero can be normal, but worker state must also be checked |
 | Metric cardinality overflow | Cumulative observations coalesced/discarded because identity/series budgets were exhausted |
 | Load balancer events (when enabled) | Selection/retry/ejection events, not complete active-health inventory |
@@ -276,16 +280,21 @@ filters on configured names, not HTTP Host values. ACME/LB event panels exclude
 the reserved overflow tuple, so inspect the separate overflow panel before
 treating dimensional totals as complete.
 
-**Current limitation:** the shipped SigNoz **Exporter failures** panel
-queries a local-only health family that Fluxheim does not include in metric OTLP
-payloads. Grafana has the same limitation when `job=fluxheim-otlp` is selected.
-Those panels are unavailable through that path, even while export failures occur.
-Select the direct scrape job to inspect it in Grafana. An OTLP-only deployment
-needs separate monitoring of the exporter itself; delivery failure cannot be
-reliably reported through the same failed path. The planned correction must
-make dashboards signal-path-aware without silently inserting healthy zeros or
-creating exporter feedback loops. An empty successful backend query is not
-proof that a panel has data.
+**Example:** set Grafana's main job to `fluxheim-otlp` and direct job to
+`fluxheim-scrape`. If the Collector stops, the request panels can lose data
+while exporter failures still rise for the affected direct instance. Changing
+the main job or instance does **not** retarget that diagnostic. The direct
+counter can also stay at zero when export is disabled in an exporter-capable
+build. Check the configured exporter and the last successful delivery before
+concluding that telemetry is healthy. An OTLP-only setup needs a separate
+monitor for delivery failures; they are never fed back through the exporter.
+
+**Upgrading:** re-import both files, preserving the Grafana UID. Set the two
+direct selectors, and remove links to the old SigNoz `panel-12`. The remaining
+IDs are unchanged. The packaged test runs two independent direct targets,
+exports just one over OTLP, and requires finite samples for every active panel.
+It checks that ACME, admin mutations and load-balancer activity are absent
+in this fixture, not that those features produced synthetic zeroes.
 
 ## Alert Rules And Their Limits
 

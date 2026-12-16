@@ -13,7 +13,9 @@ scrape/rule-loading example; provision its referenced rule and secret files.
 
 Import `grafana-dashboard.json` into Grafana or `signoz-dashboard.json` into
 SigNoz. They contain no credentials. Source queries, pinned backend versions and
-the required real-container test are maintained together.
+the required real-container test are maintained together. Grafana's exporter
+diagnostic needs its own direct scrape job and instance. It is not part of
+the OTLP-only SigNoz dashboard.
 
 See [Collectors And Dashboards](../../docs/guides/collector-integrations.md) for
 commands, prerequisites, filters, security boundaries and supported signals.

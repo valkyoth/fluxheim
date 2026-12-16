@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Characterize the dashboard's direct-scrape versus OTLP health boundary."""
+"""Exercise separate direct-scrape health and OTLP delivery before, during and after failure."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -68,6 +68,13 @@ def run(binary):
                 source = replace_once(source, 'upstreams = ["127.0.0.1:9001"]',
                                       f'upstreams = ["127.0.0.1:{origin.server_port}"]')
                 source = replace_once(source, 'token_file = "metrics-token"', '# Private local fixture; no token.')
+                # Exporter-capable builds expose the local counters even when disabled.
+                with server(binary, root, source, metrics):
+                    local = request(metrics)[2].decode()
+                    assert samples(local, HEALTH) == [0, 0]
+                    assert samples(local, "fluxheim_otlp_accepted_total") == [0, 0]
+                    with collector.lock:
+                        assert collector.received == 0
                 source += f'\n[metrics.otlp]\nenabled = true\nendpoint = "http://127.0.0.1:{collector.server_port}/v1/metrics"\ninterval_secs = 1\ntimeout_secs = 1\n'
                 with server(binary, root, source, metrics):
                     status, _, body = request(public, f"/{CANARY}")
@@ -107,7 +114,7 @@ def run(binary):
                     worker.join(timeout=5)
                     assert not worker.is_alive()
     print("collector guide: real OTLP metrics and serving survive failure/recovery")
-    print("documented contract: exporter failures exist locally but remain absent from OTLP payloads")
+    print("direct-scrape counters present when disabled, absent from metric OTLP payloads")
 
 
 if __name__ == "__main__":

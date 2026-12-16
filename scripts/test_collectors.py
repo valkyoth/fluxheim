@@ -255,7 +255,7 @@ class CollectorTests(unittest.TestCase):
     def test_all_controls_exist_before_first_container_starts(self):
         def first_backend(fixture, *args, **kwargs):
             for name in ("prometheus.json", "jaeger.json", "grafana.env", "clickhouse.xml",
-                         "signoz-collector.json", "collector.json", "php.conf", "fluxheim.toml"):
+                         "signoz-collector.json", "collector.json", "php.conf", "fluxheim.toml", "secondary.toml"):
                 self.assertTrue((fixture.root / name).is_file(), name)
             self.assertFalse((fixture.root / "browser.json").exists())
             raise RuntimeError("stop before containers")

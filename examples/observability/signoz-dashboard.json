@@ -5,7 +5,7 @@
   "spec": {
     "display": {
       "name": "Fluxheim operations",
-      "description": "Fluxheim boundary telemetry; application-internal spans require application instrumentation."
+      "description": "OTLP service totals only. Monitor exporter failures separately through a direct scrape. Application spans require application instrumentation."
     },
     "duration": "15m",
     "refreshInterval": "5s",
@@ -32,7 +32,7 @@
         "spec": {
           "display": {
             "name": "Requests / second",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -64,7 +64,7 @@
         "spec": {
           "display": {
             "name": "HTTP 5xx / second",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -96,7 +96,7 @@
         "spec": {
           "display": {
             "name": "Request p95 seconds",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -128,7 +128,7 @@
         "spec": {
           "display": {
             "name": "Active requests",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -160,7 +160,7 @@
         "spec": {
           "display": {
             "name": "Active connections",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -192,7 +192,7 @@
         "spec": {
           "display": {
             "name": "Upstream attempts / second",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -224,7 +224,7 @@
         "spec": {
           "display": {
             "name": "Failures by reason",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -256,7 +256,7 @@
         "spec": {
           "display": {
             "name": "Cache operations / second",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -288,7 +288,7 @@
         "spec": {
           "display": {
             "name": "PHP requests / second",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -320,7 +320,7 @@
         "spec": {
           "display": {
             "name": "TLS handshakes",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -352,7 +352,7 @@
         "spec": {
           "display": {
             "name": "ACME events (when enabled)",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Unavailable until this optional producer observes an event. Missing data is not a healthy zero."
           },
           "links": [],
           "plugin": {
@@ -379,44 +379,12 @@
           ]
         }
       },
-      "panel-12": {
-        "kind": "Panel",
-        "spec": {
-          "display": {
-            "name": "Exporter failures",
-            "description": "Missing measurements are unavailable, not healthy zero."
-          },
-          "links": [],
-          "plugin": {
-            "kind": "signoz/TimeSeriesPanel",
-            "spec": {
-              "formatting": {
-                "unit": "none"
-              }
-            }
-          },
-          "queries": [
-            {
-              "kind": "time_series",
-              "spec": {
-                "plugin": {
-                  "kind": "signoz/PromQLQuery",
-                  "spec": {
-                    "name": "A",
-                    "query": "sum by (signal) (fluxheim_otlp_failed_total{\"service.name\"=~\"$service\"})"
-                  }
-                }
-              }
-            }
-          ]
-        }
-      },
       "panel-13": {
         "kind": "Panel",
         "spec": {
           "display": {
             "name": "Connection admission",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -447,8 +415,8 @@
         "kind": "Panel",
         "spec": {
           "display": {
-            "name": "Admin operations / reloads",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "name": "Admin operations / reloads (when active)",
+            "description": "Unavailable until this optional producer observes an event. Missing data is not a healthy zero."
           },
           "links": [],
           "plugin": {
@@ -480,7 +448,7 @@
         "spec": {
           "display": {
             "name": "Log sink errors",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -512,7 +480,7 @@
         "spec": {
           "display": {
             "name": "Metric cardinality overflow",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
           },
           "links": [],
           "plugin": {
@@ -544,7 +512,7 @@
         "spec": {
           "display": {
             "name": "Load balancer events (when enabled)",
-            "description": "Missing measurements are unavailable, not healthy zero."
+            "description": "Unavailable until this optional producer observes an event. Missing data is not a healthy zero."
           },
           "links": [],
           "plugin": {
@@ -682,20 +650,11 @@
               "width": 6,
               "height": 8,
               "content": {
-                "$ref": "#/spec/panels/panel-12"
-              }
-            },
-            {
-              "x": 0,
-              "y": 48,
-              "width": 6,
-              "height": 8,
-              "content": {
                 "$ref": "#/spec/panels/panel-13"
               }
             },
             {
-              "x": 6,
+              "x": 0,
               "y": 48,
               "width": 6,
               "height": 8,
@@ -704,8 +663,8 @@
               }
             },
             {
-              "x": 0,
-              "y": 56,
+              "x": 6,
+              "y": 48,
               "width": 6,
               "height": 8,
               "content": {
@@ -713,7 +672,7 @@
               }
             },
             {
-              "x": 6,
+              "x": 0,
               "y": 56,
               "width": 6,
               "height": 8,
@@ -722,8 +681,8 @@
               }
             },
             {
-              "x": 0,
-              "y": 64,
+              "x": 6,
+              "y": 56,
               "width": 6,
               "height": 8,
               "content": {

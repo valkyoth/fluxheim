@@ -17,13 +17,26 @@ PANELS = [
     ("PHP requests / second", 'sum(rate(fluxheim_php_requests_total{%s}[1m]))', "reqps"),
     ("TLS handshakes", 'sum by (outcome) (fluxheim_downstream_tls_handshakes_total{%s})', "short"),
     ("ACME events (when enabled)", 'sum by (event) (fluxheim_acme_events_total{%s,event!="overflow"})', "short"),
-    ("Exporter failures", 'sum by (signal) (fluxheim_otlp_failed_total{%s})', "short"),
+    ("Exporter failures (direct scrape only)", 'sum by (instance, signal) (fluxheim_otlp_failed_total{%s})', "short"),
     ("Connection admission", 'sum by (outcome) (fluxheim_listener_connections_total{%s})', "short"),
-    ("Admin operations / reloads", 'sum by (operation, outcome) (fluxheim_admin_operations_total{%s})', "short"),
+    ("Admin operations / reloads (when active)", 'sum by (operation, outcome) (fluxheim_admin_operations_total{%s})', "short"),
     ("Log sink errors", 'sum by (lane) (fluxheim_log_dispatch_events_total{%s,outcome="sink_errors"})', "short"),
     ("Metric cardinality overflow", 'sum(fluxheim_metric_series_overflow_total{%s})', "short"),
     ("Load balancer events (when enabled)", 'sum by (event) (fluxheim_load_balancer_events_total{%s,event!="overflow"})', "short"),
 ]
+
+# IDs belong to the dashboard schema, not the position after filtering.
+DIRECT_ONLY = 12
+ON_ACTIVITY = {11, 14, 17}
+
+
+def description(id_):
+    if id_ == DIRECT_ONLY:
+        return ("Independent diagnostics: select a direct scrape job and direct instance, not the OTLP collector. "
+                "A zero counter does not tell you whether the exporter is enabled.")
+    if id_ in ON_ACTIVITY:
+        return "Unavailable until this optional producer observes an event. Missing data is not a healthy zero."
+    return "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label."
 
 
 def selector_for(query, base):
@@ -44,39 +57,50 @@ def signoz_query(query):
 def grafana():
     panels = []
     for i, (title, query, unit) in enumerate(PANELS):
+        labels = ('job="$direct_job",instance=~"$direct_instance"' if i + 1 == DIRECT_ONLY
+                  else selector_for(query, 'job="$job",instance=~"$instance"'))
         panels.append({"id": i + 1, "type": "timeseries", "title": title, "interval": "1s", "maxDataPoints": 1000,
-            "description": "Missing data means unavailable, disabled, or no observations; not healthy zero. Global request metrics have no vhost label.",
+            "description": description(i + 1),
             "gridPos": {"x": i % 2 * 12, "y": i // 2 * 8, "w": 12, "h": 8},
             "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-            "targets": [{"refId": "A", "expr": query % selector_for(query, 'job=~"$job",instance=~"$instance"'), "legendFormat": "__auto"}],
+            "targets": [{"refId": "A", "expr": query % labels, "legendFormat": "__auto"}],
             "fieldConfig": {"defaults": {"unit": unit}, "overrides": []}, "options": {"legend": {"displayMode": "list"}}})
     return {"uid": "fluxheim-operations-v1", "title": "Fluxheim operations", "schemaVersion": 41,
-            "version": 1, "tags": ["fluxheim"], "timezone": "browser", "refresh": "5s",
+            "version": 2, "tags": ["fluxheim"], "timezone": "browser", "refresh": "5s",
             "time": {"from": "now-15m", "to": "now"}, "panels": panels,
             "templating": {"list": [
                 {"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus"},
                 {"name": "job", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
                  "query": 'label_values(fluxheim_http_requests_active, job)', "refresh": 1, "multi": False},
                 {"name": "instance", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-                 "query": 'label_values(fluxheim_http_requests_active{job=~"$job"}, instance)', "refresh": 1,
+                 "query": 'label_values(fluxheim_http_requests_active{job="$job"}, instance)', "refresh": 1,
                  "includeAll": True, "allValue": ".*", "multi": True},
                 {"name": "vhost", "label": "Configured vhost (cache/PHP/LB only)", "type": "textbox", "query": ".*",
-                 "current": {"text": ".*", "value": ".*"}}]}}
+                 "current": {"text": ".*", "value": ".*"}},
+                {"name": "direct_job", "label": "Direct scrape job", "type": "query",
+                 "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+                 "query": "label_values(fluxheim_otlp_failed_total, job)", "refresh": 1, "multi": False},
+                {"name": "direct_instance", "label": "Direct instance", "type": "query",
+                 "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+                 "query": 'label_values(fluxheim_otlp_failed_total{job="$direct_job"}, instance)', "refresh": 1,
+                 "includeAll": True, "allValue": ".*", "multi": True}]}}
 
 
 def signoz():
     panels, items = {}, []
     for i, (title, query, unit) in enumerate(PANELS):
+        if i + 1 == DIRECT_ONLY:
+            continue
         id_ = f"panel-{i + 1}"
         panels[id_] = {"kind": "Panel", "spec": {"display": {"name": title,
-            "description": "Missing measurements are unavailable, not healthy zero."}, "links": [],
+            "description": description(i + 1)}, "links": [],
             "plugin": {"kind": "signoz/TimeSeriesPanel", "spec": {"formatting": {"unit": "s" if unit == "s" else "none"}}},
             "queries": [{"kind": "time_series", "spec": {"plugin": {"kind": "signoz/PromQLQuery",
                         "spec": {"name": "A", "query": signoz_query(query) % selector_for(query, '"service.name"=~"$service"')}}}}]}}
-        items.append({"x": i % 2 * 6, "y": i // 2 * 8, "width": 6, "height": 8,
+        items.append({"x": len(items) % 2 * 6, "y": len(items) // 2 * 8, "width": 6, "height": 8,
                       "content": {"$ref": "#/spec/panels/" + id_}})
     return {"schemaVersion": "v6", "name": "fluxheim-operations-v1", "tags": [], "spec": {
-        "display": {"name": "Fluxheim operations", "description": "Fluxheim boundary telemetry; application-internal spans require application instrumentation."},
+        "display": {"name": "Fluxheim operations", "description": "OTLP service totals only. Monitor exporter failures separately through a direct scrape. Application spans require application instrumentation."},
         "duration": "15m", "refreshInterval": "5s", "variables": [{"kind": "TextVariable", "spec": {
             "name": "service", "value": "fluxheim-collector-proof"}}, {"kind": "TextVariable", "spec": {
             "name": "vhost", "value": ".*"}}], "links": [], "panels": panels,

@@ -48,10 +48,16 @@ async function plotted(page) {
     await page.getByRole('button', {name: 'Log in', exact: true}).click();
     await page.waitForURL(url => !url.pathname.startsWith('/login'));
     stage = 'Grafana dashboard';
-    await page.goto(`http://127.0.0.1:${input.grafana}/d/fluxheim-operations-v1?from=now-5m&to=now&var-job=fluxheim-scrape&var-instance=All`);
-    await page.getByText('Requests / second', {exact: true}).waitFor();
-    await plotted(page);
-    await page.screenshot({path: path.join(input.output, 'grafana.png'), fullPage: true});
+    for (const [job, instance] of [['fluxheim-scrape', '127.0.0.1:9091'], ['fluxheim-otlp', '127.0.0.1:9464']]) {
+      const filters = new URLSearchParams({from: 'now-5m', to: 'now', 'var-job': job, 'var-instance': instance,
+        'var-direct_job': 'fluxheim-scrape', 'var-direct_instance': 'All'});
+      await page.goto(`http://127.0.0.1:${input.grafana}/d/fluxheim-operations-v1?${filters}`);
+      await page.getByText('Requests / second', {exact: true}).waitFor();
+      await plotted(page);
+      if (job === 'fluxheim-scrape') {
+        await page.screenshot({path: path.join(input.output, 'grafana.png'), fullPage: true});
+      }
+    }
     stage = 'Jaeger event-to-trace link';
     await page.setContent(`<a href="http://127.0.0.1:${input.jaeger}/trace/${input.trace}">Trace from captured event</a>`);
     await page.getByRole('link', {name: 'Trace from captured event'}).click();

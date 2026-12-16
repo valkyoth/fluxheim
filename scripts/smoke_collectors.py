@@ -13,14 +13,14 @@ from urllib.parse import urlencode
 
 from collector_stack import ASSETS, ROOT, Stack, api, http, poll, run_browser, write
 from collector_configs import fixtures, collector, grafana_configs, grafana_stack
-from generate_observability_dashboards import PANELS
+from generate_observability_dashboards import DIRECT_ONLY, ON_ACTIVITY
 import collector_signoz
 import collector_lifecycle
 import collector_logs
 from collector_files import checked_directory
 
 CANARY = "collector-proof-secret-canary"
-PORTS = (8088, 8443, 9090, 16686, 3000, 8080, 8123)
+PORTS = (8088, 8089, 8443, 9090, 16686, 3000, 8080, 8123)
 
 
 def request(stack, host="cache.test", transport="http"):
@@ -72,8 +72,40 @@ def import_grafana(stack, password):
     dashboard["templating"]["list"][0]["current"] = {"text": "fluxheim-prometheus", "value": "fluxheim-prometheus"}
     dashboard["templating"]["list"][1]["current"] = {"text": "fluxheim-scrape", "value": "fluxheim-scrape"}
     dashboard["templating"]["list"][2]["current"] = {"text": "All", "value": "$__all"}
+    dashboard["templating"]["list"][4]["current"] = {"text": "fluxheim-scrape", "value": "fluxheim-scrape"}
+    dashboard["templating"]["list"][5]["current"] = {"text": "All", "value": "$__all"}
     result = api(stack.ports[3000], "/api/dashboards/db", {"dashboard": dashboard, "overwrite": True}, auth)
     assert result["uid"] == "fluxheim-operations-v1"
+    return dashboard
+
+
+def verify_panels(stack, dashboard):
+    # Test the rendered query templates, rather than a simpler copy of the PromQL.
+    for job, address in (("fluxheim-scrape", "127.0.0.1:9091"), ("fluxheim-otlp", "127.0.0.1:9464")):
+        for panel in dashboard["panels"]:
+            expression = panel["targets"][0]["expr"]
+            expression = (expression.replace("$job", job).replace("$instance", address.replace(".", "[.]"))
+                          .replace("$direct_job", "fluxheim-scrape").replace("$direct_instance", ".*")
+                          .replace("$vhost", ".*"))
+            if panel["id"] in ON_ACTIVITY:
+                # This workload never starts ACME, a backend pool, or admin mutations.
+                assert not query(stack, expression), panel["title"]
+                continue
+
+            def populated():
+                values = query(stack, expression)
+                if panel["id"] == DIRECT_ONLY:
+                    return {v["metric"]["instance"] for v in values} == {"127.0.0.1:9091", "127.0.0.1:9092"} and finite(values)
+                return finite(values)
+            poll(populated, "finite " + job + " panel: " + panel["title"])
+    assert not query(stack, 'fluxheim_otlp_failed_total{job="fluxheim-otlp"}')
+    poll(lambda: metric(stack, "fluxheim_http_requests_total", 'job="fluxheim-scrape",instance="127.0.0.1:9092"') == 1,
+         "one secondary request, isolated from primary and OTLP")
+    assert not query(stack, 'fluxheim_php_requests_total{job="fluxheim-scrape",vhost="cache"}')
+
+
+def finite(values):
+    return bool(values) and all(math.isfinite(float(v["value"][1])) for v in values)
 
 
 def verify(stack, password):
@@ -83,7 +115,12 @@ def verify(stack, password):
         return http(stack.ports[8088])[0] == 200
     poll(ready, "packaged Fluxheim listener")
     poll(lambda: http(stack.ports[9090], "/-/ready")[0] == 200, "Prometheus ready")
-    import_grafana(stack, password)
+    dashboard = import_grafana(stack, password)
+    def secondary_ready():
+        state = json.loads(stack.command("inspect", stack.names["secondary"]))[0]["State"]
+        assert state["Running"], "secondary instance exited; see private log"
+        return http(stack.ports[8089], "/asset.png")[0] == 200
+    poll(secondary_ready, "secondary listener")
     observations = []
     for host, transport, status, body in (
         ("cache.test", "http", 200, "collector-proof-origin"),
@@ -139,13 +176,7 @@ def verify(stack, password):
     for reason in ("tls_verification", "php_connect"):
         poll(lambda: (metric(stack, "fluxheim_operational_failures_total", 'job="fluxheim-scrape",reason="' + reason + '"') or 0) > 0,
              "stored failure reason " + reason)
-    def populated(expression):
-        values = query(stack, expression % 'job="fluxheim-scrape"')
-        return bool(values) and all(math.isfinite(float(v["value"][1])) for v in values)
-    for _, expression, _ in PANELS[:3]:
-        poll(lambda: populated(expression), "finite traffic/error/latency panel")
-    for _, expression, _ in PANELS:
-        query(stack, expression % 'job="fluxheim-scrape"')
+    verify_panels(stack, dashboard)
     # Actual outage, new traffic, local scrape and fresh post-recovery trace.
     before = metric(stack, "fluxheim_otlp_failed_total") or 0
     stack.stop("collector")
@@ -153,6 +184,7 @@ def verify(stack, password):
         assert request(stack)[2]["status"] == 200
         return (metric(stack, "fluxheim_otlp_failed_total") or 0) > before
     poll(degraded, "observed exporter outage")
+    assert metric(stack, "fluxheim_otlp_failed_total", 'job="fluxheim-scrape",instance="127.0.0.1:9092"') == 0
     stack.restart("collector")
     trace, _, result = request(stack, transport="https")
     assert result["status"] == 200
@@ -188,7 +220,7 @@ def main():
             fixtures(root)
             for name in ("origin.py", "request.py"):
                 write(root, name, (ASSETS / name).read_text())
-            grafana_configs(root, password)
+            grafana_configs(root, password, secondary=True)
             collector(root, signoz=args.stack == "both")
             if args.stack == "both":
                 collector_signoz.configs(root)
@@ -214,6 +246,9 @@ def main():
             server_mounts += sum((stack.runtime_mount(name, writable=True) for name in ("logs", "cache", "state")), [])
             stack.start("fluxheim", image, ["--config", "/fixture/fluxheim.toml"],
                         server_mounts, owner=True)
+            secondary_mounts = ["--tmpfs", "/fixture:rw,nosuid,nodev,noexec,mode=0755,size=1m"]
+            secondary_mounts += stack.mount("secondary.toml", "/fixture/secondary.toml")
+            stack.start("secondary", image, ["--config", "/fixture/secondary.toml"], secondary_mounts, owner=True)
             observations = verify(stack, password)
             if args.stack == "both":
                 dashboard_id = collector_signoz.verify(stack, password, observations)
