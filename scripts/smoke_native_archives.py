@@ -128,6 +128,7 @@ def compare_tester(tester, server, profile):
             "udp": (examples / "udp/local.toml").read_text(),
             "mirror": (examples / "proxy/mirror.toml").read_text(),
             "wasm": base + '\n[wasm]\nenabled = true\n',
+            "metrics": base + '\n[metrics]\nenabled = true\nlisten = "127.0.0.1:9091"\n',
             "traces_otlp": base + '\n[tracing]\nenabled = true\n[tracing.otlp]\nenabled = true\n'
                                   'endpoint = "http://127.0.0.1:4318/v1/traces"\n',
         }
@@ -155,9 +156,8 @@ def live(binary, profile):
             public, tls, admin = port(), port(), port()
             text = configuration(root, public, tls, admin, origin.server_port)
             metrics_port = port()
-            if "metrics" not in CAPABILITIES[profile]:
-                # Feature-off builds accept shared config, but must not open a listener.
-                text += f'\n[metrics]\nenabled = true\nlisten = "127.0.0.1:{metrics_port}"\n'
+            metrics_enabled = "metrics" in CAPABILITIES[profile]
+            text += f'\n[metrics]\nenabled = {str(metrics_enabled).lower()}\nlisten = "127.0.0.1:{metrics_port}"\n'
             if "web" in CAPABILITIES[profile]:
                 (root / "index.html").write_text("native-archive-proof")
                 text += f'\n[[vhosts]]\nname = "web"\nhosts = ["web.test"]\n[vhosts.web]\nroot = "{root.as_posix()}"\n'
@@ -191,7 +191,9 @@ def live(binary, profile):
                     document = json.loads(body)
                     enabled = {name for name, value in document["capabilities"].items() if value}
                     assert enabled == CAPABILITIES[profile], (profile, enabled)
-                    if "metrics" not in enabled:
+                    if "metrics" in enabled:
+                        assert request(metrics_port, "/metrics")[0] == 200
+                    else:
                         try:
                             with socket.create_connection(("127.0.0.1", metrics_port), timeout=5):
                                 raise AssertionError("feature-off metrics listener started")

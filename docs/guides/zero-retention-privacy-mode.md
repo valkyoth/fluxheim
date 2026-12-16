@@ -89,13 +89,12 @@ An earlier design listed additional proposed exclusions; those were not all
 implemented build guards. Do not advertise a custom extended build as having
 the baseline's tested boundary without reviewing and testing its data paths.
 
-**Current limitation:** `metrics.enabled = true`
-currently passes `--validate-config` and service startup in a privacy binary,
-but no metrics listener is created. It does not cause metrics disclosure; it
-silently accepts an unavailable service. Keep `metrics.enabled = false`.
-the local follow-up will reject unavailable service configuration consistently, including
-non-privacy binaries missing the feature. `tracing.enabled = true` already fails
-when its feature is absent (and privacy policy separately rejects tracing).
+Keep `metrics.enabled = false`. There is no metrics listener in this profile.
+Setting it to true fails configuration validation and startup before public
+or admin listeners start. This also applies to ordinary server builds without
+the metrics feature. For shared configurations, move enabled metrics into a
+fragment loaded only by a metrics-capable deployment. Enabling tracing also
+requires the matching build feature and is not supported in privacy mode.
 
 ## Configure The Baseline Explicitly
 
@@ -267,8 +266,8 @@ canaries to a loopback origin, checks every listed forwarding header, verifies
 trace-field removal and intentional application-header retention, exercises
 disabled/custom header policies, checks static no-store behavior, and scans
 captured process output after shutdown. It also verifies file/access/crash/
-trace/cache rejection, rejects the nonexistent privacy table, characterizes
-the metrics admission gap, and proves opt-in snapshot/audit behavior.
+trace/cache rejection, rejects the nonexistent privacy table and enabled
+metrics, and proves opt-in snapshot/audit behavior.
 
 The tests are bounded local observations, not continuous attestation or proof
 against a compromised process. Full HTTP/2/WebSocket/custom-feature retention,

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import threading
 
@@ -68,7 +69,7 @@ def server(binary, root, source, metrics_port, *, rejection=None):
                                    env=env, stdout=out, stderr=err)
         try:
             if rejection is not None:
-                assert process.wait(timeout=15) != 0, "invalid token unexpectedly started"
+                assert process.wait(timeout=15) != 0, "invalid metrics setup unexpectedly started"
                 assert rejection in stderr.read_text(), "unexpected startup rejection"
             else:
                 try:
@@ -108,6 +109,11 @@ def exercise(binary):
                 secret = root / "metrics-token"
                 secret.write_text(f"  {TOKEN}\n")
                 secret.chmod(0o600)
+                with socket.socket() as busy:
+                    busy.bind(("127.0.0.1", metrics_port))
+                    busy.listen(1)
+                    with server(binary, root, source, metrics_port, rejection="MetricsListenerBindFailed"):
+                        pass
                 with server(binary, root, source, metrics_port):
                     for method in ("GET", "HEAD", "POST"):
                         status, headers, _ = request(metrics_port, method=method)

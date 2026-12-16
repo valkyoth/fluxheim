@@ -9,8 +9,11 @@ pub fn validate_compiled_module_config(
     if config.server.process.write_pid_file || config.server.process.handoff_slot.is_some() {
         return Err("native process control requires the proxy runtime".into());
     }
-    #[cfg(all(feature = "web", feature = "cache", feature = "php-fpm"))]
-    let _ = config;
+    config.metrics.require_service(cfg!(all(
+        feature = "metrics",
+        feature = "proxy",
+        not(feature = "privacy-mode")
+    )))?;
     #[cfg(not(feature = "web"))]
     validate_web_module_absent(config)?;
     #[cfg(not(feature = "cache"))]

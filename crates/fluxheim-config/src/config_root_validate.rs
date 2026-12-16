@@ -60,6 +60,7 @@ impl Config {
         self.validate_process_control(validate_runtime_paths)?;
         self.admin.validate()?;
         self.metrics.validate()?;
+        self.metrics.require_service(cfg!(feature = "metrics"))?;
         self.tracing.validate()?;
         self.logging.validate()?;
         self.headers.validate()?;

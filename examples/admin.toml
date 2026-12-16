@@ -16,7 +16,8 @@ min_successful_checks = 1
 max_error_rate_per_mille = 100
 
 [metrics]
-enabled = true
+# The default server has no metrics listener. Enable only in a metrics build.
+enabled = false
 listen = "127.0.0.1:19091"
 require_loopback = true
 

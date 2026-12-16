@@ -88,7 +88,9 @@ fn run(cli: ConfigTesterCli) -> Result<(), Box<dyn Error + Send + Sync>> {
     }
 
     if cli.runtime_cutover {
-        println!("runtime-cutover: tester build, diagnostic only");
+        if cli.explain {
+            println!("runtime-cutover: tester build, diagnostic only");
+        }
         print_runtime_cutover_report(&config)?;
     }
 

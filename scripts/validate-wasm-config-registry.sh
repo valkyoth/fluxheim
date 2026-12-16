@@ -8,23 +8,23 @@ cargo test --locked --features wasm status_endpoint_reports_wasm_registry_summar
 cargo run --quiet --locked --no-default-features --features profile-development,wasm \
     --bin fluxheim-config-tester -- \
     --config tests/fixtures/wasm-config/accepted-registry.toml \
-    --profile development \
+    --profile custom \
     --no-runtime-paths >/dev/null
 cargo run --quiet --locked --no-default-features --features profile-development,wasm-wasi \
     --bin fluxheim-config-tester -- \
     --config examples/wasm/wasi-random-policy.toml \
-    --profile development \
+    --profile custom \
     --no-runtime-paths >/dev/null
 cargo run --quiet --locked --no-default-features --features profile-development,wasm \
     --bin fluxheim-config-tester -- \
     --config examples/wasm/cache-policy.toml \
-    --profile development \
+    --profile custom \
     --no-runtime-paths >/dev/null
 
 if cargo run --quiet --locked --no-default-features --features profile-development,wasm \
     --bin fluxheim-config-tester -- \
     --config tests/fixtures/wasm-config/rejected-fail-open-access.toml \
-    --profile development \
+    --profile custom \
     --no-runtime-paths >/dev/null 2>&1
 then
     echo "wasm config registry: unsafe fail-open fixture was accepted" >&2

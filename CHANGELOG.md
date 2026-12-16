@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Server builds without metrics now reject `[metrics] enabled = true` before
+  starting listeners. Disable it in shared configuration or select a build
+  with the metrics feature. ACME-only operations keep their narrower checks.
+
 - The standalone tester now checks the portable server feature selections.
   Use `--profile php` for the PHP archive, `wasm` for Wasm, or `custom` with
   an identically built tester. Legacy `web-php` rejects root proxying too.

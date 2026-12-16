@@ -82,10 +82,10 @@ FLUXHEIM_PINGORA_POLICY_DIR="$out_dir/pingora-dependency-policy" \
     scripts/validate-pingora-dependency-policy.sh check \
     >"$out_dir/pingora-dependency-policy.txt" 2>&1
 
-cargo run --quiet --locked --no-default-features --features profile-full,udp-proxy \
+cargo run --quiet --locked --no-default-features --features profile-full,udp-proxy,metrics \
     --bin fluxheim-config-tester -- \
     --config "$sample_config" \
-    --profile full \
+    --profile custom \
     --no-runtime-paths \
     --runtime-cutover \
     >"$out_dir/representative-runtime-cutover.tsv" 2>&1

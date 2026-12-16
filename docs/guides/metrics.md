@@ -6,6 +6,11 @@ measurements, not a request log or a trace of an application's database calls.
 
 Requires a build with `metrics` (for example `profile-observability`). The
 listener is disabled by default and is separate from public vhost listeners.
+On a server built without `metrics`, enabling it fails both validation and
+startup. In shared configurations leave `enabled = false` and enable it only
+in the metrics-capable deployment. Check the [target profile](command-line.md#choose-the-target-profile)
+before switching archives. A busy metrics port prevents readiness even when
+the configuration is valid; choose a separate free listener address.
 Start with loopback and a private token file:
 
 ```toml

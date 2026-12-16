@@ -6,14 +6,18 @@ const EXAMPLE: &str = include_str!("../../../examples/metrics/proxy.toml");
 fn metrics_guide_complete_example_and_relative_token_path() {
     let dir = TestDir::new("metrics-guide");
     fs::write(dir.child("metrics-token"), "fixture-token\n").unwrap();
-    let source = if cfg!(feature = "privacy-mode") {
+    let supported = cfg!(all(feature = "metrics", not(feature = "privacy-mode")));
+    let source = if !supported {
+        fs::write(dir.child("proxy.toml"), EXAMPLE).unwrap();
+        let error = Config::load_without_runtime_paths(Some(&dir.child("proxy.toml"))).unwrap_err();
+        assert!(error.to_string().contains("metrics service not compiled"));
         EXAMPLE.replace("[metrics]\nenabled = true", "[metrics]\nenabled = false")
     } else {
         EXAMPLE.to_owned()
     };
     fs::write(dir.child("proxy.toml"), source).unwrap();
     let config = Config::load(Some(&dir.child("proxy.toml"))).unwrap();
-    assert_eq!(config.metrics.enabled, !cfg!(feature = "privacy-mode"));
+    assert_eq!(config.metrics.enabled, supported);
     assert_eq!(config.metrics.token_file, Some(dir.child("metrics-token")));
     assert_eq!(config.metrics.listen, "127.0.0.1:9091");
     assert!(config.metrics.require_loopback);

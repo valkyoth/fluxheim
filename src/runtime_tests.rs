@@ -2,6 +2,29 @@ use super::runtime_logging::{log_record_json, open_log_file};
 use fluxheim_common::test_support::unique_temp_path;
 
 #[test]
+fn metrics_service_availability_matches_server_build() {
+    let mut config = crate::config::Config::default();
+    config.server.process.pid_file = unique_temp_path("metrics-pid");
+    config.server.process.upgrade_sock = unique_temp_path("metrics-upgrade");
+    config.server.process.certificate_reload_sock = unique_temp_path("metrics-reload");
+    crate::cli::validate_compiled_module_config(&config).unwrap();
+    config.metrics.enabled = true;
+    let result = crate::cli::validate_compiled_module_config(&config);
+    #[cfg(feature = "metrics")]
+    result.unwrap();
+    #[cfg(not(feature = "metrics"))]
+    {
+        let expected = "metrics service not compiled";
+        assert!(result.unwrap_err().to_string().contains(expected));
+        // Even a regression cannot start a server on this occupied address.
+        let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        config.server.listen = vec![guard.local_addr().unwrap().to_string()];
+        let error = super::run(config).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn json_log_record_escapes_fields() {
     let record = log_record_json(
         "2026-05-05T12:00:00Z",

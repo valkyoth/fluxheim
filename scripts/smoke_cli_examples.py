@@ -141,6 +141,7 @@ def run(binary, tester):
                            "--no-runtime-paths", "--check-tls-storage", "--explain",
                            "--acme-targets", "--resolve-upstreams", "--crypto", "--runtime-cutover")
         assert "runtime-paths: skipped" in output and "tester-runtime: skipped" in output
+        assert "runtime-cutover: tester build, diagnostic only" in output
         for marker in ("tls-storage: ok", "acme targets: 0", "127.0.0.1:18080 -> 127.0.0.1:18080",
                        "native-runtime-launch-plan", "config tester: ok"):
             assert marker in output, "missing tester diagnostic"
@@ -157,6 +158,7 @@ snapshot_store = "report-snapshots"
         output, _ = invoke(tester, root, "--config", report_source,
                            "--no-runtime-paths", "--runtime-cutover")
         assert "native-runtime-launch-plan-error\tduplicate-listener\t" in output
+        assert "runtime-cutover: tester build" not in output
         assert "config tester: ok" in output
 
         exclusive_actions(binary, root, source)

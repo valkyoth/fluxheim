@@ -27,6 +27,8 @@ fn fixture(root: &Path) -> Config {
         enabled = true
         [cache.memory]
         enabled = true
+        [metrics]
+        enabled = true
     "#,
     )
     .unwrap();
@@ -50,6 +52,7 @@ fn acme_scope_preserves_config_without_requiring_server_runtime() {
     fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     let loaded = Config::load_for_scope(Some(&path), ValidationScope::Acme).unwrap();
     assert!(loaded.cache.enabled);
+    assert!(loaded.metrics.enabled);
     assert_eq!(loaded.vhosts[0].php.fpm, config.vhosts[0].php.fpm);
     assert!(Config::load(Some(&path)).is_err());
     assert!(Config::load_without_runtime_paths(Some(&path)).is_err());

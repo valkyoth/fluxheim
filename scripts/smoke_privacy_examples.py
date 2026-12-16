@@ -141,17 +141,18 @@ key_path = "server-key.pem"
                 proxy_exchange(secure, context=context)
             check_log(root / "process.log")
 
-        # documented contract: a missing metrics feature is silently accepted by the main binary.
+        # A privacy build must reject a requested listener before serving.
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             metrics_port = reservation.getsockname()[1]
             metrics_source = replace_once(source, "[metrics]\nenabled = false",
                                            f'[metrics]\nenabled = true\nlisten = "127.0.0.1:{metrics_port}"')
             config.write_text(metrics_source)
-            invoke(binary, root, "--config", config, "--validate-config")
-            # The port is reserved but not listening: startup can only succeed if it skips metrics.
-            with server(binary, root, metrics_source, public):
-                assert_no_listener(metrics_port)
+            for mode in (("--validate-config",), ("--check-config",), ()):
+                output, error = invoke(binary, root, "--config", config, *mode, success=False)
+                assert not output and "metrics service not compiled" in error
+            assert_no_listener(public)
+            assert_no_listener(metrics_port)
 
         # Admin and local snapshot operations are opt-in, not removed by this profile.
         admin = port()

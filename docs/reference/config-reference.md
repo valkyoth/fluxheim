@@ -1030,7 +1030,8 @@ timeout_secs = 2
 # bearer_token_file = "/run/secrets/collector-token"
 ```
 
-The `metrics` compile-time feature is not part of `profile-privacy`.
+Setting `metrics.enabled = true` requires a server built with `metrics` and
+fails validation without it. This feature is not part of `profile-privacy`.
 `metrics.otlp.enabled = true` requires the `metrics-otlp` feature. The exporter
 sends OTLP/HTTP JSON. HTTP is permitted only for numeric loopback addresses;
 HTTPS is required for all other addresses, including private networks and DNS
@@ -4472,8 +4473,7 @@ disable access logging, request-ID generation, metrics, cache and forwarding
 synthesis. There is no `[privacy]` runtime table. Application headers and content
 are not generally anonymized; operational/admin output and external retention
 remain possible. See [privacy and data handling](../guides/zero-retention-privacy-mode.md)
-for the full compile-time exclusions, tested behavior and the current missing
-metrics-feature validation gap.
+for the full compile-time exclusions and tested startup behavior.
 
 ## Feature Preflight
 

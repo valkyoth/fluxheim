@@ -138,6 +138,7 @@ metrics = [
     "dep:prometheus",
     "dep:sanitization",
     "dep:sha2",
+    "fluxheim-config/metrics",
     "fluxheim-observability/metrics-secret",
     "fluxheim-load-balancer?/metrics",
 ]

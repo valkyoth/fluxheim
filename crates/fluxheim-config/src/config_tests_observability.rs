@@ -45,10 +45,34 @@ fn parses_metrics_config() {
     )
     .unwrap();
 
-    config.validate().unwrap();
+    assert_metrics_availability(&config);
     assert!(config.metrics.enabled);
     assert_eq!(config.metrics.listen, "127.0.0.1:9091");
     assert!(config.metrics.token_env.is_none());
+}
+
+fn assert_metrics_availability(config: &Config) {
+    config.metrics.validate().unwrap();
+    if cfg!(all(feature = "metrics", not(feature = "privacy-mode"))) {
+        config.validate().unwrap();
+    } else {
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidMetricsPolicy {
+                field: "metrics.enabled",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn metrics_service_is_never_assumed_by_the_caller() {
+    let mut config = Config::default();
+    config.metrics.require_service(false).unwrap();
+    config.metrics.enabled = true;
+    assert!(config.metrics.require_service(false).is_err());
+    assert_metrics_availability(&config);
 }
 
 #[test]
@@ -109,7 +133,7 @@ fn parses_otlp_metrics_export_config() {
     )
     .unwrap();
 
-    config.validate().unwrap();
+    assert_metrics_availability(&config);
     assert!(config.metrics.otlp.enabled);
     assert_eq!(
         config.metrics.otlp.endpoint,
@@ -194,7 +218,7 @@ fn accepts_https_otlp_metrics_endpoint() {
     )
     .unwrap();
 
-    config.validate().unwrap();
+    assert_metrics_availability(&config);
     assert_eq!(
         config.metrics.otlp.endpoint,
         "https://collector.example.test/v1/metrics"

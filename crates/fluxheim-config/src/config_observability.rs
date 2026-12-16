@@ -41,6 +41,18 @@ impl Default for MetricsConfig {
 }
 
 impl MetricsConfig {
+    /// Schema features can be unified across a workspace. The serving binary
+    /// must also check its own ability to start the listener.
+    pub fn require_service(&self, compiled: bool) -> Result<(), ConfigError> {
+        if self.enabled && (!compiled || cfg!(feature = "privacy-mode")) {
+            return Err(ConfigError::InvalidMetricsPolicy {
+                field: "metrics.enabled",
+                reason: "metrics service not compiled; disable metrics or select a metrics-capable server build",
+            });
+        }
+        Ok(())
+    }
+
     pub fn resolve_relative_paths(&mut self, base_dir: &Path) {
         if let Some(token_file) = &mut self.token_file
             && token_file.is_relative()

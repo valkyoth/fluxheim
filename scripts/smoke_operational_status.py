@@ -7,11 +7,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import threading
 import time
 
 from operational_status_client import PATH, read_status
+from smoke_cli_examples import invoke
 from smoke_log_file_rotation import fixture_parent, private_fixture, request, wait_for
 from smoke_operational_events import port
 from test_operational_status_contract import VALIDATOR
@@ -96,6 +98,17 @@ hosts = ["rotation.test"]
 [vhosts.web]
 root = "{root.as_posix()}"
 '''
+            if reduced:
+                # Exercise a non-privacy build with an otherwise valid admin and
+                # public listener. Reject before creating the snapshot store.
+                config.write_text(configuration + f'[metrics]\nenabled = true\nlisten = "127.0.0.1:{metrics}"\n')
+                for flags in (("--validate-config",), ("--check-config",), ()):
+                    stdout, stderr = invoke(binary, root, "--config", config, *flags, success=False)
+                    assert not stdout and "metrics service not compiled" in stderr
+                assert not (root / "snapshots").exists()
+                for number in (public, admin, metrics):
+                    with socket.socket() as available:
+                        available.bind(("127.0.0.1", number))
             config.write_text(configuration)
             origin = f"http://127.0.0.1:{admin}"
 
