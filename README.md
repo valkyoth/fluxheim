@@ -54,6 +54,7 @@ corrections and qualification; a table entry is not release approval.
 | Opt-in regex routes, capture variables and path rewrites | ✅ | [Rewrites and current capture limits](docs/guides/routing.md#use-a-bounded-regex-rewrite) |
 | HTTP-to-HTTPS redirects | ✅ | [Listeners and redirects](docs/reference/config-reference.md#server) |
 | Reverse proxy with HTTP/1.1 and HTTP/2 origins | ✅ | [Connections, deadlines and gateway pages](docs/guides/reverse-proxy.md) |
+| ASP.NET Core behind Fluxheim (Kestrel, HTTP/1.1) | ✅ | [HTTPS setup and runnable example](docs/guides/aspnet-core.md) |
 | HTTP/1.1 WebSocket upgrades | ✅ | [Handshake, authorization and tunnel limits](docs/guides/websocket.md) |
 | Unary and streaming gRPC over HTTP/2 | ✅ | [RPC status, metadata and streaming limits](docs/guides/grpc.md) |
 | gzip, Zstandard and Brotli response compression | ✅ | [Negotiation and worker limits](docs/guides/compression.md) |
@@ -99,6 +100,7 @@ a person's location or identity.
 | Origin-fill concurrency protection | ✅ | [Origin protection](docs/guides/cache.md#protect-the-origin) |
 | Cache locks, revalidation, stale serving and hit/miss diagnostics | ✅ | [Cache configuration](docs/reference/config-reference.md#cache) |
 | Warming, protected purge, status and object/key inspection | ✅ | [Cache operations](docs/guides/cache-operations.md) |
+| Per-scope cache activity and interval reset | ✅ | [Measure a cache interval](docs/guides/cache-operations.md#measure-a-cache-interval) |
 
 ### Load Balancing
 
@@ -149,20 +151,20 @@ choice; it is not syntax-compatible iRules, Lua or VCL execution.
 | Native access completion and configurable access fields | ✅ | [Access fields and privacy choices](docs/guides/logging.md#choose-access-details) |
 | Protected log files and rotation | ✅ | [File lifecycle](docs/guides/logging.md) |
 | Request IDs and distributed trace correlation | ✅ | [Correlation and tracing](docs/guides/opentelemetry-tracing.md) |
-| Per-vhost and module trace annotations | Limited: native enrichment pending | [Current span fields](docs/guides/opentelemetry-tracing.md#current-span-fields) |
+| Per-vhost and module trace annotations | ✅ | [Current span fields](docs/guides/opentelemetry-tracing.md#current-span-fields) |
 | Prometheus metrics with bounded labels | ✅ | [Metrics](docs/guides/metrics.md) |
-| Metrics bearer-token authentication | Limited: Unix private-file enforcement pending | [Credential permissions and rotation](docs/guides/metrics.md#scrape-authentication-and-lifecycle) |
+| Metrics bearer-token authentication | ✅ | [Credential permissions and rotation](docs/guides/metrics.md#scrape-authentication-and-lifecycle) |
 | OTLP metric and trace export, retry and recovery | ✅ | [OTLP export](docs/guides/otlp-export.md) |
 | Grafana/Prometheus/Jaeger and SigNoz integration examples and dashboards | ✅ | [Collector integrations](docs/guides/collector-integrations.md) |
-| Exporter-health dashboard panels | Limited: direct scrape required | [Signal-path limitations](docs/guides/collector-integrations.md#read-each-dashboard-panel) |
-| Prometheus operational alert examples | Limited: persistent log-worker alert pending | [Rules and boundaries](docs/guides/collector-integrations.md#alert-rules-and-their-limits) |
-| Authenticated admin operations and owner-only Unix operations socket | ✅ | [Admin API and roles](docs/guides/admin.md) |
-| Configurable operations-socket group mode and Unix control-token leaf enforcement | Limited | [Current limitations and safe settings](docs/guides/admin.md) |
+| Exporter-health dashboard panel on direct Prometheus scrape | ✅ | [Signal-path requirements](docs/guides/collector-integrations.md#read-each-dashboard-panel) |
+| Prometheus operational alert examples | ✅ | [Rules and boundaries](docs/guides/collector-integrations.md#alert-rules-and-their-limits) |
+| Authenticated admin operations and protected token files | ✅ | [Admin API and roles](docs/guides/admin.md) |
+| Owner-only or opt-in group access to the Unix operations socket | ✅ | [Socket configuration and permissions](docs/guides/admin.md) |
 | Read-only operational status and restricted observer credentials | ✅ | [Operational status API](docs/guides/operational-status.md) |
 | Verified configuration snapshots, reload and explicit rollback | ✅ | [Snapshots](docs/guides/config-snapshots.md) |
-| Automatic recovery identity and overlapping validation | Limited | [Current recovery boundaries](docs/guides/config-snapshots.md#current-recovery-limitations) |
+| Restart identity checks and single-candidate validation | ✅ | [Recovery and restart](docs/guides/config-snapshots.md#restart-and-recovery-identity) |
 | Configuration loading, split files and validation | Limited | [Composition rules and diagnostics](docs/guides/configuration.md) |
-| CLI validation and standalone configuration tester | Limited: mode and profile checks | [Commands and validation](docs/guides/command-line.md) |
+| CLI validation and standalone configuration tester | Limited: profile checks do not prove runtime readiness | [Commands and validation](docs/guides/command-line.md) |
 | Foreground service, process settings and graceful drain | Limited | [Active settings, shutdown and current limits](docs/guides/service-lifecycle.md) |
 | Inherited listeners and externally supervised blue/green deployment | ✅ | [Upgrade requirements and systemd restart distinctions](docs/guides/zero-downtime-upgrades.md) |
 

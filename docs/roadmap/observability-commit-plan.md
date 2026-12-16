@@ -896,6 +896,10 @@ queue alone does not sanitize the rest of the worktree.
 
 ## Final Planned Commit - ASP.NET Core Reverse Proxy Qualification
 
+Implemented: [operator guide and example](../guides/aspnet-core.md) and
+[native and Linux Podman results](../evidence/aspnet-core.md). Repeat the
+three native checks in full CI on the exact release candidate.
+
 Test a real ASP.NET Core application served by Kestrel behind Fluxheim. This
 qualifies reverse proxying, not hosting the .NET runtime inside Fluxheim.
 

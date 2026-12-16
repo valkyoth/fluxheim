@@ -126,6 +126,7 @@ class WorkflowTests(unittest.TestCase):
             "Run macOS native parity smoke", "Compile Windows portable profiles",
             "Run Windows native runtime parity smoke", "Test Windows protected log rotation",
             "Test macOS bounded logging and real pipe backpressure",
+            "Install pinned Kestrel sample SDK", "Test ASP.NET Core behind Fluxheim",
         })
         for platform in ("macOS", "Windows"):
             for suite in ("privacy guide", "load-balancer retry and latency policy",
@@ -148,6 +149,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(found, gated)
         for job in ("collectors", "acme-operation-scope", "container-refresh-policy"):
             self.assertNotIn("if", self.jobs[job])
+
+    def test_full_runs_pin_and_test_the_native_kestrel_candidate(self):
+        for job in ("checks", "macos-portable", "windows-x86_64-portable"):
+            steps = self.jobs[job]["steps"]
+            install, = [s for s in steps if s.get("name") == "Install pinned Kestrel sample SDK"]
+            smoke, = [s for s in steps if s.get("name") == "Test ASP.NET Core behind Fluxheim"]
+            # The operational API smoke reuses the observability binary from
+            # the correlation step. The core build replaces that executable.
+            api, = [s for s in steps if s.get("name", "").endswith("operational API contract")]
+            self.assertLess(steps.index(api), steps.index(smoke))
+            self.assertLess(steps.index(install), steps.index(smoke))
+            self.assertEqual(install["if"], FULL)
+            self.assertEqual(smoke["if"], FULL)
+            self.assertRegex(install["uses"], r"^actions/setup-dotnet@[0-9a-f]{40}$")
+            self.assertEqual(install["with"]["global-json-file"], "examples/aspnet-core/global.json")
+            self.assertEqual(smoke["env"]["FLUXHEIM_BUILD_ID"], "qualification-g${{ github.sha }}")
+            python = "python" if job.startswith("windows") else "python3"
+            self.assertEqual(smoke["run"].splitlines(), [
+                "cargo build --locked --no-default-features --features profile-core --bin fluxheim",
+                f'{python} scripts/smoke_aspnet_core.py --expect-commit "$GITHUB_SHA"',
+            ])
 
     def test_development_runs_native_workspace_and_security_gates(self):
         for name in ("checks", "macos-portable", "windows-x86_64-portable"):

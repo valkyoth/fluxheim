@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Added an [ASP.NET Core reverse-proxy example](docs/guides/aspnet-core.md)
+  with HTTPS termination, Kestrel forwarding and application restart checks
+  for Linux, macOS and Windows. No .NET runtime is bundled with Fluxheim.
+
 - Protected cache status now reports live per-vhost and per-route occupancy
   and activity. [Resetting the admin interval](docs/guides/cache-operations.md#measure-a-cache-interval)
   leaves cached objects and Prometheus counters intact. Disk hits promoted to

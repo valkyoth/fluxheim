@@ -52,6 +52,7 @@ qualification are different checks; see each guide's limitations and evidence.
 - [External proxy authorization and identity boundaries](guides/external-authorization.md)
 - [Traffic mirroring, bodyless requests and sampling](guides/traffic-mirroring.md)
 - [Reverse proxy, connection reuse, timeouts and gateway error pages](guides/reverse-proxy.md)
+- [ASP.NET Core with Kestrel, forwarded headers and rootless Podman](guides/aspnet-core.md)
 - [WebSocket routes, tunnel lifetime and current authorization/handshake limits](guides/websocket.md)
 - [gRPC route filters and unresolved trailer/streaming limits](guides/grpc.md)
 - [PROXY protocol receive/send and HTTPS trust-policy limitation](guides/proxy-protocol.md)
@@ -162,6 +163,7 @@ qualification are different checks; see each guide's limitations and evidence.
 
 ## Evidence And Policy Inputs
 
+- [ASP.NET Core native and container results](evidence/aspnet-core.md)
 - [Observability Commit 01 inventory and proposed budgets](evidence/observability-baseline.md)
 - [Observability Commit 01 Linux raw measurements](evidence/observability-01-linux.json)
 - [Observability Commit 02 verification](evidence/observability-02.md)

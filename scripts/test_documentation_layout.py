@@ -174,6 +174,27 @@ class DocumentationLayoutTests(unittest.TestCase):
                           quick_start)
         self.assertNotIn("examples/fluxheim.toml", quick_start)
 
+    def test_aspnet_recipe_and_documented_demo_use_the_same_private_hop(self):
+        project = ROOT / "examples/aspnet-core"
+        config = tomllib.loads((project / "fluxheim.toml").read_text())
+        guide = read_review_document(DOCS / "guides/aspnet-core.md")
+        self.assertEqual(config["server"]["listen"], [])
+        self.assertEqual(config["server"]["tls_listen"], ["127.0.0.1:8443"])
+        self.assertEqual(config["server"]["trusted_proxies"], [])
+        self.assertTrue(config["server"]["host_routing"]["strict"])
+        self.assertTrue(config["tls"]["enabled"])
+        app, = config["vhosts"]
+        self.assertEqual(app["hosts"], ["localhost"])
+        self.assertEqual(app["proxy"]["upstreams"], ["127.0.0.1:5080"])
+        proxy, headers = [tomllib.loads(block) for block in re.findall(
+            r"```toml\n(.*?)```", guide, re.DOTALL)]
+        self.assertEqual(proxy["vhosts"]["proxy"], app["proxy"])
+        self.assertEqual(headers["headers"], config["headers"])
+        self.assertIn("https://localhost:8443/", guide)
+        self.assertIn("scripts/smoke_aspnet_core.py --serve", guide)
+        self.assertIn("scripts/smoke_aspnet_podman.py", guide)
+        self.assertIn("docs/guides/aspnet-core.md", (ROOT / "README.md").read_text())
+
     def test_overview_does_not_promote_known_limits(self):
         readme = (ROOT / "README.md").read_text()
         for feature in ("External authorization subrequests", "Opt-in traffic mirroring",

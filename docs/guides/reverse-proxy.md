@@ -12,6 +12,9 @@ validate using the exact binary you will deploy.
 
 ## Start With One Application
 
+For a working .NET example with TLS termination, forwarded headers and
+application restarts, see [ASP.NET Core behind Fluxheim](aspnet-core.md).
+
 The complete [transport recipe](../../examples/proxy/transport.toml) includes
 the listener, vhost, deadlines and local gateway pages. Its main proxy block is:
 

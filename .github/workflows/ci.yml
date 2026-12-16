@@ -363,6 +363,22 @@ jobs:
           cargo build --locked --no-default-features --features proxy,web --bin fluxheim
           target/correlation-venv/bin/python scripts/smoke_operational_status.py --binary target/debug/fluxheim --reduced
 
+      - name: Install pinned Kestrel sample SDK
+        if: needs.qualification-scope.outputs.full == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: examples/aspnet-core/global.json
+          skip-lts-prepass: true
+          check-latest: false
+
+      - name: Test ASP.NET Core behind Fluxheim
+        if: needs.qualification-scope.outputs.full == 'true'
+        env:
+          FLUXHEIM_BUILD_ID: qualification-g${{ github.sha }}
+        run: |
+          cargo build --locked --no-default-features --features profile-core --bin fluxheim
+          python3 scripts/smoke_aspnet_core.py --expect-commit "$GITHUB_SHA"
+
       - name: Test standalone systemd boundary without workspace feature unification
         run: |
           cargo test --locked -p fluxheim-systemd --all-targets
@@ -691,6 +707,22 @@ jobs:
           target/correlation-venv/bin/python scripts/smoke_operational_status.py --binary target/debug/fluxheim
           cargo test --locked --lib --no-default-features --features proxy,web operational_
 
+      - name: Install pinned Kestrel sample SDK
+        if: needs.qualification-scope.outputs.full == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: examples/aspnet-core/global.json
+          skip-lts-prepass: true
+          check-latest: false
+
+      - name: Test ASP.NET Core behind Fluxheim
+        if: needs.qualification-scope.outputs.full == 'true'
+        env:
+          FLUXHEIM_BUILD_ID: qualification-g${{ github.sha }}
+        run: |
+          cargo build --locked --no-default-features --features profile-core --bin fluxheim
+          python3 scripts/smoke_aspnet_core.py --expect-commit "$GITHUB_SHA"
+
       - name: Build all macOS portable archives
         if: needs.qualification-scope.outputs.full == 'true'
         run: |
@@ -859,6 +891,22 @@ jobs:
           cargo test --locked --lib --no-default-features --features proxy,web operational_
           cargo build --locked --no-default-features --features proxy,web --bin fluxheim
           target/correlation-venv/Scripts/python.exe scripts/smoke_operational_status.py --binary target/debug/fluxheim.exe --reduced
+
+      - name: Install pinned Kestrel sample SDK
+        if: needs.qualification-scope.outputs.full == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: examples/aspnet-core/global.json
+          skip-lts-prepass: true
+          check-latest: false
+
+      - name: Test ASP.NET Core behind Fluxheim
+        if: needs.qualification-scope.outputs.full == 'true'
+        env:
+          FLUXHEIM_BUILD_ID: qualification-g${{ github.sha }}
+        run: |
+          cargo build --locked --no-default-features --features profile-core --bin fluxheim
+          python scripts/smoke_aspnet_core.py --expect-commit "$GITHUB_SHA"
 
       - name: Build and test Windows portable archives
         if: needs.qualification-scope.outputs.full == 'true'

@@ -25,14 +25,13 @@ External children and other platforms still need separate operator controls. See
 The [observability commit plan](../docs/roadmap/observability-commit-plan.md) defines
 logging, metrics and operational visibility as this release's scope:
 actionable diagnostics, bounded logging/export, request correlation,
-low-cardinality metrics and authenticated status. These implementation
-checkpoints preserve privacy and existing
-configuration; collectors are not mandatory to run Fluxheim.
+low-cardinality metrics and authenticated status. Collectors are optional.
+Review the [changelog](../CHANGELOG.md) for configuration migrations before
+deploying. A configuration that previously loaded may now be rejected.
 
-The thirteen checkpoints include a documented read-only operational API contract
-and a final whole-product documentation review with tested configuration recipes
-and publication on fluxheim.eu. The whole-product Commit 13 review is still
-required; the observability guides and dashboard integration are implemented.
+The [repository guides](../docs/README.md) include configuration recipes,
+the read-only operational API contract and tested dashboard integration.
+Website publication is separate from this work.
 A full transactional management API and separate UI are
 [proposed for later work](../docs/ideas/management-api-direction.md), not promised
 or implemented in this release.
@@ -135,12 +134,30 @@ features; the implemented 05-11 summary follows them.
 - Importable Grafana and SigNoz dashboards are qualified against actual stored
   metrics/traces and externally collected JSON logs. They observe Fluxheim;
   application/database instrumentation remains outside its request boundary.
+- Native spans can include configured route, origin, cache, compression and
+  PHP details. Exporter-health series require the direct scrape. The
+  [alert examples](../docs/guides/collector-integrations.md#alert-rules-and-their-limits)
+  cover unavailable log workers and missing lane observations.
+- [Cache status](../docs/guides/cache-operations.md#measure-a-cache-interval)
+  reports live scope and tier activity. Resetting that admin interval does
+  not clear objects or reset Prometheus counters.
+- The [ASP.NET Core example](../docs/guides/aspnet-core.md) demonstrates
+  HTTPS termination, forwarding and restart recovery with a separate Kestrel
+  application on Linux, macOS and Windows. No .NET runtime is bundled.
 - Native qualification covers seven archive profiles on Linux x86_64/ARM64,
   macOS Apple Silicon and Windows x86_64. A local dedicated Windows QEMU VM
   is supported for testing/building within its documented single-owner model.
 
 ## Upgrade Notes And Limits
 
+- Provision private metrics and admin token files. Unix operations sockets
+  now apply the requested group mode. Review [admin access](../docs/guides/admin.md)
+  before restarting with a group-readable configuration.
+- Before enabling self-healing, [enroll the running baseline](../docs/guides/config-snapshots.md#controlled-change-workflow).
+  Check restart identity and complete one candidate validation before applying
+  another.
+- Run CLI checks separately from commands. Choose the [tester profile](../docs/guides/command-line.md#choose-the-target-profile)
+  for the server you deploy. Enabling metrics requires a metrics-capable server.
 - Logging sink/filter, metrics/export, tracing and admin settings require a
   restart or process upgrade. Access-log routing policy remains snapshot-safe.
   Token-file replacement is not live credential rotation.
@@ -176,20 +193,18 @@ Commit 10A corrects operation-scoped ACME validation:
 Post-1.8.3 security maintenance:
 
 - Retain the ACME cryptography fixes for RUSTSEC-2026-0385 and
-  RUSTSEC-2026-0387; qualification now locks `ctutils` 0.4.7 and
-  `crypto-bigint` 0.7.10.
-- Refresh 27 compatible production lockfile packages and two fuzz packages for
-  candidate qualification, including AWS-LC, Brotli, rustix, ICU and WebPKI roots.
-  Rust remains 1.99.1 and Wasmtime/WASI remains 50.0.0. The refresh requires new
-  native/archive and collector evidence, not reuse of older binary checksums.
+  RUSTSEC-2026-0387; the development lockfile now selects `ctutils` 0.4.8 and
+  `crypto-bigint` 0.7.11.
+- The current toolchain is Rust 1.100.0. Wasmtime and WASI are paired at
+  50.0.4. Use new native, archive and collector evidence for the final
+  candidate, not the checksums from earlier qualification runs.
 
 The shared 1.8.3 maintenance is retained, not a new 1.9 observability feature.
 Production runtime sources and normalized dependency manifests were compared
 with the maintenance branch before starting this implementation train.
 
-- Update Rust to 1.99.1, workspace dependencies and the fuzz lockfile, including
-  Wasmtime/WASI 50.0.0, sanitization 2.1.1 and base64-ng 2.1.0. Refresh pinned
-  container bases; current GitHub Actions remain pinned to immutable commits.
+- Keep the earlier workspace, fuzz lockfile and pinned container updates.
+  GitHub Actions remain pinned to immutable commits.
 - Keep workspace and RPM development metadata synchronized at 1.9.0.
 - Use Rust 1.99's replacement atomic update API for UDP session admission,
   preserving existing ordering and session-limit behavior.

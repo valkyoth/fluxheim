@@ -181,6 +181,9 @@ run's full commit SHA against the candidate; do not accept an older successful
 run or a newer branch tip by accident. Require successful Linux/macOS/Windows
 archive steps and their `native-archives-*` evidence, the optimized core matrix,
 SBOM and reproducibility checks, not merely an overall green development run.
+Verify that the [Kestrel application checks](../evidence/aspnet-core.md) passed
+on the same SHA on Linux, macOS Apple Silicon and Windows x64. These run only
+in full CI. The separate Linux Podman example cannot substitute for a native run.
 The automatic full run on the signed tag must also pass before publication.
 Native ARM64 Linux and other release-specific gates remain required separately.
 

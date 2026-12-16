@@ -39,14 +39,14 @@ fluxheim --config /etc/fluxheim/fluxheim.toml --validate-config
 fluxheim --config /etc/fluxheim/fluxheim.toml --check-tls-storage
 ```
 
-Run those as separate commands. Do not combine validation flags with mutation
-subcommands: the current [CLI mode limitation](command-line.md) can execute the
-subcommand instead. `--check-tls-storage` checks configured local certificate
+Run those as separate commands. The [CLI](command-line.md) rejects mixed
+validation and mutation actions. `--check-tls-storage` checks configured local certificate
 material; it does not contact a CA or prove that an origin's TLS policy works.
 
-The [standalone tester](command-line.md) is useful for diagnostics, but its
-profile filter is not an exact simulation of every released binary.
-`--no-runtime-paths` skips filesystem checks; `--runtime-cutover` is a diagnostic
+Match the [standalone tester](command-line.md) profile to the portable server
+archive. The tester is not an exact simulation of a live deployment.
+`--no-runtime-paths` skips runtime path inspection and construction,
+not configuration source checks. `--runtime-cutover` is a diagnostic
 report, not an authoritative readiness exit status. Neither substitutes for
 starting the actual package and making requests.
 
@@ -89,14 +89,15 @@ requests, expected outcomes and bounded failure/recovery cases in the record.
 | --- | --- |
 | Static files and routing | Known/unknown hosts, index and missing files, traversal rejection and your rewrite/method rules; review [static semantics](static-files.md) and [routing](routing.md) |
 | TLS and certificates | Verified client handshake with the right hostname and CA, SNI, expired/untrusted certificate rejection and any required client certificate; read [TLS](tls.md) and [origin trust](upstream-tls.md) |
-| ACME | Use the [HTTP-01 workflow](acme.md) with staging first, persist state, confirm publication and renewed serving certificate; scheduling, backoff, recovery and native TLS-ALPN integration have open corrections |
+| ACME | Use [a staging CA](acme.md) first, verify the selected challenge and renewal policy, persist state, confirm activation and check the certificate served after restart |
 | Authorization and identity | Test rejected credentials, missing identity and the [WebSocket handshake](external-authorization.md#websocket-upgrades); verify that a denied handshake never contacts the application. |
 | Proxy, HTTP/2 or gRPC | Validate origin TLS, deadlines, failures, cancellation and actual application protocol; [gRPC](grpc.md) streaming requires explicit HTTP/2 and bounded call lifetimes |
-| Load balancing | Observe selected members, unhealthy/all-down behavior, failover, draining and restart state; configured retry/latency knobs are not all wired into native dispatch; see [pool boundaries](load-balancer.md) |
+| ASP.NET Core | Check the public HTTPS redirect and client identity, then stop and restart [Kestrel](aspnet-core.md) without replacing the gateway |
+| Load balancing | Observe selected members, unhealthy/all-down behavior, failover, draining and restart state; size [retry budgets](load-balancer.md) across all pools |
 | Caching | Prove public/private response admission, variants, byte ranges, purge, stale behavior and restart; use [cache guidance](cache.md) and its advanced pages, not only a HIT counter |
 | PHP | Exercise uploads, login, static assets and errors against the real application/pool; review [routing](php.md) and [runtime limits](php-runtime-support.md) |
 | Logs, metrics and traces | Confirm actual emitted signals in your collector, test token rejection and exporter loss/recovery, and distinguish a missing series from zero; see [collector integration](collector-integrations.md) |
-| Reload and rollback | Verify the baseline and serving response, apply one candidate, confirm it, then test explicit recovery; [snapshot identity/overlap corrections](config-snapshots.md#current-recovery-limitations) remain open |
+| Reload and rollback | Enroll the running baseline, apply [one candidate at a time](config-snapshots.md#one-candidate-at-a-time), confirm it, then test [restart and recovery](config-snapshots.md#restart-and-recovery-identity) |
 | Shutdown or upgrade | Use the real supervisor and a request lasting through shutdown; keep its stop deadline beyond Fluxheim's drain/teardown needs; see [lifecycle](service-lifecycle.md) and [upgrades](zero-downtime-upgrades.md) |
 
 This table highlights cross-cutting risks, not an exhaustive new finding list.
