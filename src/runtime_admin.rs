@@ -52,8 +52,7 @@ impl PreparedAdminRuntime {
                 let Some(plan) = server_plan.admin_ops_socket() else {
                     return Err("admin ops socket service missing from native launch plan".into());
                 };
-                let listener = fluxheim_server::replace_private_unix_listener(plan.path())?;
-                listener.set_nonblocking(true)?;
+                let listener = plan.bind()?;
                 let listener = tokio::net::UnixListener::from_std(listener)?;
                 log::info!(
                     "Fluxheim Local Ops Socket prepared on {}",

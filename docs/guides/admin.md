@@ -275,7 +275,7 @@ apply to the read-only Unix socket.
 | --- | --- | --- |
 | `enabled` | `false` | Requires admin enabled and Unix support |
 | `path` | `"/run/fluxheim/fluxheim-ops.sock"` | Short private socket path; parent must exist and be trusted |
-| `mode` | `"0600"` | Octal string; validation permits owner read/write and non-world group access, but see limitation below |
+| `mode` | `"0600"` | Octal string; owner read/write required, optional group bits, no world or special bits |
 | `require_bearer_token` | `false` | Require tokens on all local reads; snapshot/operational reads always require them |
 
 Add this table to the local example **before** `[[vhosts]]` (or as an independent
@@ -300,10 +300,37 @@ curl --fail-with-body --max-time 5 --unix-socket /run/fluxheim/ops.sock \
 is no Windows equivalent for this socket. The TCP admin interface works on
 Windows. Unix socket path-length limits also apply on macOS: use short paths.
 
-**Current limitation:** the native listener
-always creates mode `0600`; the accepted `0660` value is not applied. Do not
-promise group access based on TOML, or weaken the parent directory as a workaround.
-Use owner-only `0600` until the mode contract is corrected.
+**Upgrading:** earlier versions created an owner-only socket even if you
+requested group access. The configured mode now takes effect at startup.
+Review existing declarations before restarting. Keep `0600` for service-only
+access. The certificate reload socket stays `0600` regardless of this setting.
+
+For a monitoring group, use a separate runtime directory, for example:
+
+```toml
+[admin.ops_socket]
+enabled = true
+path = "/run/fh-ops/status.sock"
+mode = "0660"
+require_bearer_token = true
+```
+
+Provision the directory with the service as owner and the monitoring group
+as group. On Linux a setgid directory (`2710`) passes its group to new entries
+and lets members traverse it without granting directory writes. Otherwise use
+the service's effective group or the platform's inherited directory group.
+Verify the resulting group on the socket. Fluxheim does not change accounts,
+groups or parent modes. Each ancestor must permit traversal; a private `0700`
+parent still blocks the group. Keep tokens and snapshots in private locations.
+Without `require_bearer_token`, group members with socket access can read
+ordinary status without a credential. Prefer token checks on shared systems.
+
+Use a trusted local filesystem without inherited ACL grants and with no
+group- or world-writable ancestors. Fluxheim stages the socket privately in
+the same directory and verifies its mode before publication. Leave room for
+an 11-byte staging name including its internal slash (`.12345678/s`) in
+addition to checking that the final path fits. Avoid sharing the pathname
+with another service.
 
 ### Health, Throttling And Self-Healing
 

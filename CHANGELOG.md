@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Unix operations sockets now honor `admin.ops_socket.mode`. Review existing
+  `0660` settings before restart: they now grant group access where traversal
+  permits. Keep `0600` for private use. Socket parents require trusted local
+  directories. Certificate reload sockets remain owner-only.
+
 - Sampled OTLP spans now include bounded configured vhost, route and upstream
   names, plus observed retries, cache timings, compression and PHP results.
   Keep secrets out of configured names. Unknown sizes and identities are

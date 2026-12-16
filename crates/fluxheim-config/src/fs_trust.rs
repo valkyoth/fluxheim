@@ -204,6 +204,14 @@ pub(crate) fn check_config_directory(path: &Path) -> std::io::Result<()> {
     walk_trusted_directory(path, false).map(|_| ())
 }
 
+/// Pin a listener directory without requiring owner-only traversal. Other
+/// identities may connect to an explicitly shared socket but must not mutate
+/// its directory, inherit grants on new entries, or replace its ancestors.
+#[cfg(unix)]
+pub fn open_listener_directory(path: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
+    walk_trusted_directory(path, false).map(|(fd, _)| fd)
+}
+
 #[cfg(unix)]
 pub fn check_process_directory(path: &Path) -> std::io::Result<()> {
     let (directory, _) = walk_trusted_directory(path, false)?;

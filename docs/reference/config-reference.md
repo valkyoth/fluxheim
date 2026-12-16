@@ -564,9 +564,11 @@ purge are not routed on this socket. The socket requires `admin.enabled = true`,
 is Unix-only, and validates its path with the same parent traversal, symlink, and
 unsafe-writable-parent checks used for process sockets. `mode` must grant owner
 read/write access, may grant group read/write access, and must not grant world
-access. However, native startup currently ignores the configured mode and
-always creates `0600`. Use `0600`; configuring
-`0660` does not currently provide group access. By default, the Unix socket's filesystem permissions are the
+access. Startup applies the requested mode, default `0600`. Review any
+previously ignored `0660` declarations: the socket group can now connect
+if it can traverse the parent directories. The certificate reload socket
+remains private. See [the admin guide](../guides/admin.md) for directory
+and group provisioning. By default, the Unix socket's filesystem permissions are the
 trust boundary. Set `require_bearer_token = true` to require the same
 `Authorization: Bearer...` token as the TCP admin listener for read-only ops
 socket status requests. `GET /_fluxheim/snapshots` always requires the bearer

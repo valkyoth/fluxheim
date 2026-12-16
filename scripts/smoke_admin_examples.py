@@ -42,7 +42,7 @@ def request(admin, path=STATUS, token=None, method="GET", *, unix=None, headers=
 
 
 @contextmanager
-def server(binary, root, source, public, *, rejected=False):
+def server(binary, root, source, public, *, rejected=False, mask=-1):
     config = root / "fluxheim.toml"
     config.write_text(source)
     env = {name: value for name, value in os.environ.items()
@@ -50,7 +50,7 @@ def server(binary, root, source, public, *, rejected=False):
     log = root / "process.log"
     with log.open("wb") as output:
         child = subprocess.Popen([str(binary), "--config", str(config)], cwd=root,
-                                 env=env, stdout=output, stderr=output)
+                                 env=env, stdout=output, stderr=output, umask=mask)
         try:
             if rejected:
                 assert child.wait(timeout=15) != 0, "unsafe observer token unexpectedly accepted"
@@ -103,8 +103,7 @@ def exercise(binary):
             assert request(admin, STATUS + "?query=ignored", CONTROL)[0] == 400
             assert request(admin, "/_fluxheim/health", CONTROL)[2] == b'{"status":"ok"}'
             if unix is not None:
-                # documented contract: accepted 0660 is ignored; invert with the follow-up.
-                assert stat.S_IMODE(unix.stat().st_mode) == 0o600
+                assert stat.S_IMODE(unix.stat().st_mode) == 0o660
                 assert request(admin, "/_fluxheim/status", unix=unix)[0] == 200
                 assert request(admin, "/_fluxheim/status", OBSERVER, unix=unix)[0] == 200
                 assert request(admin, unix=unix)[0] == 401
@@ -138,6 +137,13 @@ def exercise(binary):
             assert request(admin, token=ROTATED, headers={"x-client-cert-sha256": "b" * 64})[0] == 403
 
         if os.name == "posix":
+            for mask in (0, 0o077):
+                for mode in (0o600, 0o660):
+                    policy = replace_once(source, 'mode = "0660"', f'mode = "{mode:04o}"')
+                    with server(binary, root, policy, public, mask=mask):
+                        assert stat.S_IMODE(unix.stat().st_mode) == mode
+                        assert request(admin, "/_fluxheim/status", unix=unix)[0] == 200
+                        assert request(admin, unix=unix)[0] == 401
             for mode in (0o644, 0o660):
                 # documented contract: invert control acceptance with the follow-up.
                 (root / "control-token").chmod(mode)
@@ -150,7 +156,7 @@ def exercise(binary):
                 (root / "observer-token").chmod(0o600)
     print("admin guide: roles, transport, methods, restart and assertion checks passed")
     if os.name == "posix":
-        print("documented contract/002: socket mode and control-token permission gaps characterized")
+        print("operations socket: private and group modes under permissive and restrictive umasks passed")
 
 
 if __name__ == "__main__":

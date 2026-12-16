@@ -316,6 +316,7 @@ jobs:
           python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
           python3 scripts/smoke_collector_guide.py --binary target/debug/fluxheim
           python3 scripts/smoke_admin_examples.py --binary target/debug/fluxheim
+          sh scripts/smoke_admin_socket_groups.sh docker
           python3 scripts/smoke_snapshot_examples.py --binary target/debug/fluxheim
           cargo build --locked --no-default-features --features profile-development --bin fluxheim-config-tester
           python3 scripts/smoke_cli_examples.py --binary target/debug/fluxheim --tester target/debug/fluxheim-config-tester

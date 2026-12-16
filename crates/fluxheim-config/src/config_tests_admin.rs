@@ -124,6 +124,22 @@ fn rejects_world_accessible_admin_ops_socket() {
     assert!(error.contains("admin.ops_socket.mode"), "{error}");
 }
 
+#[cfg(windows)]
+#[test]
+fn rejects_enabled_admin_ops_socket_on_windows() {
+    let mut socket = Config::default().admin.ops_socket;
+    socket.enabled = true;
+    assert!(
+        socket
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("requires Unix-domain socket support")
+    );
+    socket.enabled = false;
+    socket.validate().unwrap();
+}
+
 #[test]
 fn rejects_invalid_admin_client_certificate_fingerprint() {
     let config: Config = toml::from_str(
