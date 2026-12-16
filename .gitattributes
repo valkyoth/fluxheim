@@ -9,3 +9,5 @@ tests/fixtures/observability/*.prom text eol=lf
 # Executable documentation tests match fenced blocks and TOML overlays verbatim.
 docs/**/*.md text eol=lf
 examples/**/*.toml text eol=lf
+# Served verbatim by the configuration layout smoke on every platform.
+examples/configuration/**/*.html text eol=lf

@@ -29,6 +29,8 @@ class BaselineTests(unittest.TestCase):
         fixtures = {
             Path(name): (repository / name).read_bytes()
             for name in ("tests/fixtures/observability/metrics.prom",
+                         "examples/configuration/site/index.html",
+                         "examples/configuration/split/conf.d/site/index.html",
                          "docs/guides/acme-accounts.md", "examples/load-balancer/local.toml")
         }
         for expected in fixtures.values():

@@ -106,8 +106,11 @@ pub(crate) fn upgrade(config: Config) -> Result<(), Error> {
 }
 
 pub(crate) fn run(config: Config, path: Option<&Path>) -> Result<(), Error> {
-    let source =
-        std::path::absolute(path.ok_or("native handoff requires an explicit config source")?)?;
+    // Keep only the loader's trusted absolute source, never the original CLI
+    // spelling. Each replacement still goes through Config::load for revalidation.
+    let source = fluxheim_config::config_loader::canonical_config_source(
+        path.ok_or("native handoff requires an explicit config source")?,
+    )?;
     crate::cli::validate_compiled_module_config(&config)?;
     validate_install(&config)?;
     let _pid = super::process_files::PidFile::acquire(&config.server.process)?;
@@ -161,7 +164,21 @@ impl Generation {
         #[cfg(target_os = "linux")]
         let mut command = worker_command(&executable);
         #[cfg(not(target_os = "linux"))]
-        let mut command = Command::new(path);
+        let mut command = {
+            // Without procfs, require the checked slot to resolve to the exact
+            // installed sibling. Keep the checked file open through spawn.
+            let directory = path
+                .parent()
+                .ok_or("missing worker directory")?
+                .canonicalize()?;
+            let resolved = path.canonicalize()?;
+            if resolved.parent() != Some(directory.as_path())
+                || resolved.file_name() != path.file_name()
+            {
+                return Err("unexpected resolved handoff worker slot".into());
+            }
+            Command::new(resolved)
+        };
         command.arg("--config").arg(source).arg("handoff-worker");
         let (mut child, mut pipe) = bootstrap::spawn(command)?;
         drop(executable);

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 import ci_qualification as policy
+import ci_public_images
 
 
 FULL = "needs.qualification-scope.outputs.full == 'true'"
@@ -93,6 +94,36 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.load((policy.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.jobs = self.workflow["jobs"]
+
+    def test_public_pulls_use_isolated_config_before_the_required_gate(self):
+        for job, group, gate in (("acme-operation-scope", "acme", "check_acme_scope.sh"),
+                                 ("collectors", "collectors", "check_collectors.sh")):
+            step = next(s for s in self.jobs[job]["steps"] if gate in s.get("run", ""))
+            self.assertEqual(step["env"]["DOCKER_CONFIG"], "${{ runner.temp }}/fluxheim-public-docker")
+            self.assertNotIn("continue-on-error", step)
+            self.assertLess(step["run"].index("ci_public_images.py " + group), step["run"].index(gate))
+            with patch.object(subprocess, "run") as run:
+                for image in ci_public_images.images(group):
+                    ci_public_images.pull(image)
+                    run.assert_called_with(["docker", "pull", "--quiet", "--", image],
+                                           check=True, timeout=180)
+
+    def test_public_pull_retries_are_bounded_and_do_not_accept_mutable_tags(self):
+        image = ci_public_images.images("acme")[0]
+        failure = subprocess.CalledProcessError(1, ["docker", "pull"])
+        with patch.object(ci_public_images.time, "sleep") as sleep, patch.object(subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                ci_public_images.pull("docker.io/library/rust:latest")
+            run.assert_not_called()
+            run.side_effect = [failure, None]
+            ci_public_images.pull(image)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_called_once_with(10)
+            run.reset_mock()
+            run.side_effect = subprocess.TimeoutExpired(["docker", "pull"], 180)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                ci_public_images.pull(image)
+            self.assertEqual(run.call_count, 3)
 
     def test_linux_tls_jobs_use_private_worktree_and_upload_its_report(self):
         private = "/fluxheim-ci/source"

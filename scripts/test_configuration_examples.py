@@ -5,6 +5,12 @@ from smoke_configuration_examples import EXAMPLES, prepare
 
 
 class ConfigurationExamples(unittest.TestCase):
+    def test_static_recipe_payloads_are_byte_exact(self):
+        for path, body in (("site/index.html", b"configuration-single-ok\n"),
+                           ("split/conf.d/site/index.html", b"configuration-split-ok\n")):
+            with self.subTest(path=path):
+                self.assertEqual((EXAMPLES / path).read_bytes(), body)
+
     def test_renderer_only_changes_the_loopback_listener(self):
         for name in ("single.toml", "split/fluxheim.toml"):
             source = (EXAMPLES / name).read_text()

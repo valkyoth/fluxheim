@@ -73,7 +73,7 @@ def validate_distribution_graph() -> None:
     version = check_engine(manifest["dependencies"], packages)
     for profile, features in PROFILES.items():
         tree = subprocess.run(
-            ["cargo", "tree", "--locked", "-p", "fluxheim", "--no-default-features",
+            ["cargo", "tree", "--color", "never", "--locked", "-p", "fluxheim", "--no-default-features",
              "--features", features, "--edges", "normal", "--prefix", "none",
              "--format", "{p}|{f}"],
             cwd=ROOT, timeout=180, check=True, text=True, stdout=subprocess.PIPE,
