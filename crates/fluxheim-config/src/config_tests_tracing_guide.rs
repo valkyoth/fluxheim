@@ -6,14 +6,34 @@ const EXAMPLE: &str = include_str!("../../../examples/tracing/proxy.toml");
 #[test]
 fn tracing_guide_actual_example_obeys_feature_and_privacy_gates() {
     let dir = TestDir::new("tracing-guide");
-    fs::write(dir.child("proxy.toml"), EXAMPLE).unwrap();
-    let result = Config::load(Some(&dir.child("proxy.toml")));
+    let path = dir.child("proxy.toml");
+    let metrics = cfg!(all(feature = "metrics", not(feature = "privacy-mode")));
+    fs::write(&path, EXAMPLE).unwrap();
+    if !metrics {
+        assert!(matches!(
+            Config::load(Some(&path)),
+            Err(ConfigLoadError::Validate(
+                ConfigError::InvalidMetricsPolicy {
+                    field: "metrics.enabled",
+                    ..
+                }
+            ))
+        ));
+        // Exercise the tracing gates independently of the example's scrape listener.
+        fs::write(
+            &path,
+            EXAMPLE.replace("[metrics]\nenabled = true", "[metrics]\nenabled = false"),
+        )
+        .unwrap();
+    }
+    let result = Config::load(Some(&path));
     if cfg!(all(
         feature = "otel-tracing",
         feature = "otel-otlp",
         not(feature = "privacy-mode")
     )) {
         let config = result.unwrap();
+        assert_eq!(config.metrics.enabled, metrics);
         assert_eq!(config.tracing.otlp.service_name, "fluxheim-tracing-guide");
         assert_eq!(config.vhosts[0].name, "tracing-guide");
         assert_eq!(config.vhosts[0].routes[0].name, "application");

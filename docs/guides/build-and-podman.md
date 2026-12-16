@@ -693,8 +693,9 @@ fluxheim-acme --config /fh-control/fluxheim.toml reload
 ```
 
 For live activation after renewal, the running gateway and companion need the
-same writable `/run/fluxheim` mount so `fluxheim-acme` can reach
-`server.process.certificate_reload_sock`.
+same writable socket directory. In the [container example](certificate-renewal.md#sharing-the-reload-socket),
+mount it directly at `/fh-run` and set `server.process.certificate_reload_sock`
+to `"/fh-run/reload.sock"` in the shared configuration.
 
 ## Volume Mapping
 

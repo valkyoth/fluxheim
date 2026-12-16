@@ -35,7 +35,8 @@ def command(args, *, check=True, data=None, timeout=180):
     return result
 
 
-def configuration(extra="", *, renewal=True, issuer="pebble", held=False, released=False, elective=False, off=False):
+def configuration(extra="", *, renewal=True, issuer="pebble", held=False, released=False,
+                  elective=False, off=False, process='certificate_reload_sock = "/fh-run/reload.sock"'):
     hold = 'renew_after = 2099-01-01T00:00:00Z\nhold_mode = "absolute"\ncheck_interval_secs = 1' if held else ""
     if released:
         hold = "renew_after = 2000-01-01T00:00:00Z\nrenew_before_secs = 315360000"
@@ -46,6 +47,8 @@ def configuration(extra="", *, renewal=True, issuer="pebble", held=False, releas
 listen = ["0.0.0.0:5002"]
 {tls_listener}
 default_vhost = "scope"
+[server.process]
+{process}
 [tls]
 enabled = true
 [tls.acme]
@@ -198,7 +201,11 @@ class Smoke:
                 for source in ("frontend.py", "ca.pem", "server.pem", "server.key"):
                     cmd += self.mount(source, "/fixture/" + source)
             else:
-                cmd += ["-v", f"{self.control_volume}:/fh-control:ro",
+                # Direct mount: /run in the image is OverlayFS. Each container
+                # needs a separate socket directory for the detached-client case.
+                owner = "U" if self.runtime == "podman" else "uid=65532,gid=65532"
+                cmd += ["--tmpfs", f"/fh-run:rw,nosuid,nodev,noexec,mode=0700,{owner},size=1m",
+                        "-v", f"{self.control_volume}:/fh-control:ro",
                         "-v", f"{self.volume}:/fh-acme"]
                 args = ["--config", "/fh-control/" + config, *args]
         if entry:
@@ -386,7 +393,11 @@ def qualify(smoke, full, php, legacy):
     command([smoke.runtime, "stop", gateway])
     activated = smoke.launch("served", full, [], config="served.toml", wait=False)
     for _ in range(120):
-        current = command([smoke.runtime, "exec", activated, "cat", certificate_dir + "/fullchain.pem"])
+        current = command([smoke.runtime, "exec", activated, "cat", certificate_dir + "/fullchain.pem"],
+                          check=False)
+        if current.returncode:
+            logs = command([smoke.runtime, "logs", activated])
+            raise RuntimeError("served certificate read failed: " + current.stderr + logs.stdout + logs.stderr)
         if current.stdout != certificate and order_count() == 5:
             certificate = current.stdout
             break

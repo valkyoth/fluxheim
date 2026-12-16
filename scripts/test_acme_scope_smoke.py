@@ -40,8 +40,11 @@ class AcmeDeploymentDocumentationTests(unittest.TestCase):
                 self.assertEqual(service["ulimits"]["core"], {"soft": 0, "hard": 0})
 
     def test_shared_mounts_keep_shared_labels_without_live_chown(self):
-        expected = {"/fh-control",
-                    "/run/fluxheim", "/fh-state",
+        section = GUIDE.read_text().split("### Sharing The Reload Socket", 1)[1]
+        config = tomllib.loads(section.split("```toml", 1)[1].split("```", 1)[0])
+        self.assertEqual(config["server"]["process"]["certificate_reload_sock"], "/fh-run/reload.sock")
+        self.assertIn("-v /srv/infra/fluxheim/run:/fh-run:z", section)
+        expected = {"/fh-control", "/fh-run", "/fh-state",
                     "/fh-actalis-eab-kid", "/fh-actalis-eab-hmac-key"}
         for document in self.compose_documents():
             services = document["services"]
@@ -54,7 +57,7 @@ class AcmeDeploymentDocumentationTests(unittest.TestCase):
                 self.assertIn("z", modes)
                 self.assertNotIn("Z", modes)
                 self.assertNotIn("U", modes)
-                self.assertEqual("ro" in modes, target not in {"/run/fluxheim", "/fh-state"})
+                self.assertEqual("ro" in modes, target not in {"/fh-run", "/fh-state"})
 
     def test_each_systemd_service_gets_its_own_credentials(self):
         guide = GUIDE.read_text().split("## Packaged Actalis Credentials\n", 1)[1].split("\n## ", 1)[0]
@@ -146,6 +149,19 @@ class AcmeSmokeTests(unittest.TestCase):
         self.assertIn("65532:65532", args)
         self.assertEqual(args[-2:], ["--config", "/fh-control/server.toml"])
         self.assertFalse(any(arg.startswith("/fixture-input/") for arg in args))
+
+    def test_reload_socket_uses_private_top_level_tmpfs_for_each_container(self):
+        config = tomllib.loads(smoke.configuration(renewal=False, released=True))
+        self.assertEqual(config["server"]["process"]["certificate_reload_sock"], "/fh-run/reload.sock")
+        for runtime, owner in (("podman", "U"), ("docker", "uid=65532,gid=65532")):
+            instance = self.instance(runtime)
+            for role in ("served", "detached-renew"):
+                with patch.object(smoke, "command") as run:
+                    instance.launch(role, "candidate", [], config="served.toml", wait=False)
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--tmpfs") + 1],
+                                 f"/fh-run:rw,nosuid,nodev,noexec,mode=0700,{owner},size=1m")
+                self.assertIn(instance.volume + ":/fh-acme", args)
 
     def test_cleanup_attempts_both_owned_volumes_after_container_failure(self):
         instance = self.instance()

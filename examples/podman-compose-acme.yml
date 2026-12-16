@@ -5,8 +5,9 @@ networks:
     external: true
 
 services:
-  # In the shared TOML set tls.acme.storage to "/fh-state/acme" and set
-  # the EAB file paths to /fh-actalis-eab-kid and /fh-actalis-eab-hmac-key.
+  # In the shared TOML set tls.acme.storage to "/fh-state/acme" and
+  # server.process.certificate_reload_sock to "/fh-run/reload.sock".
+  # Set the EAB file paths to /fh-actalis-eab-kid and /fh-actalis-eab-hmac-key.
   fluxheim:
     ulimits:
       core:
@@ -24,7 +25,7 @@ services:
       - "443:8443"
     volumes:
       - /srv/infra/fluxheim/config:/fh-control:ro,z
-      - /srv/infra/fluxheim/run:/run/fluxheim:z
+      - /srv/infra/fluxheim/run:/fh-run:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/cache:/var/cache/fluxheim:Z
       - /srv/infra/fluxheim/logs:/var/log/fluxheim:Z
@@ -55,7 +56,7 @@ services:
       - "renew"
     volumes:
       - /srv/infra/fluxheim/config:/fh-control:ro,z
-      - /srv/infra/fluxheim/run:/run/fluxheim:z
+      - /srv/infra/fluxheim/run:/fh-run:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
       - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z

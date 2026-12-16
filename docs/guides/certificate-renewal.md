@@ -639,8 +639,8 @@ Runtime images include both `/usr/local/bin/fluxheim` and
 `/usr/local/bin/fluxheim-acme`. The companion can run inside the already running
 gateway container with `podman exec`, or as a separate one-shot container. In
 both cases it must see the same config, ACME storage and referenced secrets.
-Commands that request certificate reload also need the gateway's
-`/run/fluxheim` directory.
+Commands that request certificate reload also need the gateway's private
+socket directory (`/fh-run` in the examples below).
 
 ### Renewal And Server Validation
 
@@ -689,15 +689,18 @@ certificate-only command succeed.
 ### Sharing The Reload Socket
 
 The gateway and companion must share `server.process.certificate_reload_sock`.
-The packaged container configs use:
+For the container commands and Compose examples below, override the packaged
+default in the shared TOML:
 
 ```toml
 [server.process]
-certificate_reload_sock = "/run/fluxheim/fluxheim-cert-reload.sock"
+certificate_reload_sock = "/fh-run/reload.sock"
 ```
 
-Keep the host-side run directory private to the container runtime user and mount
-it read-write into both containers:
+Mount the directory directly at `/fh-run`. Mounting only `/run/fluxheim`
+can leave its parent `/run` on the image's OverlayFS layer, which the
+socket directory checks reject. Keep the host-side directory private to
+the gateway service UID and mount it read-write into both containers:
 
 ```bash
 install -d -m 0700 /srv/infra/fluxheim/run
@@ -747,7 +750,7 @@ podman run --rm --ulimit core=0:0 \
   --network gateway_net \
   --entrypoint /usr/local/bin/fluxheim-acme \
   -v /srv/infra/fluxheim/config:/fh-control:ro,z \
-  -v /srv/infra/fluxheim/run:/run/fluxheim:z \
+  -v /srv/infra/fluxheim/run:/fh-run:z \
   -v /srv/infra/fluxheim/state:/fh-state:z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z \
   -v /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z \
@@ -805,7 +808,7 @@ services:
       - "443:8443"
     volumes:
       - /srv/infra/fluxheim/config:/fh-control:ro,z
-      - /srv/infra/fluxheim/run:/run/fluxheim:z
+      - /srv/infra/fluxheim/run:/fh-run:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
       - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z
@@ -824,7 +827,7 @@ services:
       - fluxheim
     volumes:
       - /srv/infra/fluxheim/config:/fh-control:ro,z
-      - /srv/infra/fluxheim/run:/run/fluxheim:z
+      - /srv/infra/fluxheim/run:/fh-run:z
       - /srv/infra/fluxheim/state:/fh-state:z
       - /srv/infra/fluxheim/secrets/actalis-eab-kid:/fh-actalis-eab-kid:ro,z
       - /srv/infra/fluxheim/secrets/actalis-eab-hmac-key:/fh-actalis-eab-hmac-key:ro,z

@@ -88,7 +88,11 @@ the independent local scrape service.
 [The complete proxy configuration](../../examples/tracing/proxy.toml) expects
 an HTTP origin at 127.0.0.1:9001 and an OTLP/HTTP JSON collector at
 127.0.0.1:4318. Fluxheim listens at 127.0.0.1:8080 and exposes diagnostics at
-127.0.0.1:9091. It trusts **loopback for this demonstration only**: every local
+127.0.0.1:9091. Use `profile-observability` for the full example. For a build
+with trace export but without `metrics`, set `enabled = false` under
+`[metrics]` to omit the scrape listener. Trace export still works.
+
+The example trusts **loopback for this demonstration only**: every local
 process can supply a sampled parent. Review direct-peer ownership before copying
 this rule to a public/shared-proxy deployment.
 

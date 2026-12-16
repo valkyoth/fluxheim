@@ -1,6 +1,7 @@
 """Exercise native background and external ACME clients against real loopback Pebble."""
 import argparse
 from contextlib import contextmanager
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -102,16 +103,15 @@ def test_mode(root, bins, suffix, mode, paused):
     log = root / (mode + ".log")
     gateway = [bins / ("fluxheim" + suffix), "--config", settings]
     companion = [bins / ("fluxheim-acme" + suffix), "--config", settings]
-    state = f'[server.process]\npid_file = "{root.as_posix()}/p"\nupgrade_sock = "{root.as_posix()}/u"\ncertificate_reload_sock = "{root.as_posix()}/r"\n'
+    state = f'pid_file = "{root.as_posix()}/p"\nupgrade_sock = "{root.as_posix()}/u"\ncertificate_reload_sock = "{root.as_posix()}/r"'
     before = None
     for order in (1, 2):
-        settings.write_text(config(configuration, mode, order)
+        settings.write_text(config(partial(configuration, process=state), mode, order)
             .replace("/fh-acme/" + mode, storage.as_posix())
             .replace("/fh-control/ca.pem", (root / "ca.pem").as_posix())
             .replace('scope.example.test', 'localhost')
             .replace("0.0.0.0:", "127.0.0.1:")
-            .replace('["127.0.0.1:5443"]', '["127.0.0.1:5443", "[::1]:5443"]')
-            .replace("[tls]\n", state + "[tls]\n"), encoding="utf-8")
+            .replace('["127.0.0.1:5443"]', '["127.0.0.1:5443", "[::1]:5443"]'), encoding="utf-8")
         if os.name == "posix" and mode == "external" and order == 1:
             # Running doctor first must leave a private directory, not an active endpoint.
             subprocess.run([*companion, "doctor"], check=True, timeout=30, stdout=subprocess.DEVNULL)
