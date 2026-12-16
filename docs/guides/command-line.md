@@ -144,33 +144,60 @@ reachable server, trusted TLS peer or healthy application. Resolver failures
 produce a nonzero result; the CLI exposes no separate DNS deadline, so impose
 an outer process timeout in CI. Output reveals internal names and addresses.
 
-### Profile Filters Are Not Target Builds
+### Choose the Target Profile
 
-This is the **current tester filter**, not a release feature matrix:
+Match `--profile` to the **server** archive you intend to deploy. The tester
+gets its module list from the same Cargo feature selections as the portable
+archives. All six use Rustls and include reverse proxying, ACME and gzip,
+Brotli and Zstandard compression. The following modules are in addition:
 
-| `--profile` value | Proxy | Static web | Cache | PHP |
-| --- | --- | --- | --- | --- |
-| `full` | Allowed | Allowed | Allowed | Rejected |
-| `development` | Allowed | Allowed | Allowed | Allowed |
-| `cache` | Allowed | Rejected | Allowed | Rejected |
-| `proxy`, `load-balancer` | Allowed | Rejected | Rejected | Rejected |
-| `web-php` | Rejected for vhost/route proxy; root exception below | Allowed | Rejected | Allowed |
-| `fips-openssl`, `iso19790-openssl` | Allowed | Rejected | Rejected | Rejected |
-| `fips-rustls`, `iso19790-rustls` | Allowed | Rejected | Rejected | Rejected |
+| Portable profile | Additional capabilities |
+| --- | --- |
+| `proxy` | None of the extras below |
+| `cache` | Cache, including memory and disk tiers |
+| `load-balancer` | Load balancing and discovery |
+| `php` | Static web and PHP-FPM, including sites mixing PHP with proxy routes |
+| `full` (default) | Static web, cache, load balancing, GeoIP, TCP streams, traffic mirroring, metrics, tracing and OTLP export |
+| `wasm` | Everything in `full` plus Wasm, including the preview ABIs |
 
-The FIPS/ISO filters additionally require the named TLS backend and a required
-FIPS or ISO mode in config. They do not switch the tester's compiled provider,
-install a validated module or certify the deployment; see [FIPS guidance](fips.md).
+For example, the PHP archive can proxy a route but cannot enable its cache.
+Use `php`, not the legacy `web-php` policy, to check that combination:
 
-**Current limitation:** these filters only cover selected modules,
-not every capability of the target archive. There is no `php` or `wasm` profile
-value. The legacy `web-php` filter rejects a vhost proxy even though the shipped
-PHP package includes proxy support; the same filter currently accepts root
-proxy settings. A development tester cannot prove a smaller target has every
-configured feature. the local follow-up is queued to align the profile contract and
-release feature graph. Until then, use the tester as an additional check and
-always run `--validate-config` and live qualification with the **exact deployed
-binary**, not just a profile name.
+```sh
+fluxheim-config-tester --config examples/php-fpm.toml --profile php --no-runtime-paths --explain
+fluxheim-config-tester --config examples/load-balancer-enterprise.toml --profile load-balancer --no-runtime-paths
+```
+
+A multi-backend pool needs load balancing. The load-balancer archive does not
+include metrics. For metrics as well, choose `full` or build a custom binary.
+None of the portable server profiles includes UDP. These are portable archive
+names, not a way to infer the features of a container or a locally built server.
+
+| Other policy | When to use it |
+| --- | --- |
+| `web-php` | Legacy web/PHP-only policy. Rejects proxying at root, vhost and route scope. Use `php` for the portable archive. |
+| `development` | The Cargo development profile: `full` plus PHP, without Wasm |
+| `custom` | The tester's own compiled feature set. Build the tester and server together with identical flags. |
+| `fips-openssl`, `iso19790-openssl`, `fips-rustls`, `iso19790-rustls` | Require the named backend and a required FIPS or ISO mode. These do not install or switch providers or certify a deployment. See [FIPS guidance](fips.md). |
+
+For a custom UDP build:
+
+```sh
+cargo build --locked --no-default-features --features profile-core,udp-proxy \
+  --bin fluxheim --bin fluxheim-config-tester
+target/debug/fluxheim-config-tester --config examples/udp/local.toml --profile custom --explain
+target/debug/fluxheim --config examples/udp/local.toml --validate-config
+```
+
+With `--explain`, `target-policy: ok` means the selected profile permits the
+configuration. `tester-build` lists the local tester's features.
+`tester-runtime` and `runtime-paths` refer to the current machine, or say
+`skipped`. The tester still needs a parser built with support for the requested
+settings. The portable tester includes the development and Wasm features; for
+UDP, privacy mode or a particular crypto provider, use a matching custom build.
+Neither a successful policy check nor the cutover report identifies or starts
+another executable. Always run `--validate-config` with the **exact deployed
+binary**, files and permissions, then check the live listeners and applications.
 
 ## Local Snapshot Commands
 
@@ -375,7 +402,7 @@ confirmation, transport and recovery restrictions are documented in
 
 ```sh
 cargo build --locked --no-default-features --features profile-observability --bin fluxheim
-cargo build --locked --no-default-features --features profile-development --bin fluxheim-config-tester
+cargo build --locked --no-default-features --features profile-development,profile-wasm --bin fluxheim-config-tester
 python3 scripts/test_cli_examples.py
 python3 scripts/smoke_cli_examples.py --binary target/debug/fluxheim \
   --tester target/debug/fluxheim-config-tester
@@ -384,6 +411,6 @@ python3 scripts/smoke_cli_examples.py --binary target/debug/fluxheim \
 The harness uses isolated owner-private fixtures, argument arrays and bounded
 subprocesses. It checks actual generated help against this option inventory,
 quiet/printed validation, environment precedence, negative syntax/semantics,
-combined tester diagnostics and the two current gaps. It deliberately does not
+combined tester diagnostics, exclusive commands and target policies. It does not
 issue certificates, touch production stores, print generated secrets or claim
 native-platform qualification on a platform where it was not executed.

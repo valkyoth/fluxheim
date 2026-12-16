@@ -216,9 +216,8 @@ to work around a failed trust check.
 | `fluxheim-config-tester --config PATH --profile development --no-runtime-paths` | Structural/profile check; skips process runtime-path inspection and runtime construction, not all path/ownership checks or real deployment qualification |
 
 Use one main-CLI checking mode per invocation and do not combine it with a
-subcommand. The standalone tester's profile filter is not an exact target-build
-simulation; see [CLI modes and profile limitations](command-line.md), including
-the current `web-php` proxy discrepancy and ignored mixed checking flags.
+subcommand. The tester checks [target profile capabilities](command-line.md#choose-the-target-profile)
+separately from local runtime checks. Use `php` for the proxy-capable PHP archive.
 
 Prefer `--validate-config` for routine preflight. Debug configuration output and
 parse errors can contain configured values or source text: treat them as private

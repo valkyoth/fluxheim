@@ -7,7 +7,7 @@ import tempfile
 import tomllib
 import unittest
 
-from generate_feature_policy import INTERNAL, ROOT
+from generate_feature_policy import INTERNAL, ROOT, tester_features
 from portable_release_plan import PROFILES
 
 POLICY = ROOT / "scripts/validate-features.sh"
@@ -22,6 +22,18 @@ def run(*selections, cwd=ROOT):
 
 
 class FeaturePolicyTests(unittest.TestCase):
+    def test_tester_package_must_cover_every_portable_runtime(self):
+        closures = {name: {name} for name in FEATURES}
+        required = {name for features in PROFILES.values() for name in features.split(",")}
+        closures["profile-development"].update(required)
+        profiles = tester_features(closures)
+        self.assertIn("php-fpm", profiles["php"])
+        self.assertNotIn("php-fpm", profiles["proxy"])
+        self.assertNotIn("proxy", profiles["web-php"])
+        closures["profile-cache-edge"].add("future-module")
+        with self.assertRaisesRegex(ValueError, "cannot validate cache"):
+            tester_features(closures)
+
     def accept(self, selection):
         result = run(selection)
         self.assertEqual(result.returncode, 0, (selection, result.stderr))

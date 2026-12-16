@@ -18,7 +18,8 @@ listen = "127.0.0.1:9090"
 require_loopback = true
 
 [metrics]
-enabled = true
+# Enable only with a metrics-capable build, for example the full archive.
+enabled = false
 listen = "127.0.0.1:9091"
 require_loopback = true
 

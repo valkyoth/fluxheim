@@ -489,9 +489,7 @@ fn conf_d_web_fragment_keeps_main_static_root_and_dotfile_policy() {
 fn conf_d_stream_fragment_keeps_main_routes() {
     let dir = TestDir::new("config-file-with-conf-d-stream-fragment");
     fs::create_dir_all(dir.child("conf.d")).unwrap();
-    fs::write(
-        dir.child("fluxheim.toml"),
-        r#"
+    let main = r#"
             include_conf_d = true
 
             [stream]
@@ -501,12 +499,14 @@ fn conf_d_stream_fragment_keeps_main_routes() {
             name = "database"
             listen = ["127.0.0.1:19091"]
             upstream = "127.0.0.1:5432"
+            "#;
+    let tls = r#"
             upstream_tls = true
             upstream_sni = "db.example.test"
             upstream_verify_cert = true
-            "#,
-    )
-    .unwrap();
+            "#;
+    let path = dir.child("fluxheim.toml");
+    fs::write(&path, format!("{main}{tls}")).unwrap();
     fs::write(
         dir.child("conf.d/20-stream-enabled.toml"),
         r#"
@@ -516,15 +516,20 @@ fn conf_d_stream_fragment_keeps_main_routes() {
     )
     .unwrap();
 
-    let config = Config::load(Some(&dir.child("fluxheim.toml"))).unwrap();
-
+    let has_tls = cfg!(any(feature = "tls-rustls-backend", feature = "tls-openssl"));
+    if !has_tls {
+        let error = Config::load(Some(&path)).unwrap_err();
+        assert!(error.to_string().contains("requires a TLS backend feature"));
+        fs::write(&path, main).unwrap();
+    }
+    let config = Config::load(Some(&path)).unwrap();
     assert!(config.stream.enabled);
     assert_eq!(config.stream.routes.len(), 1);
     assert_eq!(config.stream.routes[0].name, "database");
-    assert!(config.stream.routes[0].upstream_tls);
+    assert_eq!(config.stream.routes[0].upstream_tls, has_tls);
     assert_eq!(
         config.stream.routes[0].upstream_sni.as_deref(),
-        Some("db.example.test")
+        has_tls.then_some("db.example.test")
     );
 }
 

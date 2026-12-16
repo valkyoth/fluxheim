@@ -15,7 +15,8 @@ PROFILES = {
     "proxy": "profile-proxy-edge,acme-client",
     "load-balancer": "profile-load-balancer-edge,acme-client",
     "php": "profile-web-server,php-fpm,acme-client",
-    "config-tester": "profile-development",
+    # Keep the tester capable of validating all shipped server profiles.
+    "config-tester": "profile-development,profile-wasm",
 }
 PLATFORMS = (
     ("linux", "x86_64-unknown-linux-gnu", "x86_64-linux", ""),

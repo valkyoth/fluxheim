@@ -107,6 +107,42 @@ def validate(binary, config, success):
     return result.stderr.decode(errors="replace")
 
 
+def compare_tester(tester, server, profile):
+    """Run the same inputs through independently packaged tester and server binaries."""
+    examples = ROOT / "examples"
+    base = (examples / "cli/proxy.toml").read_text()
+    vhost, _ = base.split("[vhosts.proxy]", 1)
+    with private_fixture(fixture_parent(False)) as root:
+        config = root / "policy.toml"
+        features = CAPABILITIES[profile]
+        cases = {
+            "proxy": base,
+            "web": vhost + '[vhosts.web]\nroot = "."\n',
+            "php": base + '\n[[vhosts]]\nname = "php"\nhosts = ["php.test"]\n'
+                          '[vhosts.php]\nenabled = true\nroot = "."\n'
+                          '[vhosts.php.fpm]\nmode = "external"\ntcp = "127.0.0.1:9000"\n'
+                          'allow_private_tcp_upstreams = true\n',
+            "load_balancer": vhost + '[vhosts.proxy]\nupstreams = ["127.0.0.1:8081", "127.0.0.1:8082"]\n',
+            "cache": base + '\n[vhosts.cache]\nenabled = true\n[vhosts.cache.memory]\nenabled = true\n',
+            "stream": (examples / "stream/local.toml").read_text(),
+            "udp": (examples / "udp/local.toml").read_text(),
+            "mirror": (examples / "proxy/mirror.toml").read_text(),
+            "wasm": base + '\n[wasm]\nenabled = true\n',
+            "traces_otlp": base + '\n[tracing]\nenabled = true\n[tracing.otlp]\nenabled = true\n'
+                                  'endpoint = "http://127.0.0.1:4318/v1/traces"\n',
+        }
+        for case, source in cases.items():
+            expected = profile in ("full", "wasm") if case == "mirror" else case in features
+            config.write_text(source)
+            result = subprocess.run([str(tester), "--config", str(config), "--profile", profile,
+                                     "--no-runtime-paths"], capture_output=True, timeout=20)
+            assert (result.returncode == 0) == expected, (profile, case, result.stderr)
+            try:
+                validate(server, config, expected)
+            except AssertionError as error:
+                raise AssertionError((profile, case, error)) from error
+
+
 def live(binary, profile):
     origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
     second = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
@@ -242,6 +278,7 @@ def run(args):
     report = {"commit": args.commit, "version": args.version, "target": args.target,
               "host": platform.platform(), "profiles": {}}
     with private_fixture(fixture_parent(False)) as root:
+        servers = {}
         for profile in PROFILES:
             bundle, _, binaries = release_plan(args.version, host, args.target, profile)[0]
             tar, zip_ = args.dist / (bundle + ".tar.gz"), args.dist / (bundle + ".zip")
@@ -256,6 +293,7 @@ def run(args):
                     raise ValueError("archive version or commit identity mismatch: " + identity)
                 identities[name] = identity
             if profile == "config-tester":
+                tester = binary
                 config = root / "test.toml"
                 config.write_text('[server]\nlisten = ["127.0.0.1:8080"]\n[server.process]\n'
                                   f'pid_file = "{(root / "test.pid").as_posix()}"\n'
@@ -267,6 +305,7 @@ def run(args):
                 proof = {"config_validation": True}
             else:
                 binary = executable(extracted, "fluxheim.exe" if host == "windows" else "fluxheim", label)
+                servers[profile] = binary
                 proof = {"platform": live(binary, profile), "http_https": True,
                          "capabilities": True, "unsupported_config": True,
                          "graceful_stop_with_traffic": True,
@@ -279,6 +318,10 @@ def run(args):
                     checksums[archive.name] = hashlib.file_digest(stream, "sha256").hexdigest()
             report["profiles"][profile] = {"checks": proof, "identities": identities, "sha256": checksums}
             print(f"native archive {label} {profile}: ok", flush=True)
+        for profile, server in servers.items():
+            compare_tester(tester, server, profile)
+            report["profiles"][profile]["checks"]["tester_parity"] = True
+            print(f"native tester parity {label} {profile}: ok", flush=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
 
 

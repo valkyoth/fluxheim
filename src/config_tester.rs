@@ -75,12 +75,20 @@ fn run(cli: ConfigTesterCli) -> Result<(), Box<dyn Error + Send + Sync>> {
         Config::load(Some(&cli.config))?
     };
     validate_profile_config(&config, cli.profile)?;
+    if cli.explain {
+        println!("target-policy: ok profile={}", cli.profile.as_str());
+        println!(
+            "tester-build: {}",
+            ConfigTesterProfile::Custom.capabilities().join(",")
+        );
+    }
 
     if cli.crypto {
         crate::cli::print_crypto_diagnostics(Some(&config), Some(&cli.config));
     }
 
     if cli.runtime_cutover {
+        println!("runtime-cutover: tester build, diagnostic only");
         print_runtime_cutover_report(&config)?;
     }
 
@@ -98,7 +106,11 @@ fn run(cli: ConfigTesterCli) -> Result<(), Box<dyn Error + Send + Sync>> {
         crate::cli::validate_runtime_config(&config)?;
         if cli.explain {
             println!("runtime-paths: ok");
+            println!("tester-runtime: ok (not target startup)");
         }
+    } else if cli.explain {
+        println!("runtime-paths: skipped");
+        println!("tester-runtime: skipped");
     }
 
     if cli.check_tls_storage {
@@ -141,5 +153,7 @@ fn print_acme_targets(_config: &Config) -> Result<(), Box<dyn Error + Send + Syn
     Err("ACME target preview requires the `acme` or `acme-client` feature".into())
 }
 
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod tests;

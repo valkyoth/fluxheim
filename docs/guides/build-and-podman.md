@@ -667,9 +667,9 @@ fluxheim-config-tester \
   --explain
 ```
 
-Select an appropriate tester filter, such as `--profile full`, `cache`, `proxy`
-or `web-php`, but do not treat it as proof of the deployed binary's feature set.
-The filters are not complete release-profile models. Validate with the actual
+Select the [target server profile](command-line.md#choose-the-target-profile),
+such as `--profile php` for the portable PHP archive. Use a matching tester
+and `--profile custom` for a custom feature set. Validate with the actual
 server binary and mounts as well.
 
 `--no-runtime-paths` skips process runtime-path checks and runtime construction,

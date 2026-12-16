@@ -17,11 +17,11 @@ Each supported operating-system target uses the same public profile names:
 | `proxy` | `profile-proxy-edge` plus ACME |
 | `load-balancer` | `profile-load-balancer-edge` plus ACME |
 | `php` | `profile-web-server`, PHP-FPM, and ACME |
-| `config-tester` | `profile-development` |
+| `config-tester` | `profile-development,profile-wasm` |
 
 The tester artifact's Cargo build profile is distinct from its runtime
 `--profile` policy filter. See [CLI and tester documentation](command-line.md)
-for examples and current capability-filter limitations; validate deployment
+for examples and the target feature matrix; validate deployment
 with the actual server artifact as well.
 
 `full` intentionally remains Wasm-free. Select `wasm` when in-process policy

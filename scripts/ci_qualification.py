@@ -17,7 +17,7 @@ RELEASE_PATHS = (
     "build.rs", "**/build.rs", "rust-toolchain*", ".cargo/*", ".gitattributes",
     "packaging/*", "Containerfile", "containers/*", ".github/workflows/images.yml",
     "scripts/validate-features.sh", "scripts/feature-policy.sh", "scripts/generate_feature_policy.py",
-    "scripts/build_release*", "scripts/portable_release_plan.py",
+    "scripts/build_release*", "scripts/portable_release_plan.py", "src/config_tester_capabilities.rs",
     "scripts/validate_portable_release_plan.py", "scripts/native_archive.py",
     "scripts/*native_archives*", "scripts/*windows_archive*",
     "scripts/*windows_wasm_archive*", "scripts/reproducible*",

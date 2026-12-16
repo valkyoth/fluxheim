@@ -132,13 +132,15 @@ def run(binary, tester):
         invalid.write_text(EXAMPLE.read_text().replace("threads = 1", "threads = 0"))
         invoke(tester, root, "--config", invalid, "--no-runtime-paths", success=False)
         invoke(binary, root, "--config", invalid, "--validate-config", success=False)
-        for profile in ("full", "cache", "proxy", "development", "load-balancer"):
+        for profile in ("full", "wasm", "php", "cache", "proxy", "development", "load-balancer", "custom"):
             output, _ = invoke(tester, root, "--config", source, "--profile", profile, "--explain")
             assert "runtime-paths: ok" in output and "config tester: ok" in output
+            assert f"target-policy: ok profile={profile}" in output
+            assert "tester-build:" in output and "tester-runtime: ok (not target startup)" in output
         output, _ = invoke(tester, root, "--config", source, "--profile", "proxy",
                            "--no-runtime-paths", "--check-tls-storage", "--explain",
                            "--acme-targets", "--resolve-upstreams", "--crypto", "--runtime-cutover")
-        assert "runtime-paths: ok" not in output
+        assert "runtime-paths: skipped" in output and "tester-runtime: skipped" in output
         for marker in ("tls-storage: ok", "acme targets: 0", "127.0.0.1:18080 -> 127.0.0.1:18080",
                        "native-runtime-launch-plan", "config tester: ok"):
             assert marker in output, "missing tester diagnostic"
@@ -159,17 +161,20 @@ snapshot_store = "report-snapshots"
 
         exclusive_actions(binary, root, source)
 
-        # documented contract: the legacy filter differs by scope and is not the PHP artifact.
-        _, error = invoke(tester, root, "--config", source, "--profile", "web-php", success=False)
-        assert "does not include reverse proxying" in error
         root_source = root / "root-proxy.toml"
         root_source.write_text(EXAMPLE.read_text().split("[[vhosts]]", 1)[0]
                                .replace('default_vhost = "cli-guide"\n', '')
                                + '[proxy]\nupstream = "127.0.0.1:18080"\n')
-        invoke(tester, root, "--config", root_source, "--profile", "web-php")
-        for unsupported in ("php", "wasm"):
+        route_source = root / "route-proxy.toml"
+        route_source.write_text(EXAMPLE.read_text().replace("[vhosts.proxy]",
+                                '[[vhosts.routes]]\nname = "api"\npath_prefix = "/api"\n[vhosts.routes.proxy]'))
+        for fixture in (source, root_source, route_source):
+            invoke(tester, root, "--config", fixture, "--profile", "php", "--no-runtime-paths")
+            _, error = invoke(tester, root, "--config", fixture, "--profile", "web-php", success=False)
+            assert "does not include reverse proxying" in error and "--profile php" in error
+        for unsupported in ("unknown", "wasm-wasi", "profile-full", "config-tester"):
             invoke(tester, root, "--config", source, "--profile", unsupported, success=False)
-    print("CLI guide: help coverage, validation, diagnostics and documented gaps passed")
+    print("CLI guide: help, exclusive commands, diagnostics and target profiles passed")
 
 
 if __name__ == "__main__":

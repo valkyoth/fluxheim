@@ -48,7 +48,7 @@ class CliGuideTests(unittest.TestCase):
 
     def test_diagnostic_boundaries_are_not_overclaimed(self):
         guide = smoke.GUIDE.read_text()
-        for boundary in ("not a dry-run", "not a release feature matrix", "not a sanitized export",
+        for boundary in ("not a dry-run", "target-policy", "not a sanitized export",
                          "native-runtime-launch-plan-error", "even with", "exact deployed",
                          "no separate DNS deadline", "FLUXHEIM_CONFIG"):
             self.assertIn(boundary, guide)

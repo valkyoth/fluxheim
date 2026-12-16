@@ -140,7 +140,7 @@ bundle_config_tester() {
     dist_name="$1"
 
     cargo build --release --locked --target "$target" --no-default-features \
-        --features profile-development --bin fluxheim-config-tester
+        --features "$2" --bin fluxheim-config-tester
 
     rm -rf "dist/$dist_name"
     mkdir -p "dist/$dist_name"
@@ -194,7 +194,7 @@ case "$kind" in
         while IFS='|' read -r dist_name bundle_features bundle_binaries; do
             case "$bundle_binaries" in
                 fluxheim-config-tester*)
-                    bundle_config_tester "$dist_name"
+                    bundle_config_tester "$dist_name" "$bundle_features"
                     ;;
                 *)
                     bundle_runtime_profile "$dist_name" "$bundle_features"

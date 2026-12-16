@@ -17,6 +17,7 @@ pub mod config {
     pub use fluxheim_config::*;
 }
 pub mod config_tester;
+mod config_tester_capabilities;
 mod config_tester_profiles;
 mod config_tester_runtime;
 mod config_tester_upstreams;
