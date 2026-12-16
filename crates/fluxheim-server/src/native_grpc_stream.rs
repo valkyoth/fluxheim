@@ -5,9 +5,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::client_capacity::{Capacity, Slot};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::native_http2_client::{
@@ -22,7 +23,7 @@ use crate::{
     NativeRequestBodyBudget,
 };
 
-static CALLS: Semaphore = Semaphore::const_new(256);
+static CALLS: std::sync::LazyLock<Capacity> = std::sync::LazyLock::new(|| Capacity::new(256, 16));
 
 pub(crate) struct Incoming {
     recv: h2::RecvStream,
@@ -30,11 +31,16 @@ pub(crate) struct Incoming {
     limit: usize,
     upload_timeout: Duration,
     deadline: Instant,
-    slot: SemaphorePermit<'static>,
+    slot: Option<Slot>,
     budget: crate::request_body_budget::NativeRequestBodyReservation,
 }
 
 impl Incoming {
+    pub(crate) fn admit(&mut self, client: Option<std::net::IpAddr>) -> bool {
+        self.slot = CALLS.acquire(client);
+        self.slot.is_some()
+    }
+
     pub(crate) fn restrict(&mut self, limit: Option<u64>, timeout: Option<Duration>) -> bool {
         if let Some(limit) = limit.and_then(|n| usize::try_from(n).ok()) {
             self.limit = self.limit.min(limit);
@@ -88,9 +94,6 @@ pub(crate) async fn dispatch(
         return native_http2_stream_error_response(&Error::HandlerTimeout);
     };
     let serve = async move {
-        let Ok(slot) = CALLS.try_acquire() else {
-            return native_http2_stream_error_response(&Error::BodyCapacityUnavailable);
-        };
         let Ok(budget) = budget.reserve(policy.max_frame_size() as usize).await else {
             return native_http2_stream_error_response(&Error::BodyCapacityUnavailable);
         };
@@ -100,7 +103,7 @@ pub(crate) async fn dispatch(
             limit: policy.max_body_bytes(),
             upload_timeout: policy.request_body_timeout(),
             deadline,
-            slot,
+            slot: None,
             budget,
         }));
         route.prepare_request_context(&mut head);
@@ -130,7 +133,7 @@ struct Exchange {
     policy: Policy,
     deadline: Instant,
     remove: Vec<http::HeaderName>,
-    _call: SemaphorePermit<'static>,
+    _call: Slot,
     _budget: crate::request_body_budget::NativeRequestBodyReservation,
     _stream: OwnedSemaphorePermit,
     permits: Vec<Box<dyn Send>>,
@@ -217,6 +220,7 @@ pub(crate) async fn open(
         slot,
         budget,
     } = *incoming;
+    let slot = slot.ok_or(Error::BodyCapacityUnavailable)?;
     let limit = limit.min(policy.max_body_bytes());
     if declared.is_some_and(|len| len > limit) {
         return Err(Error::BodyTooLarge { limit });

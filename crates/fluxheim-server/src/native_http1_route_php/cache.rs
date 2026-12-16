@@ -78,24 +78,29 @@ fn bypass(request: &NativeHttp1Request, config: &CacheConfig) -> Option<&'static
     if request.contains_header("cookie") {
         return Some("request-cookie");
     }
-    if [
-        CONTEXT,
-        "range",
-        "if-range",
-        "if-match",
-        "if-none-match",
-        "if-modified-since",
-        "if-unmodified-since",
-        "transfer-encoding",
-        "trailer",
-        "upgrade",
-        "x-http-method-override",
-        "x-method-override",
-        "pragma",
-    ]
-    .iter()
-    .any(|field| request.contains_header(field))
-    {
+    // Checked before policy changes and again on the final FastCGI input.
+    if request.headers.iter().any(|(name, _)| {
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "host"
+                | "accept"
+                | "accept-encoding"
+                | "accept-language"
+                | "user-agent"
+                | "connection"
+                | "content-length"
+                | "cache-control"
+                | "forwarded"
+                | "x-forwarded-host"
+                | "x-forwarded-proto"
+                | "x-forwarded-for"
+                | "x-real-ip"
+                | "x-request-id"
+                | "x-correlation-id"
+                | "traceparent"
+                | "tracestate"
+        )
+    }) {
         return Some("request-header");
     }
     if request.headers.iter().any(|(name, value)| {
@@ -116,7 +121,7 @@ fn lookup_request(
 ) -> NativeHttp1Request {
     let mut snapshot = request.metadata_snapshot();
     let mut hash = Sha256::new();
-    hash.update(b"fluxheim-fastcgi-context-v1\0");
+    hash.update(b"fluxheim-fastcgi-context-v2\0");
     hash.update([u8::from(request.downstream_tls)]);
     for value in [
         native_php_request_host(request).unwrap_or_default(),
@@ -128,6 +133,16 @@ fn lookup_request(
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
     }
+    // Bind all remaining application inputs, including repeated values and
+    // their order. The only allowed cache-control is a lookup-only directive.
+    for (name, value) in &request.headers {
+        if !name.eq_ignore_ascii_case("cache-control") {
+            for field in [name, value] {
+                hash.update((field.len() as u64).to_be_bytes());
+                hash.update(field.as_bytes());
+            }
+        }
+    }
     snapshot.target = public_path.to_owned();
     snapshot.headers.push((
         CONTEXT.to_owned(),
@@ -137,6 +152,12 @@ fn lookup_request(
 }
 
 impl NativePhpFpmRoute {
+    pub(crate) fn report_cache(&self, stats: &mut crate::NativeCacheScopeStats, reset: bool) {
+        if let Some(cache) = self.cache.as_deref() {
+            stats.record_proxy(cache, reset);
+        }
+    }
+
     pub(crate) fn preserve_cache_bypass(&self, request: &mut NativeHttp1Request) {
         if let Some(cache) = &self.cache {
             request.body.php_cache_bypass = bypass(request, &cache.config);
@@ -148,7 +169,7 @@ impl NativePhpFpmRoute {
         cache: &NativeProxyMemoryCache,
         request: &mut NativeHttp1Request,
         public_url: (&str, Option<&str>),
-        plan: &NativePhpRequestPlan,
+        plan: &mut NativePhpRequestPlan,
     ) -> NativeHttp1Response {
         let only_cached = native_request_cache_only_if_cached(request);
         let reason = request
@@ -162,6 +183,23 @@ impl NativePhpFpmRoute {
                 .uncached(cache, request, plan, reason, only_cached)
                 .await;
         }
+        // Per-request diagnostics must neither personalize a shared fill nor
+        // make every generated request ID a unique cache entry.
+        request.headers.retain(|(field, _)| {
+            !matches!(
+                field.to_ascii_lowercase().as_str(),
+                "x-request-id" | "x-correlation-id" | "traceparent" | "tracestate"
+            )
+        });
+        plan.params.retain(|(field, _)| {
+            !matches!(
+                field.as_str(),
+                "HTTP_X_REQUEST_ID"
+                    | "HTTP_X_CORRELATION_ID"
+                    | "HTTP_TRACEPARENT"
+                    | "HTTP_TRACESTATE"
+            )
+        });
         let snapshot = lookup_request(request, public_url.0, plan);
         let key = match cache.lookup_with_key_components(&snapshot, &[]).await {
             NativeProxyCacheLookup::Hit { entry, .. } => return hit(cache, entry).await,

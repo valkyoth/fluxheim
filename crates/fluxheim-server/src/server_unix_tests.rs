@@ -12,8 +12,15 @@ fn private_unix_listener_replaces_socket_and_rejects_files() {
     assert!(metadata.file_type().is_socket());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 
-    let second = replace_private_unix_listener(&socket_path).unwrap();
+    assert_eq!(
+        AdminOpsSocketPlan::new(socket_path.clone(), 0o660)
+            .bind()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AddrInUse
+    );
     drop(first);
+    let second = replace_private_unix_listener(&socket_path).unwrap();
     drop(second);
 
     let file_path = test_dir.path().join("not-a-socket");

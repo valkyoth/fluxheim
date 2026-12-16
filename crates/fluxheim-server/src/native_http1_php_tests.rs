@@ -6,9 +6,17 @@ use std::sync::atomic::AtomicUsize;
 use fluxheim_protocol::Http1Version;
 
 use super::{
-    NativeHttp1Request, NativePhpScriptResolution, native_php_execute_fpm, native_php_request_body,
-    native_php_request_plan, native_php_response_plan,
+    NativeHttp1Request, NativePhpScriptResolution, native_php_execute_fpm, native_php_request_plan,
+    native_php_response_plan,
 };
+
+async fn native_php_request_body(
+    req: &mut NativeHttp1Request,
+    php: &fluxheim_config::PhpConfig,
+) -> std::io::Result<fluxheim_php_fpm::PhpRequestBody> {
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    super::native_php_request_body(req, php, &slots).await
+}
 
 fn request(target: &str) -> NativeHttp1Request {
     NativeHttp1Request {

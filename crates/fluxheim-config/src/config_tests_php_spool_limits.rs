@@ -1,6 +1,19 @@
 use super::super::*;
 
 #[test]
+fn php_spool_capacity_requires_spooling_and_bounded_slots() {
+    let mut php = crate::PhpConfig::default();
+    assert_eq!(php.spool_capacity().unwrap(), 16);
+    php.request_body_spool_max_in_flight = Some(2);
+    assert!(php.spool_capacity().is_err());
+    php.request_body_spool_threshold_bytes = Some(ByteSize::from_bytes(4));
+    for n in [0, 1, 64, 65, usize::MAX] {
+        php.request_body_spool_max_in_flight = Some(n);
+        assert_eq!(php.spool_capacity().is_ok(), (1..=64).contains(&n));
+    }
+}
+
+#[test]
 fn rejects_incomplete_php_request_body_spool_config() {
     let root = unique_temp_path("config-php-incomplete-spool-root");
     let spool_dir = unique_temp_path("config-php-incomplete-spool-dir");

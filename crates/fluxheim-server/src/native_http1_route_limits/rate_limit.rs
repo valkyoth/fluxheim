@@ -27,14 +27,14 @@ enum NativeRateLimitKey {
 impl From<Option<IpAddr>> for NativeRateLimitKey {
     fn from(value: Option<IpAddr>) -> Self {
         value
-            .map(|ip| Self::Ip(ip.to_canonical()))
+            .map(|ip| Self::Ip(crate::client_capacity::client_network(ip)))
             .unwrap_or(Self::Indeterminate)
     }
 }
 
 #[derive(Debug)]
 struct NativeRateLimitBucket {
-    _slot: OwnedSemaphorePermit,
+    _slot: Option<OwnedSemaphorePermit>,
     tokens: f64,
     updated_at: Instant,
     last_seen: Instant,
@@ -42,6 +42,7 @@ struct NativeRateLimitBucket {
 
 #[derive(Debug)]
 struct NativeRateLimitState {
+    overflow: Mutex<Option<NativeRateLimitBucket>>,
     slots: Arc<Semaphore>,
     next_prune: AtomicUsize,
     shards: Box<[Mutex<NativeRateLimitBuckets>]>,
@@ -56,6 +57,7 @@ impl NativeRateLimitState {
         };
         Self {
             slots: Arc::new(Semaphore::new(capacity)),
+            overflow: Mutex::new(None),
             next_prune: AtomicUsize::new(0),
             shards: native_rate_limit_shards(),
         }
@@ -201,7 +203,22 @@ impl NativeRateLimit {
         }
         if !buckets.entries.contains_key(&key) {
             let Ok(slot) = self.state.slots.clone().try_acquire_owned() else {
-                return NativeRateLimitDecision::Reject(self.status);
+                drop(buckets);
+                if !(1..=fluxheim_config::config_access::MAX_RATE_LIMIT_TABLE_ENTRIES)
+                    .contains(&self.table_max_entries)
+                {
+                    return NativeRateLimitDecision::Reject(self.status);
+                }
+                let Ok(mut shared) = self.state.overflow.lock() else {
+                    return NativeRateLimitDecision::Reject(self.status);
+                };
+                let bucket = shared.get_or_insert_with(|| NativeRateLimitBucket {
+                    _slot: None,
+                    tokens: self.burst,
+                    updated_at: now,
+                    last_seen: now,
+                });
+                return self.charge(bucket, now);
             };
             if buckets.entries.try_reserve(1).is_err()
                 || buckets.prune_queue.try_reserve(1).is_err()
@@ -212,7 +229,7 @@ impl NativeRateLimit {
             buckets.entries.insert(
                 key,
                 NativeRateLimitBucket {
-                    _slot: slot,
+                    _slot: Some(slot),
                     tokens: self.burst,
                     updated_at: now,
                     last_seen: now,
@@ -226,6 +243,10 @@ impl NativeRateLimit {
             );
             fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::RateLimitBucketMissing);
         });
+        self.charge(bucket, now)
+    }
+
+    fn charge(&self, bucket: &mut NativeRateLimitBucket, now: Instant) -> NativeRateLimitDecision {
         bucket.tokens = self.balance(bucket, now);
         bucket.updated_at = bucket.updated_at.max(now);
         bucket.last_seen = bucket.last_seen.max(now);

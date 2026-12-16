@@ -270,6 +270,18 @@ impl NativeHttp1Proxy {
                 NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
             );
         }
+        if let Some(stream) = request.body.grpc.as_mut()
+            && !stream.admit(client.ip())
+        {
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(
+                    503,
+                    "Service Unavailable",
+                    b"stream capacity unavailable\n",
+                )
+                .with_retry_after_secs(1),
+            );
+        }
         #[cfg(feature = "load-balancer")]
         if self.load_balancer.is_some() {
             return self

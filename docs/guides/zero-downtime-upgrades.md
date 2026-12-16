@@ -57,7 +57,10 @@ Windows. No external load balancer is needed for this particular switch.
    try this locally. Append `.exe` to each name on Windows. The installer,
    not the running server, supplies both files. Use a protected binary
    directory, regular files, and no symlinks, set-ID bits or writable shared
-   directories. Validate packages before installation.
+   directories. Validate packages before installation. On Linux, workers
+   are started through the verified open file using `/proc/self/fd`; keep
+   procfs available to the supervisor. Replace slots by atomic rename,
+   never by rewriting an installed binary in place.
 2. Start with the [local example](../../examples/service-lifecycle/fluxheim.toml)
    and its `site` directory. Create a private `run` directory beside the
    TOML file, owned by the service account (Unix mode `0700` or private

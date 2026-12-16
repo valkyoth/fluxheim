@@ -50,6 +50,30 @@ fn check_executable(path: &Path) -> Result<std::fs::File, Error> {
     Ok(file)
 }
 
+#[cfg(target_os = "linux")]
+fn worker_command(executable: &std::fs::File) -> Command {
+    use std::os::fd::AsRawFd;
+    Command::new(format!("/proc/self/fd/{}", executable.as_raw_fd()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn worker_command_pins_the_checked_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let slot = dir.path().join("worker");
+    std::fs::copy("/bin/true", &slot).unwrap();
+    let checked = check_executable(&slot).unwrap();
+    let mut command = worker_command(&checked);
+    std::fs::rename(&slot, dir.path().join("previous")).unwrap();
+    std::fs::copy("/bin/false", &slot).unwrap();
+    assert_ne!(
+        checked.metadata().unwrap().ino(),
+        slot.metadata().unwrap().ino()
+    );
+    assert!(command.as_std_mut().status().unwrap().success());
+}
+
 pub(crate) fn validate_install(config: &Config) -> Result<(), Error> {
     if let Some(slot) = config.server.process.handoff_slot {
         control::address(&config.server.process.upgrade_sock)?;
@@ -133,10 +157,14 @@ impl Generation {
         let process = &config.server.process;
         let slot = process.handoff_slot.ok_or("missing worker slot")?;
         let path = worker_path(slot)?;
-        let _executable = check_executable(&path)?;
+        let executable = check_executable(&path)?;
+        #[cfg(target_os = "linux")]
+        let mut command = worker_command(&executable);
+        #[cfg(not(target_os = "linux"))]
         let mut command = Command::new(path);
         command.arg("--config").arg(source).arg("handoff-worker");
         let (mut child, mut pipe) = bootstrap::spawn(command)?;
+        drop(executable);
         let ready = timeout(
             STARTUP,
             bootstrap::activate(&mut child, &mut pipe, config, sockets),
@@ -243,7 +271,6 @@ async fn supervise(
                 }
             }
             request = endpoint.accept() => {
-                let request = request?;
                 let candidate = tokio::select! {
                     biased;
                     () = &mut stop => break,

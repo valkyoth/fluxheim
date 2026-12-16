@@ -11,6 +11,14 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Apply request-header policy to fallback PHP, isolate page-cache variants
+  and start the PHP cache cold. Limit spool files by handler and client and
+  require upload progress. See [PHP upload limits](docs/guides/php-runtime-support.md#bodies-spooling-and-memory).
+- Share IPv6 rate buckets by /64 and provide a bounded overflow bucket.
+  Admit streaming gRPC calls after authorization with a per-client cap.
+- Preserve live Unix listeners, retry handoff control accepts and start Linux
+  workers from the checked file descriptor.
+
 - Added an [ASP.NET Core reverse-proxy example](docs/guides/aspnet-core.md)
   with HTTPS termination, Kestrel forwarding and application restart checks
   for Linux, macOS and Windows. No .NET runtime is bundled with Fluxheim.

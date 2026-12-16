@@ -32,7 +32,7 @@ fn replace_listener(path: &Path, mode: u32) -> io::Result<UnixListener> {
     let directory = fluxheim_config::fs_trust::open_listener_directory(parent)?;
     let stage = Stage::new(directory.as_fd())?;
     let listener = stage.prepare(parent, mode)?;
-    stage.publish(name)?;
+    stage.publish(name, path)?;
     Ok(listener)
 }
 
@@ -107,12 +107,28 @@ impl<'a> Stage<'a> {
         Ok(stat)
     }
 
-    fn publish(&self, name: &OsStr) -> io::Result<()> {
+    fn publish(&self, name: &OsStr, path: &Path) -> io::Result<()> {
         match fs::statat(self.parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat)
                 if FileType::from_raw_mode(stat.st_mode).is_socket()
                     && stat.st_uid == rustix::process::geteuid().as_raw() =>
             {
+                // Serialize stale-name reclamation by cooperating publishers.
+                // The lock is released when the pinned directory is dropped.
+                fs::flock(self.parent, fs::FlockOperation::NonBlockingLockExclusive)
+                    .map_err(|_| io::ErrorKind::AddrInUse)?;
+                let probe =
+                    socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+                probe.set_nonblocking(true)?;
+                if !matches!(probe.connect(&socket2::SockAddr::unix(path)?),
+                    Err(err) if err.kind() == io::ErrorKind::ConnectionRefused)
+                {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
+                let current = fs::statat(self.parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                if current.st_dev != stat.st_dev || current.st_ino != stat.st_ino {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
                 fs::unlinkat(self.parent, name, AtFlags::empty())?;
             }
             Ok(_) => {
@@ -173,10 +189,29 @@ fn private_stage_does_not_change_concurrent_creation_or_overwrite_a_new_file() {
             });
         });
         assert_eq!(
-            stage.publish(OsStr::new("ops")).unwrap_err().kind(),
+            stage.publish(OsStr::new("ops"), &dest).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
     }
     assert_eq!(std::fs::read(dest).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn live_listener_is_retained_and_closed_listener_can_be_reclaimed() {
+    let root = tempfile::tempdir_in(".").unwrap();
+    let path = root.path().join("ops");
+    let first = replace_private_unix_listener(&path).unwrap();
+    assert_eq!(
+        replace_private_unix_listener(&path).unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
+    first.accept().unwrap(); // control probe
+    let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    first.accept().unwrap();
+    drop(first);
+    let next = replace_private_unix_listener(&path).unwrap();
+    let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    next.accept().unwrap();
 }

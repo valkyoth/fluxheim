@@ -38,6 +38,7 @@ pub(crate) struct NativePhpFpmRoute {
     pools: Vec<Arc<fluxheim_php_fpm::PhpFpmPool>>,
     next_endpoint: Arc<AtomicUsize>,
     in_flight: Arc<Semaphore>,
+    spool_slots: Arc<Semaphore>,
 }
 
 impl PartialEq for NativePhpFpmRoute {
@@ -62,12 +63,6 @@ struct NativePhpErrorPage {
 }
 
 impl NativePhpFpmRoute {
-    pub(crate) fn report_cache(&self, stats: &mut crate::NativeCacheScopeStats, reset: bool) {
-        if let Some(cache) = self.cache.as_deref() {
-            stats.record_proxy(cache, reset);
-        }
-    }
-
     pub(crate) fn error_webs(&mut self) -> impl Iterator<Item = &mut NativeHttp1StaticWeb> {
         self.error_pages.iter_mut().map(|page| &mut page.web)
     }
@@ -90,6 +85,9 @@ impl NativePhpFpmRoute {
             .map_err(|_| {
                 NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
             })?;
+        let spool_limit = config.spool_capacity().map_err(|_| {
+            NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
+        })?;
         let scope = scope.to_string();
         let root = native_php_root(&scope, config).map_err(|_| {
             NativeHttp1RouteProxyConfigError::Proxy(NativeHttp1ProxyConfigError::PhpFpm)
@@ -142,6 +140,7 @@ impl NativePhpFpmRoute {
             pools,
             next_endpoint: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(Semaphore::new(config.max_in_flight)),
+            spool_slots: Arc::new(Semaphore::new(spool_limit)),
         }))
     }
 
@@ -158,11 +157,11 @@ impl NativePhpFpmRoute {
         {
             return None;
         }
-        crate::NativePhpUploadPlan::new(&self.config, &self.in_flight, limit)
+        crate::NativePhpUploadPlan::new(&self.config, &self.spool_slots, limit)
     }
 
     pub(crate) fn owns_upload(&self, upload: &crate::native_php_upload::Received) -> bool {
-        upload.belongs_to(&self.in_flight)
+        upload.belongs_to(&self.spool_slots)
     }
 
     pub(crate) const fn request_timeout_secs(&self) -> u64 {
@@ -255,7 +254,7 @@ impl NativePhpFpmRoute {
             }
         }
         let server_port = native_php_server_port(&self.config, &request);
-        let plan = match native_php_request_plan(
+        let mut plan = match native_php_request_plan(
             &request,
             &self.config,
             &self.root,
@@ -275,7 +274,7 @@ impl NativePhpFpmRoute {
             }
         };
         if let Some(cache) = &self.cache {
-            return Box::pin(self.cached(cache, &mut request, public_url, &plan)).await;
+            return Box::pin(self.cached(cache, &mut request, public_url, &mut plan)).await;
         }
         self.execute(&mut request, &plan).await.0
     }
@@ -300,10 +299,22 @@ impl NativePhpFpmRoute {
             self.config.request_timeout_secs,
         ));
         let body = match deadline
-            .run(native_php_request_body(request, &self.config))
+            .run(native_php_request_body(
+                request,
+                &self.config,
+                &self.spool_slots,
+            ))
             .await
         {
             Ok(body) => body,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return (
+                    NativeHttp1Response::new(503, "Service Unavailable", b"php busy\n")
+                        .with_retry_after_secs(1)
+                        .close_connection(),
+                    false,
+                );
+            }
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::RequestLimit,

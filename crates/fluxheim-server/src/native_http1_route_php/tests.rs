@@ -98,5 +98,6 @@ pub(super) fn test_php_route(root: &Path) -> NativePhpFpmRoute {
         pools: Vec::new(),
         next_endpoint: Arc::new(AtomicUsize::new(0)),
         in_flight: Arc::new(Semaphore::new(1)),
+        spool_slots: Arc::new(Semaphore::new(1)),
     }
 }

@@ -14,7 +14,7 @@ fn native_rate_limit_prune_is_bounded_and_incremental() {
             (
                 first,
                 NativeRateLimitBucket {
-                    _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                    _slot: Some(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                     tokens: 1.0,
                     updated_at: expired_at,
                     last_seen: expired_at,
@@ -23,7 +23,7 @@ fn native_rate_limit_prune_is_bounded_and_incremental() {
             (
                 second,
                 NativeRateLimitBucket {
-                    _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                    _slot: Some(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                     tokens: 1.0,
                     updated_at: expired_at,
                     last_seen: expired_at,
@@ -32,7 +32,7 @@ fn native_rate_limit_prune_is_bounded_and_incremental() {
             (
                 third,
                 NativeRateLimitBucket {
-                    _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                    _slot: Some(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                     tokens: 1.0,
                     updated_at: fresh_at,
                     last_seen: fresh_at,
@@ -79,7 +79,7 @@ fn native_rate_limit_prune_tolerates_future_bucket_times() {
         entries: HashMap::from([(
             key,
             NativeRateLimitBucket {
-                _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                _slot: Some(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                 tokens: 1.0,
                 updated_at: future,
                 last_seen: future,
@@ -126,7 +126,7 @@ fn native_rate_limit_check_tolerates_future_bucket_update_time() {
         buckets.entries.insert(
             key,
             NativeRateLimitBucket {
-                _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                _slot: Some(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                 tokens: 0.0,
                 updated_at: future,
                 last_seen: future,

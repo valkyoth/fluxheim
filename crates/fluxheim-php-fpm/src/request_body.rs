@@ -26,7 +26,7 @@ enum PhpRequestBodyInner {
 
 struct PhpRequestBodySpool {
     file: std::fs::File,
-    _slot: Option<tokio::sync::SemaphorePermit<'static>>,
+    _slot: Option<Box<dyn Send + Sync>>,
 }
 
 struct PhpSpoolReader {

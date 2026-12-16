@@ -76,26 +76,50 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    pub(super) async fn accept(&self) -> io::Result<Socket> {
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(true)?;
-                    return Ok(stream);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => sleep(POLL).await,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
+    pub(super) async fn accept(&self) -> Socket {
+        accept_until_ready(|| {
+            let (stream, _) = self.listener.accept()?;
+            stream.set_nonblocking(true)?;
+            Ok(stream)
+        })
+        .await
+    }
+}
+
+// Keep retry waits inside the supervisor's cancellable select branch.
+async fn accept_until_ready<T>(mut accept: impl FnMut() -> io::Result<T>) -> T {
+    loop {
+        match accept() {
+            Ok(request) => return request,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => sleep(POLL).await,
+            Err(error) => {
+                log::warn!("upgrade control accept failed: {}", error.kind());
+                sleep(Duration::from_millis(250)).await;
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn control_accept_failure_backs_off_and_recovers() {
+    let mut calls = 0;
+    let start = tokio::time::Instant::now();
+    let result = timeout(
+        Duration::from_secs(3),
+        accept_until_ready(|| {
+            calls += 1;
+            if calls == 1 {
+                Err(io::ErrorKind::OutOfMemory.into())
+            } else {
+                Ok(calls)
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, 2);
+    assert!(start.elapsed() >= Duration::from_millis(250));
 }
 
 impl Drop for Bound {

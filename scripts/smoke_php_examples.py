@@ -426,7 +426,12 @@ def main():
     if not args.external_cgi and (os.name != "posix" or os.geteuid() == 0):
         raise SystemExit("run as a non-root Unix account with /usr/sbin/php-fpm installed")
     os.umask(0o077)
-    with private_fixture(fixture_parent(False)) as root:
+    # Leave room for the generated FPM socket name on long Unix checkouts.
+    # Windows still needs the ACL-protected private fixture.
+    fixture = (private_fixture(fixture_parent(False)) if os.name == "nt" else
+               tempfile.TemporaryDirectory(prefix="p", dir=ROOT / "target"))
+    with fixture as directory:
+        root = Path(directory).resolve()
         site = root / "public"
         (site / "downloads").mkdir(parents=True)
         (site / "downloads/daily.txt").write_bytes(b"download")

@@ -120,7 +120,12 @@ Avoid treating the h2c OPTIONS upgrade probe as a gRPC compatibility mechanism.
 A stream relays opaque HTTP/2 DATA, not decoded protobuf messages. The gateway
 waits for outbound flow-control capacity before returning inbound credit.
 Per-connection limits, the upstream stream pool, route and vhost concurrency
-limits and a separate process limit of 256 streaming calls apply. A live call
+limits and a separate process limit of 256 streaming calls apply. After
+route admission and authorization, each effective IPv4 address or IPv6 /64
+can hold up to 16 streaming calls across the process. Unknown addresses
+share a limit. Saturation returns HTTP 503 before opening the upstream call.
+Clients behind the same proxy may share capacity unless trusted forwarding
+is configured. A live call
 occupies its [concurrency slots](rate-and-concurrency-limits.md) until the
 relay ends, even after response headers have been sent. Size limits
 apply to the **sum of DATA bytes** in each direction, not to each message.

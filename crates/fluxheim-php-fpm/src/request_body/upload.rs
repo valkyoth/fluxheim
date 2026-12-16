@@ -19,9 +19,18 @@ pub struct PhpUploadSpool {
 
 impl PhpUploadSpool {
     pub async fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with_admission(path, ()).await
+    }
+
+    /// Keep caller admission charged through blocking I/O and every replay reader.
+    pub async fn open_with_admission(
+        path: &Path,
+        guard: impl Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let slot = UPLOADS
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
+        let slot: Box<dyn Send + Sync> = Box::new((slot, guard));
         #[cfg(any(unix, windows))]
         {
             let path = path.to_path_buf();
@@ -146,7 +155,11 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let writer = PhpUploadSpool::open(&dir).await.unwrap();
+            let pool = Arc::new(Semaphore::new(1));
+            let permit = pool.clone().try_acquire_owned().unwrap();
+            let writer = PhpUploadSpool::open_with_admission(&dir, permit)
+                .await
+                .unwrap();
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             let blocker = tokio::task::spawn_blocking(move || {
                 rx.recv_timeout(std::time::Duration::from_secs(5))
@@ -158,8 +171,12 @@ mod tests {
             })
             .await;
             drop(write);
+            assert_eq!(pool.available_permits(), 0);
             tx.send(()).unwrap();
             blocker.await.unwrap().unwrap();
+            // A sentinel on the sole blocking worker must run after the write.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(pool.available_permits(), 1);
         });
         drop(runtime);
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);

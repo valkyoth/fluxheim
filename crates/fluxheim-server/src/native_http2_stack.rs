@@ -379,6 +379,7 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
         Ok(Ok(result)) => result,
         Ok(Err(
             error @ (NativeHttp2StackError::BodyTooLarge { .. }
+            | NativeHttp2StackError::BodyReadTimeout
             | NativeHttp2StackError::BodyCapacityUnavailable
             | NativeHttp2StackError::InvalidContentLength),
         )) => {
@@ -521,7 +522,11 @@ async fn drain_request_body(
         CollectError::Unavailable => NativeHttp2StackError::BodyCapacityUnavailable,
         CollectError::Length => NativeHttp2StackError::InvalidContentLength,
     };
-    while let Some(chunk) = body.data().await {
+    while let Some(chunk) = collector
+        .read(body.data())
+        .await
+        .map_err(|_| NativeHttp2StackError::BodyReadTimeout)?
+    {
         let chunk = chunk.map_err(NativeHttp2StackError::BodyData)?;
         let chunk_len = chunk.len();
         collector.append(&chunk, reservation).await.map_err(error)?;
@@ -530,9 +535,10 @@ async fn drain_request_body(
             .release_capacity(chunk_len)
             .map_err(NativeHttp2StackError::BodyData)?;
     }
-    let trailers = body
-        .trailers()
+    let trailers = collector
+        .read(body.trailers())
         .await
+        .map_err(|_| NativeHttp2StackError::BodyReadTimeout)?
         .map_err(NativeHttp2StackError::BodyTrailers)?;
     Ok((collector.finish().map_err(error)?, trailers))
 }

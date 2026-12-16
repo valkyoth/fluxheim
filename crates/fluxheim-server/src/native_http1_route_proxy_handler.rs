@@ -295,6 +295,12 @@ impl NativeHttp1RouteProxy {
                 let cors_origin = self
                     .fallback_response_headers
                     .cors_response_origin(&request);
+                self.apply_traceparent(&mut request);
+                if !self.fallback_php_headers.apply_resolved(&mut request, None, &[], &client) {
+                    return headers.rejection(
+                        NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
+                    );
+                }
                 #[cfg(feature = "wasm")]
                 let wasm_response_context = NativeWasmHeaderContext::from_path(&path);
                 #[cfg(feature = "wasm")]
@@ -421,6 +427,7 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
             .and_then(|r| r.max_request_body_bytes)
             .or(self.max_request_body_bytes);
         php.upload_plan(&request.method, limit)
+            .map(|plan| plan.for_client(self.resolve_client(request, route).ip()))
     }
 
     fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {

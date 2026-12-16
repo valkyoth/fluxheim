@@ -77,7 +77,9 @@ does not mean permissive parsing of unknown names or arbitrary types.
 For example, `requests_per_second = 10` and `burst = 20` starts with 20 tokens,
 consumes one per admitted rate decision, and replenishes continuously at ten
 per second up to 20. It is not a fixed calendar-second counter. The bucket is
-per client IP, not per URL, method, login, request ID or API key.
+per IPv4 address or IPv6 /64, not per URL, method, login, request ID or API key.
+IPv4-mapped IPv6 addresses use their IPv4 address. Devices on the same
+IPv6 /64 share tokens, even if they use different temporary addresses.
 
 With no trusted proxy context, the socket peer determines the client. Only
 configured trusted peers may supply the forwarded chain used by ACL/rate
@@ -131,10 +133,12 @@ entry_ttl_secs = 120
 ```
 
 The 16 internal shards share one budget. A single busy shard may use all
-10,000 slots. A limit of 1 really admits only one identity, including the
-shared anonymous identity if used. Existing clients continue using their
-own buckets. A new identity gets the configured rejection status if no space
-is available or storage cannot be reserved. There is no waiting list or
+10,000 slots. A limit of 1 tracks only one identity individually, including
+the shared anonymous identity if used. Existing clients continue using their
+own buckets. When all slots are occupied, new identities share a single
+overflow bucket with the same rate, burst and delay policy. For this example
+they share 5 requests per second, not 5 each. A busy client can exhaust that
+allowance. Storage allocation failure still rejects. There is no waiting list or
 guaranteed admission order. Each policy has its own budget per process;
 the setting bounds identities, not bytes or allocator capacity.
 

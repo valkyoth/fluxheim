@@ -40,9 +40,9 @@ pub(super) async fn receive<S: AsyncRead + Unpin>(
         drop(initial);
         let mut remaining = len - n;
         while remaining != 0 {
-            let n = stream
-                .read(&mut chunk.0[..remaining.min(READ_CHUNK_BYTES)])
-                .await?;
+            let n = collector
+                .read(stream.read(&mut chunk.0[..remaining.min(READ_CHUNK_BYTES)]))
+                .await??;
             if n == 0 {
                 return Err(Http1ParseError::InvalidContentLength.into());
             }
@@ -79,7 +79,7 @@ pub(super) async fn receive<S: AsyncRead + Unpin>(
             fed = fed
                 .checked_add(input.len())
                 .ok_or(Http1ParseError::EncodedBodyTooLarge)?;
-            let n = stream.read(&mut chunk.0).await?;
+            let n = collector.read(stream.read(&mut chunk.0)).await??;
             if n == 0 {
                 return Err(Http1ParseError::InvalidChunk.into());
             }
@@ -269,6 +269,33 @@ mod tests {
             .await;
             assert!(matches!(result, Err(NativeHttp1Error::Parse(_))));
         }
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn php_upload_progress_deadline_stops_a_stalled_chunk() {
+        let temp = tempfile::TempDir::new_in(fluxheim_common::test_support::test_root()).unwrap();
+        let dir = temp.path().join("slow");
+        let (mut client, mut server) = tokio::io::duplex(128);
+        client.write_all(b"14\r\npartial").await.unwrap();
+        let mut reservation = crate::NativeRequestBodyBudget::new(64).reservation();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            receive(
+                &mut server,
+                &mut Vec::new(),
+                0,
+                Http1BodyFraming::Chunked,
+                64,
+                &mut reservation,
+                plan(&dir),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(NativeHttp1Error::Io(e)) if e.kind() == io::ErrorKind::TimedOut)
+        );
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
     }
 

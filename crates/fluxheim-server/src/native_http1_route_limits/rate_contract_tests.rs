@@ -40,7 +40,8 @@ fn exact_table_budget_across_shards_and_existing_clients() {
         for id in 1..=max as u32 {
             assert_eq!(limiter.check_at(Some(ip(id)), now), Allow);
         }
-        for id in 1..=96 {
+        assert_eq!(limiter.check_at(Some(ip(max as u32 + 1)), now), Allow);
+        for id in 2..=96 {
             assert_eq!(
                 limiter.check_at(Some(ip(max as u32 + id)), now),
                 Reject(429)
@@ -115,6 +116,7 @@ fn pressure_skips_busy_shards_without_losing_budget() {
     assert_eq!(limiter.check_at(Some(ip(1)), now), Allow);
     let later = now + Duration::from_secs(3);
     let guard = limiter.state.shards[shard].lock().unwrap();
+    assert_eq!(limiter.check_at(Some(second), later), Allow);
     assert_eq!(limiter.check_at(Some(second), later), Reject(429));
     drop(guard);
     assert_eq!(limiter.check_at(Some(second), later), Allow);
@@ -138,7 +140,11 @@ fn pressure_never_evicts_debt_and_rejected_checks_refresh_last_seen() {
     // Idle beyond TTL, but the delayed request still owes part of the burst.
     assert_eq!(
         limiter.check_at(b, start + Duration::from_millis(1950)),
-        Reject(429)
+        Allow
+    );
+    assert_eq!(
+        limiter.check_at(a, start + Duration::from_millis(1950)),
+        Delay(Duration::from_millis(50))
     );
     assert_eq!(limiter.check_at(b, start + Duration::from_secs(3)), Allow);
     assert_eq!(totals(&limiter), 1);
@@ -147,9 +153,13 @@ fn pressure_never_evicts_debt_and_rejected_checks_refresh_last_seen() {
     for _ in 0..4 {
         assert_eq!(limiter.check_at(a, start), Allow);
     }
-    assert_eq!(
-        limiter.check_at(b, start + Duration::from_secs(2)),
-        Reject(429)
+    assert_eq!(limiter.check_at(b, start + Duration::from_secs(2)), Allow);
+    assert!(
+        limiter
+            .state
+            .lock(native_rate_limit_shard(a.into()))
+            .entries
+            .contains_key(&a.into())
     );
     assert_eq!(limiter.check_at(b, start + Duration::from_secs(4)), Allow);
     let limiter = rate_policy(1);
@@ -160,7 +170,14 @@ fn pressure_never_evicts_debt_and_rejected_checks_refresh_last_seen() {
     );
     assert_eq!(
         limiter.check_at(b, start + Duration::from_millis(1500)),
-        Reject(429)
+        Allow
+    );
+    assert!(
+        limiter
+            .state
+            .lock(native_rate_limit_shard(a.into()))
+            .entries
+            .contains_key(&a.into())
     );
 }
 
@@ -188,7 +205,10 @@ fn cloned_policy_charges_each_distinct_bucket_once_under_races() {
             }
         });
         let expected = if same_client { 1 } else { 17 };
-        assert_eq!(allowed.load(Ordering::Relaxed), expected);
+        assert_eq!(
+            allowed.load(Ordering::Relaxed),
+            expected + usize::from(!same_client)
+        );
         assert_eq!(totals(&limiter), expected);
     }
 }
@@ -204,7 +224,8 @@ fn indeterminate_and_mapped_identity_use_the_same_table_budget() {
         limiter.check_at(Some("::ffff:0.0.0.1".parse().unwrap()), now),
         Reject(429)
     );
-    assert_eq!(limiter.check_at(Some(ip(2)), now), Reject(429));
+    assert_eq!(limiter.check_at(Some(ip(2)), now), Allow);
+    assert_eq!(limiter.check_at(Some(ip(3)), now), Reject(429));
     assert_eq!(totals(&limiter), 2);
     for max in [0, usize::MAX] {
         let invalid = NativeRateLimit::from_config(&RateLimitConfig {
@@ -215,6 +236,21 @@ fn indeterminate_and_mapped_identity_use_the_same_table_budget() {
         });
         assert_eq!(invalid.check(Some(ip(3))), Reject(429));
     }
+}
+
+#[test]
+fn ipv6_prefix_shares_debt_and_overflow_refills_once() {
+    use NativeRateLimitDecision::*;
+    let limiter = rate_policy(2);
+    let now = Instant::now();
+    let charge = |addr: &str, at| limiter.check_at(Some(addr.parse().unwrap()), at);
+    assert_eq!(charge("2001:db8:0:1::1", now), Allow);
+    assert_eq!(charge("2001:db8:0:1:ffff::1", now), Reject(429));
+    assert_eq!(charge("2001:db8:0:2::1", now), Allow);
+    assert_eq!(charge("2001:db8:0:3::1", now), Allow);
+    assert_eq!(charge("192.0.2.1", now), Reject(429));
+    assert_eq!(charge("192.0.2.2", now + Duration::from_secs(1)), Allow);
+    assert_eq!(totals(&limiter), 2);
 }
 
 #[test]

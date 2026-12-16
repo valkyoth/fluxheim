@@ -483,7 +483,18 @@ for a custom no-store signal and [fill locks](cache.md#protect-the-origin).
 - Only plain-path GETs with one Host and no body, trailers, cookies, credentials,
   client certificate identity, query, split PATH_INFO, range, conditional or
   refresh headers are eligible. HEAD executes normally. Script selection and
-  access rules still run on hits.
+  access rules still run on hits. The vhost PHP fallback now applies the
+  same request-header policy as an explicit PHP route.
+- The page cache accepts Host, Accept, Accept-Encoding, Accept-Language,
+  User-Agent, Connection, Content-Length, cache-only lookup directives and
+  standard forwarding fields (Forwarded, X-Forwarded-For, X-Real-IP,
+  X-Forwarded-Host and X-Forwarded-Proto). Other application headers bypass
+  the cache, even when later removed by policy. Request and correlation IDs,
+  traceparent and tracestate are not passed to PHP on a shared page fill.
+- Remaining header names and values, including their order, are part of the
+  variant. This can reduce sharing across clients when client IP headers are
+  enabled. Existing PHP cache entries start cold after the upgrade. Only
+  enable page caching for public responses independent of session state.
 - Only nonempty 200 responses of allowed types and sizes can be stored.
   The configured TTL is a ceiling and applies when PHP supplies no freshness
   lifetime. A shorter shared lifetime wins. Set-Cookie, private, no-cache,

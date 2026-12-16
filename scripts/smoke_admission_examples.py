@@ -91,19 +91,21 @@ def rates(source):
                 before = len(hits)
                 statuses = [get(port, headers={"X-Forwarded-For": f"192.0.2.{last}"})[0]
                             for last in range(1, 33)]
-                assert statuses == [200] * limit + [429] * (32 - limit), statuses
-                assert len(hits) == before + limit
+                assert statuses == [200] * (limit + 1) + [429] * (31 - limit), statuses
+                assert len(hits) == before + limit + 1
         expiring = replace_once(trusted, "table_max_entries = 65536", "table_max_entries = 1")
         expiring = replace_once(expiring, "entry_ttl_secs = 300", "entry_ttl_secs = 1")
         with gateway(expiring, upstream) as port:
             before = len(hits)
             a, b = ({"X-Forwarded-For": f"198.51.100.{last}"} for last in (1, 2))
             assert get(port, headers=a)[0] == 200
+            assert get(port, headers=b)[0] == 200
             assert get(port, headers=b)[0] == 429
             time.sleep(1.1)
             assert get(port, headers=b)[0] == 200
+            assert get(port, headers=a)[0] == 200
             assert get(port, headers=a)[0] == 429
-            assert len(hits) == before + 2
+            assert len(hits) == before + 4
     print("admission: rate rejection/refill, scopes, delay, spoof resistance, exact table cap and expiry: ok")
 
 

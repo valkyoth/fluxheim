@@ -5,10 +5,27 @@ const MAX_PHP_STDERR_LOG_BYTES: usize = 1024 * 1024;
 const MAX_PHP_RESPONSE_CONFIG_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PHP_RESPONSE_HEADER_CONFIG_BYTES: usize = 1024 * 1024;
 
+impl PhpConfig {
+    pub fn spool_capacity(&self) -> Result<usize, ConfigError> {
+        let value = self.request_body_spool_max_in_flight.unwrap_or(16);
+        if !(1..=64).contains(&value)
+            || (self.request_body_spool_max_in_flight.is_some()
+                && self.request_body_spool_threshold_bytes.is_none())
+        {
+            return Err(ConfigError::InvalidPhpConfig {
+                field: "php.request_body_spool_max_in_flight",
+                reason: "requires spooling and a limit between 1 and 64",
+            });
+        }
+        Ok(value)
+    }
+}
+
 pub(crate) fn validate_php_limits(config: &PhpConfig) -> Result<(), ConfigError> {
     validate_php_max_in_flight(config.max_in_flight)?;
     validate_optional_nonzero_bytes("php.max_request_body_bytes", config.max_request_body_bytes)?;
     validate_request_body_spool_pair(config)?;
+    config.spool_capacity()?;
     validate_php_response_limits(config.max_response_bytes, config.max_response_header_bytes)?;
     if config.server_port == Some(0) {
         return Err(ConfigError::InvalidPhpConfig {

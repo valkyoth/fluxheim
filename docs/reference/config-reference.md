@@ -3936,8 +3936,10 @@ empty. `mode = "delay"` reserves future tokens and sleeps the request up to
 rejects instead of queueing indefinitely. If `burst` is omitted or zero,
 Fluxheim uses `requests_per_second` as the burst. `table_max_entries` is a
 strict identity budget shared across the shards of each policy. At capacity,
-existing clients retain their buckets. New clients are rejected unless a slot
-becomes available. A bounded scan under pressure can remove entries idle for
+existing clients retain their buckets. Until a slot becomes available, new
+clients share one overflow bucket with the same rate and burst. IPv6 clients
+share a /64; IPv4-mapped addresses use the IPv4 key.
+A bounded scan under pressure can remove entries idle for
 longer than `entry_ttl_secs` once they have fully refilled. Very large values can still
 increase retained memory and the number of expired entries that need later
 cleanup under many-identity floods. Vhost
@@ -4247,7 +4249,10 @@ Set `php.request_body_spool_threshold_bytes` with
 temporary file during HTTP/1 or HTTP/2 reception. The PHP worker receives
 only complete uploads. A route-decision hook that can change the destination
 requires initial buffering. See [upload budgets and examples](../guides/php-runtime-support.md#bodies-spooling-and-memory).
-Both spool settings must be configured together. On Unix, the securely
+The directory and threshold must be configured together. Optionally set
+`php.request_body_spool_max_in_flight` (1 to 64, default 16) per PHP action.
+The process cap is 64 files and a client can hold four across actions.
+On Unix, the securely
 created spool entry is unlinked immediately and Fluxheim retains its open file
 descriptor for request and retry readers, preventing a crash from leaving a
 named plaintext upload behind. Overlapping readers use independent logical

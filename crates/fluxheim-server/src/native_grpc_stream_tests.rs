@@ -19,6 +19,18 @@ struct Routed {
 
 impl Routed {
     async fn new(window: u32) -> Self {
+        Self::with_peer(window, None).await
+    }
+
+    async fn with_peer(window: u32, peer: Option<std::net::SocketAddr>) -> Self {
+        Self::configured(window, peer, |_| {}).await
+    }
+
+    async fn configured(
+        window: u32,
+        peer: Option<std::net::SocketAddr>,
+        configure: impl FnOnce(&mut NativeHttp1Proxy),
+    ) -> Self {
         let mut tasks = JoinSet::new();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = NativeHttp1Upstream::new(listener.local_addr().unwrap().to_string())
@@ -33,21 +45,19 @@ impl Routed {
                 }
             }
         });
-        let route = NativeHttp1RouteProxyRoute::prefix(
-            "/rpc/",
-            Vec::new(),
-            NativeHttp1Proxy::new(upstream),
-        )
-        .with_max_request_body_bytes(128 * 1024)
-        .with_grpc_policy(fluxheim_config::GrpcRouteConfig {
-            enabled: true,
-            streaming: true,
-            ..Default::default()
-        });
+        let mut proxy = NativeHttp1Proxy::new(upstream);
+        configure(&mut proxy);
+        let route = NativeHttp1RouteProxyRoute::prefix("/rpc/", Vec::new(), proxy)
+            .with_max_request_body_bytes(128 * 1024)
+            .with_grpc_policy(fluxheim_config::GrpcRouteConfig {
+                enabled: true,
+                streaming: true,
+                ..Default::default()
+            });
         let router = NativeHttp1RouteProxy::new(vec![route], None);
         let adapter = NativeHttp2RouteAdapter::new(
             Arc::new(router),
-            None,
+            peer,
             NativeHttp1RequestContext::default(),
         );
         let (gateway, client) = tokio::io::duplex(16 * 1024);
@@ -101,6 +111,61 @@ fn head() -> http::Response<()> {
         .header("content-type", "application/grpc")
         .body(())
         .unwrap()
+}
+
+#[tokio::test]
+#[cfg(feature = "auth-request")]
+async fn grpc_authorization_precedes_stream_admission() {
+    use tokio::io::AsyncWriteExt;
+    let peer = "192.0.2.112:4567".parse::<std::net::SocketAddr>().unwrap();
+    let _slots: Vec<_> = (0..16)
+        .map(|_| CALLS.acquire(Some(peer.ip())).unwrap())
+        .collect();
+    let auth = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = auth.local_addr().unwrap();
+    let mut routed = Routed::configured(16384, Some(peer), |proxy| {
+        proxy.auth_request = crate::native_http1_proxy_auth::NativeAuthRequest::from_config(
+            &fluxheim_config::AuthRequestConfig {
+                enabled: true,
+                url: Some(format!("http://{address}/auth")),
+                ..Default::default()
+            },
+        );
+        assert!(proxy.auth_request.is_some());
+    })
+    .await;
+    let (reply, _upload) = routed.begin("5S").await;
+    let (mut stream, _) = timeout(Duration::from_secs(3), auth.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = crate::native_http1_test_utils::read_request_head(&mut stream).await;
+    stream
+        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(reply.await.unwrap().status(), 403);
+    assert!(routed.origin.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn client_capacity_rejects_before_origin_and_recovers() {
+    let peer = "192.0.2.111:4567".parse::<std::net::SocketAddr>().unwrap();
+    let mut routed = Routed::with_peer(16384, Some(peer)).await;
+    let slots: Vec<_> = (0..16)
+        .map(|_| CALLS.acquire(Some(peer.ip())).unwrap())
+        .collect();
+    let (reply, _) = routed.begin("3S").await;
+    assert_eq!(reply.await.unwrap().status(), 503);
+    assert!(routed.origin.try_recv().is_err());
+    drop(slots);
+    let (reply, _upload) = routed.begin("3S").await;
+    let (_, mut answer) = timeout(Duration::from_secs(3), routed.origin.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    answer.send_response(head(), true).unwrap();
+    assert_eq!(reply.await.unwrap().status(), 200);
 }
 
 #[tokio::test]

@@ -22,6 +22,19 @@ pub(crate) struct BodyCollector {
 }
 
 impl BodyCollector {
+    pub(crate) async fn read<T>(&mut self, input: impl Future<Output = T>) -> std::io::Result<T> {
+        #[cfg(feature = "php-fpm")]
+        if let Some(deadline) = self.upload.as_ref().and_then(|upload| upload.progress) {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            return tokio::time::timeout_at(deadline, input)
+                .await
+                .map_err(|_| std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(input.await)
+    }
+
     pub(crate) fn new(
         max: usize,
         declared: Option<usize>,

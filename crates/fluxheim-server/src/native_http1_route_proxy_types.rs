@@ -26,6 +26,8 @@ pub struct NativeHttp1RouteProxy {
     pub(crate) fallback_web: Option<NativeHttp1StaticWeb>,
     #[cfg(feature = "php-fpm")]
     pub(crate) fallback_php: Option<NativePhpFpmRoute>,
+    #[cfg(feature = "php-fpm")]
+    pub(crate) fallback_php_headers: NativeRouteRequestHeaderPolicy,
     pub(crate) fallback_response_headers: NativeRouteResponseHeaderPolicy,
     #[cfg(any(
         feature = "compression-brotli",
@@ -44,6 +46,16 @@ pub struct NativeHttp1RouteProxy {
     pub(crate) trusted_sources: Vec<ProxyProtocolTrustedSource>,
     #[cfg(feature = "wasm")]
     pub(crate) wasm_hooks: NativeWasmHooks,
+}
+
+impl NativeHttp1RouteProxy {
+    pub fn routes(&self) -> &[NativeHttp1RouteProxyRoute] {
+        &self.routes
+    }
+
+    pub fn fallback(&self) -> Option<&NativeHttp1Proxy> {
+        self.fallback.as_ref()
+    }
 }
 
 #[derive(Clone)]

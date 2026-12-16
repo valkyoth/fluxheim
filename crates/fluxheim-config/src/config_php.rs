@@ -87,6 +87,8 @@ pub struct PhpConfig {
     pub request_body_spool_threshold_bytes: Option<ByteSize>,
     #[serde(default)]
     pub request_body_spool_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_spool_max_in_flight: Option<usize>,
     #[serde(default = "default_php_max_response_bytes")]
     pub max_response_bytes: ByteSize,
     #[serde(default = "default_php_max_response_header_bytes")]
@@ -143,6 +145,7 @@ impl Default for PhpConfig {
             max_request_body_bytes: None,
             request_body_spool_threshold_bytes: None,
             request_body_spool_dir: None,
+            request_body_spool_max_in_flight: None,
             max_response_bytes: default_php_max_response_bytes(),
             max_response_header_bytes: default_php_max_response_header_bytes(),
             path_info: PhpPathInfoMode::default(),

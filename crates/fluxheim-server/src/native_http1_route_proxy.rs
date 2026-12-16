@@ -43,6 +43,8 @@ impl NativeHttp1RouteProxy {
             fallback_web: None,
             #[cfg(feature = "php-fpm")]
             fallback_php: None,
+            #[cfg(feature = "php-fpm")]
+            fallback_php_headers: Default::default(),
             fallback_response_headers: NativeRouteResponseHeaderPolicy::default(),
             #[cfg(any(
                 feature = "compression-brotli",
@@ -158,14 +160,6 @@ impl NativeHttp1RouteProxy {
             proxy.fallback_compression = Some(config.compression.clone());
         }
         Ok(proxy)
-    }
-
-    pub fn routes(&self) -> &[NativeHttp1RouteProxyRoute] {
-        &self.routes
-    }
-
-    pub fn fallback(&self) -> Option<&NativeHttp1Proxy> {
-        self.fallback.as_ref()
     }
 
     pub(crate) fn with_https_redirect(mut self, https_redirect: HttpsRedirectConfig) -> Self {
@@ -462,6 +456,8 @@ impl NativeHttp1RouteProxy {
             fallback_web,
             #[cfg(feature = "php-fpm")]
             fallback_php,
+            #[cfg(feature = "php-fpm")]
+            fallback_php_headers: crate::native_http1_route_request_headers::NativeRouteRequestHeaderPolicy::from_policy(&headers.request),
             fallback_response_headers: NativeRouteResponseHeaderPolicy::from_header_policy(
                 &headers,
             ),

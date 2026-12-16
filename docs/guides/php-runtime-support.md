@@ -119,13 +119,14 @@ root = "/srv/site/public"
 max_request_body_bytes = "8MiB"
 request_body_spool_threshold_bytes = "1MiB"
 request_body_spool_dir = "/var/lib/fluxheim/php-spool/site"
+request_body_spool_max_in_flight = 8
 max_in_flight = 4
 max_response_bytes = "8MiB"
 max_response_header_bytes = "32KiB"
 ```
 
-This is a fragment; retain your FPM endpoint and outer HTTP body limits. The two
-spool settings must appear together, threshold must be positive and lower than
+This is a fragment; retain your FPM endpoint and outer HTTP body limits. The
+directory and threshold must appear together. The threshold must be positive and lower than
 the PHP limit when both are supplied. Above the threshold, the runtime creates
 the directory if missing and rejects unsafe writable paths.
 
@@ -146,6 +147,17 @@ body to disk after selection, but that does not lower peak ingress memory.
 The shared `server.limits.max_buffered_request_body_bytes` budget still
 counts the **full** upload, including disk-backed bytes. A process can hold
 at most 64 PHP upload files across receivers, writers and replay readers.
+Each PHP handler has a separate `request_body_spool_max_in_flight` limit
+(default 16, range 1 to 64; set it only with spooling enabled). In this
+example up to eight files can be in use while up to four calls execute in
+PHP. One client can hold at most four files across handlers. IPv6 clients
+share a /64; missing addresses share one allowance. Configure trusted proxies
+carefully when many users connect through the same address.
+
+Once direct spooling starts, the sender gets five seconds of read time.
+Each KiB of decoded payload earns a second, up to five seconds in reserve.
+Chunk framing does not count. The overall body timeout still applies.
+
 Keep the spool outside the web root and give it enough space for concurrent
 uploads. A failed direct write or exhausted spool capacity returns 503
 instead of switching to unbounded memory. A size violation returns 413 and
