@@ -110,6 +110,14 @@ pub(super) async fn compress(
             }
         }
     }).await;
+    #[cfg(feature = "otel-otlp")]
+    if response
+        .headers()
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("content-encoding") && value == encoding)
+    {
+        crate::native_request_telemetry::fields::compressed(encoding);
+    }
 }
 
 #[cfg(all(test, feature = "compression-gzip"))]

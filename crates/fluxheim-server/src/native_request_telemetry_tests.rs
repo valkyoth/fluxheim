@@ -151,24 +151,62 @@ async fn attempts_and_safe_retries_get_distinct_children() {
     let completion = telemetry(true).begin(&mut request(&[("traceparent", PARENT)]));
     completion
         .scope(async {
-            upstream_attempt(async {
-                let first = attempt_traceparent().unwrap();
-                retry_attempt();
-                let second = attempt_traceparent().unwrap();
-                assert_eq!(&first[3..35], &second[3..35]);
-                assert_ne!(&first[36..52], &second[36..52]);
-                assert_ne!(
-                    &first[36..52],
-                    completion.0.context.trace.unwrap().span_id_hex()
-                );
-                Ok(NativeHttp1Response::new(200, "OK", b"ok"))
-            })
+            upstream_attempt(
+                async {
+                    let first = attempt_traceparent().unwrap();
+                    retry_attempt();
+                    let second = attempt_traceparent().unwrap();
+                    assert_eq!(&first[3..35], &second[3..35]);
+                    assert_ne!(&first[36..52], &second[36..52]);
+                    assert_ne!(
+                        &first[36..52],
+                        completion.0.context.trace.unwrap().span_id_hex()
+                    );
+                    Ok(NativeHttp1Response::new(200, "OK", b"ok"))
+                },
+                #[cfg(feature = "otel-otlp")]
+                fields::Target::Other,
+            )
             .await
             .unwrap();
         })
         .await;
     assert_eq!(completion.0.context.attempts.load(Ordering::Relaxed), 2);
     assert!(attempt_traceparent().is_none());
+}
+
+#[cfg(all(feature = "otel-otlp", not(feature = "privacy-mode")))]
+#[tokio::test]
+async fn sampled_fields_are_bounded_request_local_and_not_inherited_by_background_tasks() {
+    let mut completion = telemetry(true).begin(&mut request(&[("traceparent", PARENT)]));
+    let context = Arc::get_mut(&mut Arc::get_mut(&mut completion.0).unwrap().context).unwrap();
+    assert!(context.fields.is_none(), "no exporter");
+    let trace = context.trace.unwrap();
+    context.fields = fields::Fields::sampled(Some(trace), true);
+    completion
+        .scope(async {
+            fields::selection("tenant", Some("app"));
+            fields::lookup(std::time::Duration::from_micros(250));
+            fields::lookup(std::time::Duration::from_micros(750));
+            tokio::spawn(async {
+                fields::selection("detached", None);
+                fields::wait(std::time::Duration::from_secs(2));
+            })
+            .await
+            .unwrap();
+            let span = request_span(&completion.0.context, trace, Some(200), 3, false, 1, None);
+            assert_eq!(span.vhost, "tenant");
+            assert_eq!(span.route.as_deref(), Some("app"));
+            assert_eq!(span.cache_lookup_duration_ms, Some(1.0));
+            assert_eq!(span.cache_lock_wait_duration_ms, None);
+            fields::selection(&"x".repeat(65), Some("/path"));
+            fields::selected(&fields::Target::origin(Some("alias:999"), None));
+            let span = request_span(&completion.0.context, trace, None, 0, true, 1, None);
+            assert!(span.vhost.is_empty());
+            assert!(span.route.is_none() && span.load_balancer_upstream_alias.is_none());
+            assert_eq!(span.response_body_bytes, None);
+        })
+        .await;
 }
 
 #[test]

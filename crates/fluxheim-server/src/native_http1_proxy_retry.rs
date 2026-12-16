@@ -42,6 +42,13 @@ impl NativeHttp1Proxy {
         };
         loop {
             crate::native_request_telemetry::access::upstream(selected.alias());
+            #[cfg(feature = "otel-otlp")]
+            {
+                upstream.trace_target = crate::native_request_telemetry::fields::Target::origin(
+                    selected.alias(),
+                    u8::try_from(attempted.len()).ok(),
+                );
+            }
             attempted.push(selected.address());
             let result = upstream.send(request).await;
             if let Some(reporter) = selected.reporter() {

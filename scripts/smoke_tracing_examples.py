@@ -16,8 +16,8 @@ from smoke_operational_events import ROOT, port
 EXAMPLE = ROOT / "examples/tracing/proxy.toml"
 PARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 CANARY = "trace-guide-private-canary"
-MISSING_ATTRIBUTES = {"fluxheim.route", "fluxheim.cache.phase", "fluxheim.cache.lookup.duration_ms",
-                      "fluxheim.cache.lock_wait.duration_ms", "fluxheim.load_balancer.upstream",
+UNUSED_ATTRIBUTES = {"fluxheim.cache.phase", "fluxheim.cache.lookup.duration_ms",
+                      "fluxheim.cache.lock_wait.duration_ms",
                       "fluxheim.load_balancer.retries", "fluxheim.compression.encoding",
                       "fluxheim.php.runtime", "fluxheim.php.outcome"}
 
@@ -56,8 +56,8 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fixture():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as http:
+def fixture(handler=Fixture):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as http:
         http.daemon_threads = True
         http.items, http.lock = [], threading.Lock()
         worker = threading.Thread(target=http.serve_forever, daemon=True)
@@ -82,8 +82,10 @@ def spans(payloads):
 
 def check_native_attributes(span):
     attrs = {item["key"]: item["value"] for item in span["attributes"]}
-    assert attrs["fluxheim.vhost"] == {"stringValue": ""}
-    assert not MISSING_ATTRIBUTES & attrs.keys()  # documented contract, not implementation acceptance.
+    assert attrs.get("fluxheim.vhost") == {"stringValue": "tracing-guide"}
+    assert attrs.get("fluxheim.route") == {"stringValue": "application"}
+    assert attrs.get("fluxheim.load_balancer.upstream") == {"stringValue": "origin-a"}
+    assert not UNUSED_ATTRIBUTES & attrs.keys()
     assert span["name"] in {"HTTP request", "Upstream attempt"}
     return attrs
 
@@ -160,7 +162,6 @@ def run(binary):
                     {"exporting": False}, {"tracing": False, "exporting": False}, {"log_ids": False}]:
         run_case(binary, **options)
     print("tracing guide: seven live trust/sampling/propagation/export/log cases passed")
-    print("documented contract: empty vhost and absent native enrichment characterized; correction pending")
 
 
 if __name__ == "__main__":

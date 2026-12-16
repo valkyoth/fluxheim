@@ -98,7 +98,22 @@ def verify(stack, password):
         if body:
             assert result["body"] == body
         observations.append((trace, id_))
-        poll(lambda: traces(stack, trace), "stored trace")
+        stored = poll(lambda: traces(stack, trace), "stored trace")
+        requests = [s for s in stored[0]["spans"] if s["operationName"] == "HTTP request"]
+        assert len(requests) == 1
+        tags = {t["key"]: t["value"] for t in requests[0]["tags"]}
+        assert tags["fluxheim.vhost"] == host.split(".")[0]
+        assert "fluxheim.route" not in tags
+        if host == "cache.test":
+            assert tags["fluxheim.cache.phase"] in {"hit", "miss"}
+            assert tags["fluxheim.cache.lookup.duration_ms"] >= 0
+        else:
+            assert "fluxheim.cache.phase" not in tags
+        if host in {"php.test", "php-failure.test"}:
+            assert tags["fluxheim.php.runtime"] == "php-fpm"
+            assert tags["fluxheim.php.outcome"] == ("response" if status == 200 else "error")
+        else:
+            assert "fluxheim.php.runtime" not in tags
     for trace, id_ in observations:
         log = poll(lambda: next((e for e in events(stack) if e.get("data", {}).get("kind") == "access" and
                    e.get("correlation", {}).get("request_id") == id_), None), "correlated access event")

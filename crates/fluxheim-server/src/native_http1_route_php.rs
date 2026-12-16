@@ -330,7 +330,7 @@ impl NativePhpFpmRoute {
                 );
             }
         };
-        match native_php_execute_fpm(
+        let result = native_php_execute_fpm(
             &self.vhost_name,
             &self.config,
             plan,
@@ -339,8 +339,10 @@ impl NativePhpFpmRoute {
             self.next_endpoint.as_ref(),
             deadline,
         )
-        .await
-        {
+        .await;
+        #[cfg(feature = "otel-otlp")]
+        crate::native_request_telemetry::fields::php_result(&result);
+        match result {
             Ok(NativePhpResponsePlan {
                 response,
                 intercept_status: Some(status),

@@ -83,6 +83,13 @@ impl NativeHttp1Proxy {
             return unavailable(headers, stream).await;
         };
         crate::native_request_telemetry::access::upstream(selected.alias());
+        #[cfg(feature = "otel-otlp")]
+        let upstream = {
+            let mut selected_transport = upstream.clone();
+            selected_transport.trace_target =
+                crate::native_request_telemetry::fields::Target::origin(selected.alias(), None);
+            selected_transport
+        };
         let result = upstream
             .websocket_tunnel(
                 &request,

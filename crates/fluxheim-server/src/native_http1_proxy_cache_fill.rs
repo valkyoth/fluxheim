@@ -85,14 +85,19 @@ impl NativeCacheFillWaitBudget {
                 deadline
             }
         };
-        tokio::time::timeout_at(deadline, waiter.notified)
+        #[cfg(feature = "otel-otlp")]
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout_at(deadline, waiter.notified)
             .await
             .inspect_err(|_| {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AdmissionRejected,
                 )
             })
-            .is_ok()
+            .is_ok();
+        #[cfg(feature = "otel-otlp")]
+        crate::native_request_telemetry::fields::wait(started.elapsed());
+        result
     }
 }
 

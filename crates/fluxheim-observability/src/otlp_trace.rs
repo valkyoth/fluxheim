@@ -91,8 +91,8 @@ pub struct TraceSpan {
     pub error: bool,
     pub start_time_unix_nanos: u128,
     pub end_time_unix_nanos: u128,
-    pub request_body_bytes: u64,
-    pub response_body_bytes: u64,
+    pub request_body_bytes: Option<u64>,
+    pub response_body_bytes: Option<u64>,
     pub load_balancer_upstream_alias: Option<String>,
     pub load_balancer_retries: Option<u8>,
     pub cache_phase: Option<String>,
@@ -104,6 +104,17 @@ pub struct TraceSpan {
 }
 
 fn build_trace_payload(span: TraceSpan, service_name: &str) -> String {
+    let mut attributes = vec![string_attr("http.request.method", span.method)];
+    if safe_low_cardinality_name(&span.vhost) {
+        attributes.push(string_attr("fluxheim.vhost", span.vhost));
+    }
+    attributes.push(bool_attr("error", span.error));
+    if let Some(size) = span.request_body_bytes {
+        attributes.push(int_attr("http.request.body.size", size));
+    }
+    if let Some(size) = span.response_body_bytes {
+        attributes.push(int_attr("http.response.body.size", size));
+    }
     let mut span_json = json!({
         "traceId": span.trace_id,
         "spanId": span.span_id,
@@ -111,13 +122,7 @@ fn build_trace_payload(span: TraceSpan, service_name: &str) -> String {
         "kind": if span.client { "SPAN_KIND_CLIENT" } else { "SPAN_KIND_SERVER" },
         "startTimeUnixNano": span.start_time_unix_nanos.to_string(),
         "endTimeUnixNano": span.end_time_unix_nanos.to_string(),
-        "attributes": [
-            string_attr("http.request.method", span.method),
-            string_attr("fluxheim.vhost", span.vhost),
-            bool_attr("error", span.error),
-            int_attr("http.request.body.size", span.request_body_bytes),
-            int_attr("http.response.body.size", span.response_body_bytes),
-        ],
+        "attributes": attributes,
         "status": {
             "code": if span.error { "STATUS_CODE_ERROR" } else { "STATUS_CODE_OK" }
         }
@@ -143,6 +148,7 @@ fn build_trace_payload(span: TraceSpan, service_name: &str) -> String {
         attributes.push(int_attr("http.response.status_code", status_code as u64));
     }
     if let Some(route) = span.route
+        && safe_low_cardinality_name(&route)
         && let Some(attributes) = span_json
             .as_object_mut()
             .and_then(|object| object.get_mut("attributes"))
@@ -333,8 +339,8 @@ mod tests {
                 error: false,
                 start_time_unix_nanos: 1,
                 end_time_unix_nanos: 2,
-                request_body_bytes: 0,
-                response_body_bytes: 42,
+                request_body_bytes: Some(0),
+                response_body_bytes: Some(42),
                 load_balancer_upstream_alias: Some("origin-a".to_owned()),
                 load_balancer_retries: Some(2),
                 cache_phase: Some("hit".to_owned()),
@@ -381,14 +387,14 @@ mod tests {
                 parent_span_id: None,
                 name: "HTTP GET".to_owned(),
                 method: "GET".to_owned(),
-                vhost: "example.test".to_owned(),
-                route: Some("root".to_owned()),
+                vhost: String::new(),
+                route: Some("secret-canary/path".to_owned()),
                 status_code: Some(200),
                 error: false,
                 start_time_unix_nanos: 1,
                 end_time_unix_nanos: 2,
-                request_body_bytes: 0,
-                response_body_bytes: 42,
+                request_body_bytes: None,
+                response_body_bytes: None,
                 load_balancer_upstream_alias: Some(
                     "http://secret-canary:password@10.0.0.5:8080".to_owned(),
                 ),
@@ -406,6 +412,9 @@ mod tests {
         assert!(!payload.contains("http://10.0.0.5:8080"));
         assert!(!payload.contains("secret-canary"));
         assert!(!payload.contains("password"));
+        assert!(!payload.contains("fluxheim.vhost"));
+        assert!(!payload.contains("fluxheim.route"));
+        assert!(!payload.contains("body.size"));
         assert!(!payload.contains(r#""key":"fluxheim.load_balancer.upstream""#));
         assert!(payload.contains(r#""key":"fluxheim.load_balancer.retries""#));
     }

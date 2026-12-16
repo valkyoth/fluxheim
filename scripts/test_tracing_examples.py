@@ -4,7 +4,7 @@ import re
 import tomllib
 import unittest
 
-from smoke_tracing_examples import EXAMPLE, MISSING_ATTRIBUTES, ROOT, check_native_attributes, prepare_endpoints, spans
+from smoke_tracing_examples import EXAMPLE, UNUSED_ATTRIBUTES, ROOT, check_native_attributes, prepare_endpoints, spans
 
 
 class TracingGuideTests(unittest.TestCase):
@@ -44,10 +44,16 @@ class TracingGuideTests(unittest.TestCase):
                     count += 1
         self.assertEqual(count, 11)
 
-    def test_native_attribute_characterization_cannot_silently_become_stale(self):
-        span = {"name": "HTTP request", "attributes": [{"key": "fluxheim.vhost", "value": {"stringValue": ""}}]}
+    def test_only_selected_resource_and_upstream_are_present(self):
+        span = {"name": "HTTP request", "attributes": [
+            {"key": key, "value": {"stringValue": value}} for key, value in (
+                ("fluxheim.vhost", "tracing-guide"), ("fluxheim.route", "application"),
+                ("fluxheim.load_balancer.upstream", "origin-a"))]}
         check_native_attributes(span)
-        for name in MISSING_ATTRIBUTES:
+        for field in span["attributes"]:
+            with self.assertRaises(AssertionError):
+                check_native_attributes({**span, "attributes": [a for a in span["attributes"] if a != field]})
+        for name in UNUSED_ATTRIBUTES:
             with self.assertRaises(AssertionError):
                 check_native_attributes({**span, "attributes": span["attributes"] + [{"key": name, "value": {}}]})
         self.assertEqual(spans([{"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}]), [span])

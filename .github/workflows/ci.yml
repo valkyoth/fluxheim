@@ -342,7 +342,8 @@ jobs:
           target/correlation-venv/bin/python -m pip install -r scripts/request_correlation_requirements.txt
           target/correlation-venv/bin/python scripts/test_request_correlation_command.py
           cargo test --locked -p fluxheim-server --features otel-otlp,php-fpm native_request_telemetry
-          cargo build --locked --no-default-features --features profile-observability,php-fpm --bin fluxheim
+          cargo build --locked --no-default-features --features profile-observability,load-balancer,compression-gzip,php-fpm --bin fluxheim
+          python3 scripts/smoke_trace_modules.py --binary target/debug/fluxheim
           target/correlation-venv/bin/python scripts/smoke_request_correlation.py --binary target/debug/fluxheim
           target/correlation-venv/bin/python scripts/smoke_php_diagnostics.py
           cargo test --locked -p fluxheim-observability --all-features otlp_
@@ -670,7 +671,8 @@ jobs:
           target/correlation-venv/bin/python -m pip install -r scripts/request_correlation_requirements.txt
           target/correlation-venv/bin/python scripts/test_request_correlation_command.py
           cargo test --locked -p fluxheim-server --features otel-otlp,php-fpm native_request_telemetry
-          cargo build --locked --no-default-features --features profile-observability,php-fpm --bin fluxheim
+          cargo build --locked --no-default-features --features profile-observability,load-balancer,compression-gzip,php-fpm --bin fluxheim
+          python3 scripts/smoke_trace_modules.py --binary target/debug/fluxheim
           target/correlation-venv/bin/python scripts/smoke_request_correlation.py --binary target/debug/fluxheim
           target/correlation-venv/bin/python scripts/smoke_php_diagnostics.py
           cargo test --locked -p fluxheim-observability --all-features otlp_
@@ -833,7 +835,8 @@ jobs:
           target/correlation-venv/Scripts/python.exe -m pip install -r scripts/request_correlation_requirements.txt
           target/correlation-venv/Scripts/python.exe scripts/test_request_correlation_command.py
           cargo test --locked -p fluxheim-server --features otel-otlp,php-fpm native_request_telemetry
-          cargo build --locked --no-default-features --features profile-observability,php-fpm --bin fluxheim
+          cargo build --locked --no-default-features --features profile-observability,load-balancer,compression-gzip,php-fpm --bin fluxheim
+          python scripts/smoke_trace_modules.py --binary target/debug/fluxheim.exe
           target/correlation-venv/Scripts/python.exe scripts/smoke_request_correlation.py --binary target/debug/fluxheim.exe
           target/correlation-venv/Scripts/python.exe scripts/smoke_php_diagnostics.py
           cargo test --locked -p fluxheim-observability --all-features otlp_

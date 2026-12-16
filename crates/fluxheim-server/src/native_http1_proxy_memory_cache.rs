@@ -230,6 +230,10 @@ impl NativeProxyMemoryCache {
         operation: &'static str,
         duration: Duration,
     ) {
+        #[cfg(feature = "otel-otlp")]
+        if operation == "lookup" {
+            crate::native_request_telemetry::fields::lookup(duration);
+        }
         record_native_cache_operation_duration(
             &self.metrics_vhost,
             self.metrics_route.as_deref(),

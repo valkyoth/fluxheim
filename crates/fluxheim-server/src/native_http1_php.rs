@@ -111,6 +111,8 @@ pub(crate) async fn native_php_execute_fpm(
                 .await
             }),
             |_| None,
+            #[cfg(feature = "otel-otlp")]
+            crate::native_request_telemetry::fields::Target::FastCgi,
         )
         .await
         .inspect_err(|error| {

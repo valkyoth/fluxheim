@@ -197,8 +197,9 @@ checks likewise do not inherit the request's local correlation scope.
 ## Data Boundaries
 
 Access events contain finite method/outcome, status, duration, successful body
-bytes, attempt count and bounded IDs. Native spans contain bounded essentials
-and parentage, not complete module timing or route/vhost labels yet.
+bytes, attempt count and bounded IDs. Native spans describe the configured
+resources selected and the work that ran for this request. A cache hit, for
+example, normally has no origin alias or upstream child span.
 
 Spans do not collect raw paths/URLs, queries, client IPs, cookies, authorization,
 bodies or arbitrary errors. Access logging can independently add configured
@@ -214,17 +215,24 @@ not populate spans. See [choose access details](logging.md#choose-access-details
 | Method and status | Finite method bucket and optional HTTP status; missing status is not guessed success |
 | Error/status | HTTP 5xx or transport failure marks error; HTTP 4xx is not automatically a span error |
 | Timestamps | Unix nanoseconds, end clamped not to precede start. Metrics use separate monotonic durations. |
-| Body sizes | Request body length; successful server response body bytes. Attempt response bytes are currently zero, not measured transfer size. |
+| `http.request.body.size`, `http.response.body.size` | Server only, in bytes. Received request body when known (not streaming gRPC); response body on completed writes, excluding upgrades. Not wire bytes or a count of upstream traffic. |
 | Attempt number | Present on client attempts; incremented for request-scoped retries |
 | `service.name`, `service.version` | Configured exporter identity and compiled crate version |
-| `fluxheim.vhost` | Currently empty, not the configured vhost name |
-| Route, cache phase/timings, load-balancer alias/retries, compression and PHP annotations | Serializer supports optional fields but the native producer does not populate them |
+| `fluxheim.vhost`, `fluxheim.route` | Configured names at selection, not the Host header or a path. No route field on a vhost fallback. |
+| `fluxheim.load_balancer.upstream` | Configured alias for this origin attempt, or the last origin on the server span. A direct proxy may also have an alias. |
+| `fluxheim.load_balancer.retries` | Pool selection retry index, starting at 0. Server shows the last observed index. A connection replay can create another attempt without another pool selection. |
+| `fluxheim.cache.phase` | Server response status: `hit`, `miss`, `bypass`, `revalidated`, `expired`, `stale`, `stale-updating` or `peer-hit`. A client-requested refresh can also report `revalidated`; the child status tells you whether the origin returned 304. |
+| `fluxheim.cache.lookup.duration_ms`, `fluxheim.cache.lock_wait.duration_ms` | Server totals in milliseconds, including fractional milliseconds, for measured lookups and fill-lock waits respectively. No wait field unless this request waited. |
+| `fluxheim.compression.encoding` | Server only, when Fluxheim encoded the response and that encoding remains on it. Passing through precompressed content does not qualify. |
+| `fluxheim.php.runtime`, `fluxheim.php.outcome` | `php-fpm` with handler result `response`, `error` or `timeout`. FastCGI children describe transport only: `transport_ok`, `transport_error` or `cancelled`. A response is not necessarily a 2xx. |
 
-**Current limitation:** native module/resource enrichment is incomplete.
-Do not build per-vhost or cache-latency dashboards from serializer-only fields.
-Earlier reference text promising them was incorrect. The queued correction must
-use bounded configured identities and measured module data, not raw Host values,
-URLs or guessed timings. This is separate from access-log controls.
+Names and aliases must be 1 to 64 ASCII letters, digits, dots, underscores or
+hyphens to appear. Choose non-sensitive configured names. They can reach the
+exporter even when log context is off. Unavailable fields are **absent**, not
+zero, empty strings or labels derived from the request. When updating a query,
+allow for older spans with an empty vhost or placeholder attempt sizes. These
+are span attributes, not additional Prometheus labels.
+
 Database queries, application stack frames and PHP-internal spans require
 application instrumentation; Fluxheim is not an injected application APM agent.
 
@@ -236,25 +244,26 @@ application instrumentation; Fluxheim is not an injected application APM agent.
 | Parent or request ID replaced | Direct-peer trust, duplicates and bounded syntax; forwarded client IP cannot confer trust. |
 | Export works but log IDs absent | `log_trace_id`, access/filter policy and dispatcher health; span export does not depend on log admission. |
 | Accepted counter rises but backend empty | Accepted means queued. Check success/partial/failed/dropped counters and backend time range/service filter. |
-| Missing module/resource fields | Current native limitations above; no configuration switch populates these fields. |
+| Missing module/resource fields | Check the selected handler, name format and span kind. Work that did not run has no measurement. |
 | Token or CA change has no effect | Restart/upgrade; file replacement is not exporter reload. |
 
 ## Live Verification
 
 The standard-library guide smoke runs the actual example with an HTTP origin
 and JSON collector, including trust/sampling, disabled tracing/export, log-ID
-suppression and the native attribute gap:
+suppression and configured identity:
 
 ```sh
 python3 scripts/smoke_tracing_examples.py --binary target/debug/fluxheim
 ```
 
-For broader HTTP/2, FastCGI and cancellation coverage:
+For retries, cache fills and refreshes, gzip, HTTP/2, FastCGI and cancellation:
 
 ```sh
 python3 -m venv target/correlation-venv
 target/correlation-venv/bin/python -m pip install -r scripts/request_correlation_requirements.txt
-cargo build --locked --no-default-features --features profile-observability,php-fpm --bin fluxheim
+cargo build --locked --no-default-features --features profile-observability,load-balancer,compression-gzip,php-fpm --bin fluxheim
+python3 scripts/smoke_trace_modules.py --binary target/debug/fluxheim
 target/correlation-venv/bin/python scripts/smoke_request_correlation.py --binary target/debug/fluxheim
 ```
 

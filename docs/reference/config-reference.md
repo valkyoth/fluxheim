@@ -1083,10 +1083,10 @@ trust and sampling, and [export policy](../guides/otlp-export.md) for failure se
 `tracing.otlp.tls_ca_cert_path` can point at a PEM CA bundle for private PKI
 collectors; when omitted, the bundled WebPKI roots are used. HTTP is accepted
 only for numeric loopback addresses; HTTPS is required for private/remote
-addresses and DNS names, including `localhost`. Native spans do not populate
-optional cache, load-balancer, compression, PHP or route attributes, and
-`fluxheim.vhost` is currently empty. Serializer support is not runtime producer
-support. No raw paths, upstream URLs, queries, cookies
+addresses and DNS names, including `localhost`. Sampled native spans can include
+bounded configured vhost, route and origin aliases plus observed cache, retry,
+compression and PHP fields independently of access-log settings. Unavailable
+measurements are omitted. No raw paths, upstream URLs, queries, cookies
 or header values are captured in these spans. See the tracing guide for the
 exact field and option inventory. `otel-tracing` and `otel-otlp` are incompatible
 with `privacy-mode`. Any tracing configuration change requires process upgrade;

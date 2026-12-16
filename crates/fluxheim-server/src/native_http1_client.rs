@@ -43,6 +43,8 @@ pub(crate) enum NativeNegotiatedHttpProtocol {
 
 #[derive(Clone)]
 pub struct NativeHttp1Upstream {
+    #[cfg(feature = "otel-otlp")]
+    pub(crate) trace_target: crate::native_request_telemetry::fields::Target,
     authority: String,
     protocol: NativeUpstreamHttpProtocol,
     h2c_upgrade: bool,
@@ -184,6 +186,10 @@ impl NativeHttp1Upstream {
     }
 
     pub fn with_authority(mut self, authority: impl Into<String>) -> Self {
+        #[cfg(feature = "otel-otlp")]
+        {
+            self.trace_target = Default::default();
+        }
         self.authority = authority.into();
         self.reset_transport_pools();
         self
@@ -200,36 +206,13 @@ impl NativeHttp1Upstream {
     }
 
     pub fn new(authority: impl Into<String>) -> Self {
-        let policy = DownstreamHttp1Policy::default();
-        Self {
-            authority: authority.into(),
-            protocol: NativeUpstreamHttpProtocol::Http1,
-            h2c_upgrade: false,
-            transport_replay: true,
-            http2_policy: DownstreamHttp2Policy::default(),
-            total_connection_timeout: None,
-            connect_timeout: Duration::from_secs(5),
-            read_timeout: Duration::from_secs(30),
-            write_timeout: Duration::from_secs(30),
-            recv_buffer_size: None,
-            dscp: None,
-            tcp_keepalive: None,
-            tcp_user_timeout: None,
-            http2_keepalive_interval: None,
-            max_head_bytes: policy.max_head_bytes(),
-            max_body_bytes: policy.max_body_bytes(),
-            proxy_protocol: UpstreamProxyProtocol::Off,
-            #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
-            tls: None,
-            pool: Arc::new(NativeHttp1Pool::default()),
-            http2_pool: Arc::new(NativeHttp2Pool::new(
-                DownstreamHttp2Policy::default().max_concurrent_streams(),
-            )),
-        }
+        Self::from_policy(authority, DownstreamHttp1Policy::default())
     }
 
     pub fn from_policy(authority: impl Into<String>, policy: DownstreamHttp1Policy) -> Self {
         Self {
+            #[cfg(feature = "otel-otlp")]
+            trace_target: Default::default(),
             authority: authority.into(),
             protocol: NativeUpstreamHttpProtocol::Http1,
             h2c_upgrade: false,

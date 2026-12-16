@@ -398,12 +398,19 @@ impl NativeHttp1Proxy {
         let upstreams = configured_native_upstreams(proxy).unwrap_or_default();
         let mut native_upstreams = Vec::with_capacity(upstreams.len());
         for upstream in upstreams {
-            native_upstreams.push(native_upstream_from_proxy_config(
-                upstream,
-                proxy,
-                policy,
-                pool_max_idle,
-            )?);
+            let transport =
+                native_upstream_from_proxy_config(upstream, proxy, policy, pool_max_idle)?;
+            #[cfg(feature = "otel-otlp")]
+            let transport = {
+                let mut transport = transport;
+                let alias = proxy.upstream_aliases.get(native_upstreams.len());
+                transport.trace_target = crate::native_request_telemetry::fields::Target::origin(
+                    alias.map(String::as_str),
+                    None,
+                );
+                transport
+            };
+            native_upstreams.push(transport);
         }
         #[cfg(feature = "load-balancer")]
         let template = native_load_balancer_enabled

@@ -436,6 +436,14 @@ allow_private_tcp_upstreams = true
                             assert len(matched) == 1
                             assert matched[0]["traceId"] == correlation["trace_id"] == PARENT[3:35]
                             assert matched[0]["parentSpanId"] == PARENT[36:52]
+                            attrs = {a["key"]: a["value"] for a in matched[0]["attributes"]}
+                            assert attrs["fluxheim.vhost"]["stringValue"] == event["access_context"]["vhost"]
+                            assert "fluxheim.route" not in attrs
+                            if i % 3 == 2:
+                                assert attrs["fluxheim.php.runtime"]["stringValue"] == "php-fpm"
+                                assert attrs["fluxheim.php.outcome"]["stringValue"] == "response"
+                            else:
+                                assert "fluxheim.php.runtime" not in attrs and "fluxheim.php.outcome" not in attrs
                     for event in events:
                         if event["correlation"]["request_id"].startswith("fh-"):
                             assert event["correlation"]["trace_id"] != PARENT[3:35]
@@ -452,6 +460,10 @@ allow_private_tcp_upstreams = true
                         event = by_id[params["HTTP_X_REQUEST_ID"]]
                         child = next(span for span in trace_spans if span["spanId"] == params["HTTP_TRACEPARENT"][36:52])
                         assert child["parentSpanId"] == event["correlation"]["span_id"]
+                        attrs = {a["key"]: a["value"] for a in child["attributes"]}
+                        assert attrs["fluxheim.php.runtime"]["stringValue"] == "php-fpm"
+                        assert attrs["fluxheim.php.outcome"]["stringValue"] == "transport_ok"
+                        assert "http.response.body.size" not in attrs and "http.request.body.size" not in attrs
                     assert CANARY not in json.dumps(events) + json.dumps(collector.payloads)
                     status_code, status_body = admin_request(admin, "/_fluxheim/status", "correlation-test-secret")
                     assert status_code == 200

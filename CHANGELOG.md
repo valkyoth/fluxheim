@@ -11,6 +11,11 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Sampled OTLP spans now include bounded configured vhost, route and upstream
+  names, plus observed retries, cache timings, compression and PHP results.
+  Keep secrets out of configured names. Unknown sizes and identities are
+  omitted rather than represented as zero or an empty name.
+
 - Native access logs can include bounded route, vhost, matched path pattern,
   client IP family, upstream alias and cache phase with `include_context = true`.
   Actual IP and query-free path each require another explicit opt-in. Existing

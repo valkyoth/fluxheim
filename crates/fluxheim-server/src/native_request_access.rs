@@ -48,6 +48,8 @@ fn update(f: impl FnOnce(&AccessLoggingConfig, &mut AccessContext)) {
 }
 
 pub(crate) fn selection(vhost: &str, route: Option<&NativeHttp1RouteProxyRoute>, path: &str) {
+    #[cfg(feature = "otel-otlp")]
+    super::fields::selection(vhost, route.map(|route| route.name.as_str()));
     update(|config, fields| {
         if config.include_host {
             fields.set_vhost(vhost);

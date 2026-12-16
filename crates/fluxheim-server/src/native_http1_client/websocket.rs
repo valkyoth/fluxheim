@@ -93,6 +93,8 @@ impl NativeHttp1Upstream {
                     Handshake::Rejected(response) => response.status(),
                 })
             },
+            #[cfg(feature = "otel-otlp")]
+            self.trace_target.clone(),
         )
         .await;
         let deadline = policy

@@ -79,9 +79,18 @@ impl NativeHttp1StaticWeb {
                 None,
             );
         }
-        if !request_cache_revalidation_requested(request, &cache.config)
-            && let Some(hit) = cache.get(&key)
-        {
+        let revalidate = request_cache_revalidation_requested(request, &cache.config);
+        let cached = if revalidate {
+            None
+        } else {
+            #[cfg(feature = "otel-otlp")]
+            let started = std::time::Instant::now();
+            let hit = cache.get(&key);
+            #[cfg(feature = "otel-otlp")]
+            crate::native_request_telemetry::fields::lookup(started.elapsed());
+            hit
+        };
+        if let Some(hit) = cached {
             if file.check_unchanged().is_err() {
                 return NativeHttp1Response::new(500, "Internal Server Error", b"internal error\n")
                     .close_connection();
@@ -96,11 +105,7 @@ impl NativeHttp1StaticWeb {
         }
 
         let response = self.file_response(request, file);
-        let cache_status = if request_cache_revalidation_requested(request, &cache.config) {
-            "REVALIDATED"
-        } else {
-            "MISS"
-        };
+        let cache_status = if revalidate { "REVALIDATED" } else { "MISS" };
         match cache.store(&key, &response) {
             Ok(()) => with_native_cache_status(response, &cache.config, cache_status, None, None),
             Err(reason) => {

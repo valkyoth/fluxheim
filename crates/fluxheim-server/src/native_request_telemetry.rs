@@ -13,6 +13,9 @@ use fluxheim_observability::operational::metrics::{Measurement, record};
 
 #[path = "native_request_access.rs"]
 pub(crate) mod access;
+#[cfg(feature = "otel-otlp")]
+#[path = "native_trace_fields.rs"]
+pub(crate) mod fields;
 
 tokio::task_local! {
     static CURRENT: Arc<RequestContext>;
@@ -116,7 +119,14 @@ impl RequestTelemetry {
                 request_id,
                 trace,
                 method: Method::from_request(&request.method),
-                request_bytes: request.body.received_len() as u64,
+                #[cfg(feature = "otel-otlp")]
+                request_bytes: request
+                    .body
+                    .grpc
+                    .is_none()
+                    .then(|| request.body.received_len() as u64),
+                #[cfg(feature = "otel-otlp")]
+                fields: fields::Fields::sampled(trace, self.exporter.is_some()),
                 access: access::AccessLog::new(&self.access),
                 policy: CapturePolicy {
                     include_resource: self.access.include_context,
@@ -150,7 +160,10 @@ struct RequestContext {
     request_id: Option<String>,
     trace: Option<TraceContext>,
     method: Method,
-    request_bytes: u64,
+    #[cfg(feature = "otel-otlp")]
+    request_bytes: Option<u64>,
+    #[cfg(feature = "otel-otlp")]
+    fields: Option<Box<std::sync::Mutex<fields::Fields>>>,
     policy: CapturePolicy,
     access: Option<Box<access::AccessLog>>,
     attempts: AtomicU32,
@@ -229,6 +242,12 @@ impl Completion {
     }
 
     pub(crate) fn attach(self, mut response: NativeHttp1Response) -> NativeHttp1Response {
+        #[cfg(feature = "otel-otlp")]
+        if let Some(fields) = &self.0.context.fields
+            && let Ok(mut fields) = fields.lock()
+        {
+            fields.response(&response);
+        }
         if let Some(log) = &self.0.context.access
             && let Some(status) = response.cache_status()
         {
@@ -281,10 +300,11 @@ impl CompletionState {
                 bytes,
                 !matches!(outcome, AccessOutcome::Completed),
                 self.timestamp,
+                None,
             ));
         }
         #[cfg(not(feature = "otel-otlp"))]
-        let _ = (context.request_bytes, self.timestamp);
+        let _ = self.timestamp;
     }
 }
 
@@ -295,58 +315,40 @@ impl Drop for CompletionState {
 }
 
 #[cfg(feature = "otel-otlp")]
-fn request_span(
-    context: &RequestContext,
-    trace: TraceContext,
-    status: Option<u16>,
-    bytes: u64,
-    error: bool,
-    start: u128,
-) -> fluxheim_observability::TraceSpan {
-    fluxheim_observability::TraceSpan {
-        trace_id: trace.trace_id_hex(),
-        span_id: trace.span_id_hex(),
-        parent_span_id: trace.parent_span_id_hex(),
-        name: "HTTP request".to_owned(),
-        method: format!("{:?}", context.method),
-        vhost: String::new(),
-        route: None,
-        status_code: status,
-        error: error || status.is_some_and(|status| status >= 500),
-        start_time_unix_nanos: start,
-        end_time_unix_nanos: fluxheim_observability::unix_time_nanos().max(start),
-        request_body_bytes: context.request_bytes,
-        response_body_bytes: bytes,
-        load_balancer_upstream_alias: None,
-        load_balancer_retries: None,
-        cache_phase: None,
-        cache_lookup_duration_ms: None,
-        cache_lock_wait_duration_ms: None,
-        compression_encoding: None,
-        php_runtime: None,
-        php_outcome: None,
-        client: false,
-        attempt: None,
-    }
-}
+use fields::request_span;
 
 /// One transport attempt, including connection acquisition. Explicit safe retries
 /// finish the previous child before generating another; no request completion here.
 pub(crate) async fn upstream_attempt(
     future: impl Future<Output = Result<NativeHttp1Response, crate::NativeHttp1Error>>,
+    #[cfg(feature = "otel-otlp")] target: fields::Target,
 ) -> Result<NativeHttp1Response, crate::NativeHttp1Error> {
-    transport_attempt(future, |response| Some(response.status())).await
+    transport_attempt(
+        future,
+        |response| Some(response.status()),
+        #[cfg(feature = "otel-otlp")]
+        target,
+    )
+    .await
 }
 
 pub(crate) async fn transport_attempt<T, E>(
     future: impl Future<Output = Result<T, E>>,
     status: impl FnOnce(&T) -> Option<u16>,
+    #[cfg(feature = "otel-otlp")] target: fields::Target,
 ) -> Result<T, E> {
     let Ok(context) = CURRENT.try_with(Arc::clone) else {
         return future.await;
     };
+    #[cfg(feature = "otel-otlp")]
+    fields::selected(&target);
+    let attempt = Attempt::new(
+        context,
+        #[cfg(feature = "otel-otlp")]
+        target,
+    );
     ATTEMPT
-        .scope(std::cell::RefCell::new(Attempt::new(context)), async {
+        .scope(std::cell::RefCell::new(attempt), async {
             let result = future.await;
             ATTEMPT.with(|attempt| {
                 attempt
@@ -362,7 +364,11 @@ pub(crate) fn retry_attempt() {
     let _ = ATTEMPT.try_with(|attempt| {
         let mut attempt = attempt.borrow_mut();
         attempt.finish(None, true);
-        *attempt = Attempt::new(attempt.context.clone());
+        *attempt = Attempt::new(
+            attempt.context.clone(),
+            #[cfg(feature = "otel-otlp")]
+            attempt.target.clone(),
+        );
     });
 }
 
@@ -374,6 +380,8 @@ pub(crate) fn attempt_traceparent() -> Option<String> {
 }
 
 struct Attempt {
+    #[cfg(feature = "otel-otlp")]
+    target: fields::Target,
     context: Arc<RequestContext>,
     trace: Option<TraceContext>,
     start: u128,
@@ -383,7 +391,10 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn new(context: Arc<RequestContext>) -> Self {
+    fn new(
+        context: Arc<RequestContext>,
+        #[cfg(feature = "otel-otlp")] target: fields::Target,
+    ) -> Self {
         record(Measurement::AttemptStarted);
         let number = context
             .attempts
@@ -393,6 +404,8 @@ impl Attempt {
             .unwrap_or_else(|n| n)
             .saturating_add(1);
         Self {
+            #[cfg(feature = "otel-otlp")]
+            target,
             trace: context.trace.and_then(TraceContext::child),
             context,
             start: fluxheim_observability::unix_time_nanos(),
@@ -420,10 +433,16 @@ impl Attempt {
         if let Some(exporter) = &self.context.exporter
             && let Some(trace) = self.trace.filter(|trace| trace.sampled())
         {
-            let mut span = request_span(&self.context, trace, status, 0, error, self.start);
-            span.name = "Upstream attempt".to_owned();
-            span.client = true;
-            span.attempt = Some(self.number);
+            let mut span = request_span(
+                &self.context,
+                trace,
+                status,
+                0,
+                error,
+                self.start,
+                Some(self.number),
+            );
+            self.target.attempt(&mut span, cancelled);
             exporter.try_export(span);
         }
         #[cfg(not(feature = "otel-otlp"))]
