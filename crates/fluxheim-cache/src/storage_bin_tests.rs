@@ -274,6 +274,43 @@ fn storage_bin_free_map_allocates_and_reuses_ranges() {
 }
 
 #[test]
+fn sparse_bin_recovery_counts_and_reclaims_gaps_without_enumerating_ids() {
+    let mut layout = StorageBinLayoutPlan::from_disk_plan(&storage_bin_plan()).unwrap();
+    let high = 1_u64 << 40;
+    layout.max_size_bytes = ByteSize::from_bytes(high * 32 + 8);
+    let tail = StorageBinObjectLocation {
+        bin_id: high,
+        offset: 0,
+        len: 8,
+    };
+    let entry = StorageBinIndexEntry {
+        location: tail,
+        combined_key: "tail".into(),
+        accessed: SystemTime::UNIX_EPOCH,
+    };
+    let mut map = StorageBinFreeMap::from_occupied(&layout, &[entry]).unwrap();
+    assert_eq!(map.allocated_size_bytes(), high * 32 + 8);
+    assert_eq!(map.free_size_bytes(), high * 32);
+    assert_eq!(map.free_range_count(), high);
+    assert_eq!(
+        map.free_ranges(high - 1),
+        &[StorageBinFreeRange { offset: 0, len: 32 }]
+    );
+    assert!(map.free_ranges(high).is_empty());
+    assert!(map.allocate(33).unwrap().is_none());
+    let first = map.allocate(32).unwrap().unwrap();
+    assert_eq!(first.bin_id, 0);
+    assert_eq!(map.free_range_count(), high - 1);
+    map.release(tail).unwrap();
+    assert_eq!(map.reclaim_free_tail_bins(), vec![high]);
+    assert_eq!(map.bin_files(), 1);
+    assert_eq!(map.free_size_bytes(), 0);
+    map.release(first).unwrap();
+    assert_eq!(map.reclaim_free_tail_bins(), vec![0]);
+    assert_eq!(map.allocated_size_bytes(), 0);
+}
+
+#[test]
 fn storage_bin_free_map_rebuilds_from_occupied_entries() {
     let layout = StorageBinLayoutPlan::from_disk_plan(&storage_bin_plan()).unwrap();
     let entries = vec![StorageBinIndexEntry {

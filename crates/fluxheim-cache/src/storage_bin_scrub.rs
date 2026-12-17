@@ -1,6 +1,4 @@
-use super::{
-    StorageBinFileSet, StorageBinFreeMap, StorageBinIndexBudget, StorageBinObjectLocation,
-};
+use super::{StorageBinFileSet, StorageBinFreeMap, StorageBinIndexBudget};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -33,9 +31,9 @@ impl StorageBinFileSet {
                 return Ok(());
             }
             let id = u64::from_str_radix(hex, 16).map_err(io::Error::other)?;
-            let Some(capacity) = map.bin_capacity(id) else {
+            if map.bin_capacity(id).is_none() {
                 return Ok(());
-            };
+            }
             let _permit = self.admission.reserve(id, true)?;
             let mut file = self.safe_bin_path(id, false)?.open_read_write_file()?;
             let len = file.metadata()?.len();
@@ -59,14 +57,8 @@ impl StorageBinFileSet {
             if cleared {
                 file.sync_data()?;
             }
-            // from_occupied only builds free lists for bins with rows.
-            // Higher IDs are already available through sequential allocation.
-            if cursor == 0 && id < map.bin_files() {
-                map.release(StorageBinObjectLocation {
-                    bin_id: id,
-                    offset: 0,
-                    len: capacity,
-                })?;
+            if cursor == 0 {
+                map.materialize_gap_bin(id);
             }
             Ok(())
         };
@@ -137,7 +129,81 @@ fn clear_portable(file: &mut File, offset: u64, len: u64) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage_bin::{StorageBinIndexEntry, handles_tests::fixture};
+    use crate::storage_bin::{
+        StorageBinIndexEntry, StorageBinObjectLocation, handles_tests::fixture,
+    };
+
+    #[test]
+    fn recovery_reuses_missing_bins_without_touching_live_neighbors() {
+        let (_root, files) = fixture(2);
+        let mut rows = Vec::new();
+        for id in [0, 3] {
+            let location = StorageBinObjectLocation {
+                bin_id: id,
+                offset: 0,
+                len: 4096,
+            };
+            files.write_object(location, &[7; 4096]).unwrap();
+            rows.push(StorageBinIndexEntry {
+                location,
+                combined_key: id.to_string(),
+                accessed: std::time::SystemTime::UNIX_EPOCH,
+            });
+        }
+        let recovered = StorageBinFileSet::from_occupied(files.layout.clone(), &rows).unwrap();
+        let stats = recovered.allocation_stats().unwrap();
+        assert_eq!(stats.allocated_size_bytes, 4 * 4096);
+        assert_eq!(stats.free_size_bytes, 2 * 4096);
+        assert_eq!(stats.free_range_count, 2);
+        assert_eq!(stats.largest_free_range_bytes, 4096);
+        assert!(!files.layout.bin_path(1).exists());
+        let first = recovered.store_object(&[4; 2048]).unwrap().unwrap();
+        assert_eq!((first.bin_id, first.offset), (1, 0));
+        let next = recovered.store_object(&[5; 4096]).unwrap().unwrap();
+        assert_eq!(next.bin_id, 2);
+        let last = recovered.store_object(&[6; 2048]).unwrap().unwrap();
+        assert_eq!((last.bin_id, last.offset), (1, 2048));
+        assert_eq!(recovered.allocation_stats().unwrap().free_size_bytes, 0);
+        for row in rows {
+            assert_eq!(recovered.read_object(row.location).unwrap(), [7; 4096]);
+        }
+    }
+
+    #[test]
+    fn recovery_tracks_an_orphan_between_missing_bins_exactly_once() {
+        let (_root, files) = fixture(2);
+        let tail = StorageBinObjectLocation {
+            bin_id: 3,
+            offset: 0,
+            len: 4096,
+        };
+        files.write_object(tail, &[7; 4096]).unwrap();
+        files
+            .write_object(StorageBinObjectLocation { bin_id: 1, ..tail }, &[8; 4096])
+            .unwrap();
+        let row = StorageBinIndexEntry {
+            location: tail,
+            combined_key: "tail".into(),
+            accessed: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let recovered = StorageBinFileSet::from_occupied(files.layout.clone(), &[row]).unwrap();
+        assert_eq!(
+            recovered.allocation_stats().unwrap().free_size_bytes,
+            3 * 4096
+        );
+        assert_eq!(std::fs::read(files.layout.bin_path(1)).unwrap(), [0; 4096]);
+        assert_eq!(
+            recovered.store_object(&[4; 4096]).unwrap().unwrap().bin_id,
+            0
+        );
+        recovered.clear_and_release(tail).unwrap();
+        assert_eq!(recovered.allocation_stats().unwrap().bin_files, 1);
+        assert!(!files.layout.bin_path(1).exists());
+        assert_eq!(
+            recovered.store_object(&[5; 4096]).unwrap().unwrap().bin_id,
+            1
+        );
+    }
 
     #[test]
     fn recovery_scrubs_gaps_and_unindexed_bins_preserving_live_bytes() {

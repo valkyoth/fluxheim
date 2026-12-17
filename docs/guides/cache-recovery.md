@@ -158,10 +158,24 @@ Recovery validates the index for overlapping ranges before clearing anything.
 It visits existing bin files and clears unindexed ranges, including any
 purged ranges still waiting for a reader when the process stopped. **A
 missing or empty index makes the entire contents of those bins disposable.**
-Recovery also clears invalid indexed objects. It never needs a complete
-copy of a bin in memory. Allow extra startup time for large bins, especially
-on filesystems without hole punching. If clearing or syncing fails, correct
-the storage problem before retrying. Do not delete the index to bypass it.
+Recovery also clears invalid indexed objects. A bin with neither an index
+row nor a file below the highest indexed bin is available for reuse. Fluxheim
+creates the file only when it needs to write there. The reported bin count
+is a logical high-water mark, not a count of files on disk.
+
+Keep the bin directory private. A hard-linked bin, unsafe permissions, a
+bin larger than the configured bin size, or more than 1,000,000 directory
+entries (including unrelated files) can stop recovery for the entire root.
+Exclude the cache from hard-link backups. If you need a copy, stop the
+writer and make an independent copy. Correct storage errors before retrying;
+do not delete the index to bypass them.
+
+Without Linux hole punching, recovery reads every unindexed range up to
+each existing file's end in bounded blocks, skipping writes for all-zero
+blocks. Measure restart time on representative storage before setting a
+startup deadline. Clearing does not erase snapshots or old device blocks.
+For sensitive data, enable [disk encryption](cache-backends.md#encryption-and-network-boundaries)
+from the first fill and manage keys and backups separately.
 
 The layout manifest binds all four fields:
 

@@ -12,18 +12,25 @@ pub struct StorageBinFreeRange {
 
 #[derive(Debug, Clone)]
 pub struct StorageBinFreeMap {
-    bin_size_bytes: u64,
+    whole_bin: StorageBinFreeRange,
     max_size_bytes: u64,
     next_bin_id: u64,
+    // Half-open runs below the highest indexed bin. Only the last bin
+    // can be short, so every ID in a gap has full capacity.
+    gaps: BTreeMap<u64, u64>,
     free: BTreeMap<u64, Vec<StorageBinFreeRange>>,
 }
 
 impl StorageBinFreeMap {
     pub fn new(layout: &StorageBinLayoutPlan) -> Self {
         Self {
-            bin_size_bytes: layout.bin_size_bytes.as_u64(),
+            whole_bin: StorageBinFreeRange {
+                offset: 0,
+                len: layout.bin_size_bytes.as_u64(),
+            },
             max_size_bytes: layout.max_size_bytes.as_u64(),
             next_bin_id: 0,
+            gaps: BTreeMap::new(),
             free: BTreeMap::new(),
         }
     }
@@ -55,10 +62,13 @@ impl StorageBinFreeMap {
                     offset: location.offset,
                     len: location.len,
                 });
-            map.next_bin_id = map.next_bin_id.max(location.bin_id.saturating_add(1));
         }
 
         for (bin_id, ranges) in occupied {
+            if map.next_bin_id < bin_id {
+                map.gaps.insert(map.next_bin_id, bin_id);
+            }
+            map.next_bin_id = bin_id.saturating_add(1);
             let capacity = map.bin_capacity(bin_id).unwrap_or(0);
             let mut ranges = ranges;
             ranges.sort_by_key(|range| range.offset);
@@ -104,7 +114,7 @@ impl StorageBinFreeMap {
                 "storage-bin allocation length must be greater than zero",
             ));
         }
-        if len > self.bin_size_bytes {
+        if len > self.whole_bin.len {
             return Ok(None);
         }
 
@@ -139,7 +149,7 @@ impl StorageBinFreeMap {
     }
 
     pub(crate) fn release(&mut self, location: StorageBinObjectLocation) -> std::io::Result<()> {
-        location.validate(ByteSize::from_bytes(self.bin_size_bytes))?;
+        location.validate(ByteSize::from_bytes(self.whole_bin.len))?;
         let Some(capacity) = self.bin_capacity(location.bin_id) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -162,32 +172,62 @@ impl StorageBinFreeMap {
         )
     }
 
+    fn gap_at(&self, id: u64) -> Option<(u64, u64)> {
+        let (&start, &end) = self.gaps.range(..=id).next_back()?;
+        (id < end).then_some((start, end))
+    }
+
+    // Track a real file separately so tail reclamation can unlink it
+    // without iterating over potentially huge runs of absent files.
+    pub(crate) fn materialize_gap_bin(&mut self, id: u64) {
+        let Some((start, end)) = self.gap_at(id) else {
+            return;
+        };
+        self.gaps.remove(&start);
+        if start < id {
+            self.gaps.insert(start, id);
+        }
+        if id + 1 < end {
+            self.gaps.insert(id + 1, end);
+        }
+        self.free.insert(id, vec![self.whole_bin]);
+    }
+
+    fn gap_bins(&self) -> u64 {
+        self.gaps.iter().map(|(start, end)| end - start).sum()
+    }
+
     pub fn free_ranges(&self, bin_id: u64) -> &[StorageBinFreeRange] {
+        if self.gap_at(bin_id).is_some() {
+            return std::slice::from_ref(&self.whole_bin);
+        }
         self.free.get(&bin_id).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn allocated_size_bytes(&self) -> u64 {
-        (0..self.next_bin_id)
-            .filter_map(|bin_id| self.bin_capacity(bin_id))
-            .fold(0_u64, u64::saturating_add)
+        self.next_bin_id
+            .saturating_mul(self.whole_bin.len)
+            .min(self.max_size_bytes)
     }
 
     pub fn free_size_bytes(&self) -> u64 {
-        self.free
-            .values()
-            .flatten()
-            .map(|range| range.len)
-            .fold(0_u64, u64::saturating_add)
+        self.free.values().flatten().map(|range| range.len).fold(
+            self.gap_bins().saturating_mul(self.whole_bin.len),
+            u64::saturating_add,
+        )
     }
 
     pub fn free_range_count(&self) -> u64 {
         self.free
             .values()
             .map(|ranges| u64::try_from(ranges.len()).unwrap_or(u64::MAX))
-            .fold(0_u64, u64::saturating_add)
+            .fold(self.gap_bins(), u64::saturating_add)
     }
 
     pub fn largest_free_range_bytes(&self) -> u64 {
+        if !self.gaps.is_empty() {
+            return self.whole_bin.len;
+        }
         self.free
             .values()
             .flatten()
@@ -203,6 +243,13 @@ impl StorageBinFreeMap {
     pub(crate) fn reclaim_free_tail_bins(&mut self) -> Vec<u64> {
         let mut reclaimed = Vec::new();
         while self.next_bin_id > 0 {
+            if let Some((&start, &end)) = self.gaps.last_key_value()
+                && end == self.next_bin_id
+            {
+                self.gaps.pop_last();
+                self.next_bin_id = start;
+                continue;
+            }
             let bin_id = self.next_bin_id - 1;
             let Some(capacity) = self.bin_capacity(bin_id) else {
                 break;
@@ -232,6 +279,12 @@ impl StorageBinFreeMap {
             }
         }
 
+        if let Some((&id, _)) = self.gaps.first_key_value()
+            && selected.is_none_or(|(bin, _)| id < bin)
+        {
+            self.materialize_gap_bin(id);
+            selected = Some((id, 0));
+        }
         let Some((bin_id, index)) = selected else {
             return Ok(None);
         };
@@ -308,10 +361,10 @@ impl StorageBinFreeMap {
     }
 
     pub(crate) fn bin_capacity(&self, bin_id: u64) -> Option<u64> {
-        let start = bin_id.checked_mul(self.bin_size_bytes)?;
+        let start = bin_id.checked_mul(self.whole_bin.len)?;
         if start >= self.max_size_bytes {
             return None;
         }
-        Some(self.bin_size_bytes.min(self.max_size_bytes - start))
+        Some(self.whole_bin.len.min(self.max_size_bytes - start))
     }
 }
