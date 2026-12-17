@@ -67,7 +67,7 @@ pub(super) fn validate(
             .networks(Default::default())
             .map_err(|_| missing())?;
         for result in records.take(MAX_PROBE_RECORDS) {
-            let (country, asn) = db.decode(&result.map_err(|_| missing())?);
+            let (country, asn) = db.decode(&result.map_err(|_| missing())?)?;
             needed.country &= country.is_none();
             needed.asn &= asn.is_none();
             if !needs_probe(needed) {

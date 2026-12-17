@@ -173,12 +173,36 @@ mod geoip_runtime {
             })
         }
 
+        /// Best-effort enrichment only. Policy callers should use try_lookup_for_policy.
         pub fn lookup(&self, ip: IpAddr) -> Option<GeoContext> {
+            self.try_lookup(ip).ok().flatten()
+        }
+
+        /// Require the fields used by this particular policy, including deny lists.
+        pub fn try_lookup_for_policy(
+            &self,
+            ip: IpAddr,
+            required: GeoIpPolicyUsage,
+        ) -> io::Result<Option<GeoContext>> {
+            let context = self.try_lookup(ip)?;
+            if (required.country && context.as_ref().and_then(GeoContext::country_iso).is_none())
+                || (required.asn && context.as_ref().and_then(GeoContext::asn).is_none())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "required GeoIP data unavailable",
+                ));
+            }
+            Ok(context)
+        }
+
+        /// Fallback fills absent fields, never a failed lookup or invalid record.
+        pub fn try_lookup(&self, ip: IpAddr) -> io::Result<Option<GeoContext>> {
             let mut country = None;
             let mut asn = None;
 
             for database in &self.databases {
-                let (database_country, database_asn) = database.lookup(ip);
+                let (database_country, database_asn) = database.try_lookup(ip)?;
                 if country.is_none() {
                     country = database_country;
                 }
@@ -193,8 +217,9 @@ mod geoip_runtime {
                 }
             }
 
-            let context = GeoContext::try_new(country, asn).ok()?;
-            (!context.is_empty()).then_some(context)
+            let context = GeoContext::try_new(country, asn)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            Ok((!context.is_empty()).then_some(context))
         }
     }
 
@@ -238,49 +263,57 @@ mod geoip_runtime {
             })
         }
 
-        fn lookup(&self, ip: IpAddr) -> (Option<String>, Option<u32>) {
-            let Ok(lookup) = self.reader.lookup(ip) else {
-                return (None, None);
-            };
+        fn try_lookup(&self, ip: IpAddr) -> io::Result<(Option<String>, Option<u32>)> {
+            let lookup = self.reader.lookup(ip).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "GeoIP database lookup failed")
+            })?;
             self.decode(&lookup)
         }
 
         fn decode(
             &self,
             lookup: &maxminddb::LookupResult<'_, Vec<u8>>,
-        ) -> (Option<String>, Option<u32>) {
-            let country = lookup
-                .decode_path::<&str>(&path!["country", "iso_code"])
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    lookup
+        ) -> io::Result<(Option<String>, Option<u32>)> {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid GeoIP record");
+            let country = if self.capabilities.country {
+                let code = match lookup
+                    .decode_path::<&str>(&path!["country", "iso_code"])
+                    .map_err(|_| invalid())?
+                {
+                    Some(code) => Some(code),
+                    None => lookup
                         .decode_path::<&str>(&path!["registered_country", "iso_code"])
-                        .ok()
-                        .flatten()
-                });
-            let asn = lookup
-                .decode::<geoip2::Asn<'_>>()
-                .ok()
-                .flatten()
-                .and_then(|asn| asn.autonomous_system_number.filter(|asn| *asn > 0))
-                .or_else(|| {
-                    (self.provider == GeoIpProvider::CirclGeoOpen)
-                        .then(|| {
-                            lookup
-                                .decode_path::<&str>(&path!["country", "AutonomousSystemNumber"])
-                                .ok()
-                                .flatten()
-                                .and_then(normalized_asn)
-                        })
-                        .flatten()
-                });
-            (
-                country
-                    .filter(|_| self.capabilities.country)
-                    .and_then(normalized_country),
-                asn.filter(|_| self.capabilities.asn),
-            )
+                        .map_err(|_| invalid())?,
+                };
+                // GeoOpen uses explicit sentinels for networks with unknown data.
+                code.filter(|s| {
+                    self.provider != GeoIpProvider::CirclGeoOpen
+                        || !matches!(*s, "None" | "Unknown")
+                })
+                .map(|s| normalized_country(s).ok_or_else(invalid))
+                .transpose()?
+            } else {
+                None
+            };
+            let asn = if !self.capabilities.asn {
+                None
+            } else if self.provider == GeoIpProvider::CirclGeoOpen {
+                lookup
+                    .decode_path::<&str>(&path!["country", "AutonomousSystemNumber"])
+                    .map_err(|_| invalid())?
+                    .filter(|s| *s != "0")
+                    .map(|s| normalized_asn(s).ok_or_else(invalid))
+                    .transpose()?
+            } else {
+                lookup
+                    .decode::<geoip2::Asn<'_>>()
+                    .map_err(|_| invalid())?
+                    .and_then(|record| record.autonomous_system_number)
+            };
+            if asn == Some(0) {
+                return Err(invalid());
+            }
+            Ok((country, asn))
         }
     }
 

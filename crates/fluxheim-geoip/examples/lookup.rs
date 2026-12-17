@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("GeoIP runtime was not enabled")?;
 
     for address in addresses {
-        match runtime.lookup(address) {
+        match runtime.try_lookup(address)? {
             Some(context) => println!(
                 "{address}\tcountry={}\tasn={}",
                 context.country_iso().unwrap_or("-"),

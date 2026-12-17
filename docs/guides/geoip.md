@@ -219,7 +219,12 @@ Fluxheim accepts CIRCL `GeoOpen-Country` and `GeoOpen-Country-ASN`, or MaxMind
 type prevents activation. For each enabled policy field, Fluxheim must also
 decode a usable value within the first 4,096 network records of an eligible
 database. With fallback disabled only the first file can satisfy this check.
-This tests the decoder, not coverage of every address. Test known clients too.
+This tests the decoder, not coverage of every address. Test known IPv4 and
+IPv6 clients. An unsupported address family or record decoding error stops
+fallback and leaves no trusted context. Country and ASN rules, including
+deny lists, reject requests missing the required field. CIRCL's unknown
+country markers (`None`, `Unknown`) and ASN `0` count as missing fields
+and can be filled from the next database.
 
 ### Permissions And Resource Limits
 

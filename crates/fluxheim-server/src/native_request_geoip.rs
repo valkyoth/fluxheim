@@ -121,21 +121,27 @@ impl Options {
     ) -> Option<crate::NativeHttp1GeoContext> {
         #[cfg(feature = "metrics")]
         let started = self.recorder.as_ref().map(|_| std::time::Instant::now());
-        let result = geo.lookup(ip).map(|context| crate::NativeHttp1GeoContext {
-            country_iso: context.country_iso().map(str::to_owned),
-            asn: context.asn(),
-        });
+        let result = geo.try_lookup(ip);
         #[cfg(feature = "metrics")]
         if let (Some(recorder), Some(started)) = (&self.recorder, started) {
             let outcome = match &result {
-                Some(r) if r.country_iso.is_some() && r.asn.is_some() => "country_asn",
-                Some(r) if r.country_iso.is_some() => "country",
-                Some(_) => "asn",
-                None => "unknown",
+                Ok(Some(r)) if r.country_iso().is_some() && r.asn().is_some() => "country_asn",
+                Ok(Some(r)) if r.country_iso().is_some() => "country",
+                Ok(Some(_)) => "asn",
+                Ok(None) => "unknown",
+                Err(_) => "error",
             };
             recorder.lookup(outcome, started.elapsed());
         }
-        result
+        // Route selection happens later. Every country/ASN rule (including
+        // deny-only rules) rejects absent context; unrelated routes stay usable.
+        let Ok(Some(context)) = result else {
+            return None;
+        };
+        Some(crate::NativeHttp1GeoContext {
+            country_iso: context.country_iso().map(str::to_owned),
+            asn: context.asn(),
+        })
     }
 
     pub(super) fn capture(

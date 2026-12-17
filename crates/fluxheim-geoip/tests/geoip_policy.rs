@@ -123,6 +123,90 @@ fn pin_rejects_replacement_with_identical_size_and_modified_time() {
 }
 
 #[test]
+fn policy_distinguishes_missing_fields_from_unsupported_address_families() {
+    let _guard = LOAD.lock().unwrap();
+    let mut config = split_config();
+    let runtime = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
+    let v6 = "2001:db8::1".parse().unwrap();
+    assert_eq!(
+        runtime.try_lookup_for_policy(v6, BOTH).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let v4 = "192.0.2.1".parse().unwrap();
+    assert!(runtime.try_lookup_for_policy(v4, BOTH).unwrap().is_some());
+    config.databases[0] = database("GeoLite2-Country", b"\xe0");
+    let load = |config: &GeoIpConfig| {
+        GeoIpRuntime::from_config(config, Default::default())
+            .unwrap()
+            .unwrap()
+    };
+    let partial = load(&config);
+    assert_eq!(partial.try_lookup(v4).unwrap().unwrap().asn(), Some(64513));
+    assert_eq!(
+        partial.try_lookup_for_policy(v4, BOTH).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    config.fallback_enabled = false;
+    assert_eq!(load(&config).try_lookup(v4).unwrap(), None);
+}
+
+#[test]
+fn geoopen_unknown_markers_allow_fallback_but_bad_values_do_not() {
+    let _guard = LOAD.lock().unwrap();
+    for (country, valid) in [
+        (&b"\x44None"[..], true),
+        (&b"\x47Unknown"[..], true),
+        (&b"\x43BAD"[..], false),
+    ] {
+        let mut record = b"\xe1\x47country\xe2\x48iso_code".to_vec();
+        record.extend(country);
+        record.extend(b"\x56AutonomousSystemNumber\x410");
+        let mut first = database("GeoOpen-Country-ASN", &record);
+        first.provider = GeoIpProvider::CirclGeoOpen;
+        let mut config = split_config();
+        config.databases.insert(0, first);
+        let runtime = GeoIpRuntime::from_config(&config, Default::default())
+            .unwrap()
+            .unwrap();
+        let result = runtime.try_lookup_for_policy("192.0.2.1".parse().unwrap(), BOTH);
+        if valid {
+            assert_eq!(result.unwrap().unwrap().country_iso(), Some("SE"));
+        } else {
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+}
+
+#[test]
+fn malformed_record_is_not_a_miss_or_permission_to_fall_back() {
+    let _guard = LOAD.lock().unwrap();
+    for bad in [
+        database(
+            "GeoLite2-Country",
+            b"\xe1\x47country\xe1\x48iso_code\xc1\x01",
+        ),
+        database("GeoLite2-ASN", b"\xe1\x58autonomous_system_number\x42SE"),
+    ] {
+        let mut config = split_config();
+        config.databases.insert(0, bad);
+        assert_eq!(
+            GeoIpRuntime::from_config(&config, BOTH).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let runtime = GeoIpRuntime::from_config(&config, Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            runtime
+                .try_lookup("192.0.2.1".parse().unwrap())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+}
+
+#[test]
 fn coverage_requires_usable_records_in_reachable_databases() {
     let _guard = LOAD.lock().unwrap();
     let mut config = split_config();

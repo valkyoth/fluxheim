@@ -153,7 +153,7 @@ are in seconds and database values are gauges.
 | `errors_total` | `vhost,country,status_class` | `4xx`, `5xx` or `incomplete` when a write did not complete without one of those statuses. |
 | `policy_decisions_total` | `vhost,country,outcome` | Final evaluated GeoIP policy decision. |
 | `asn_requests_total` | `vhost,asn` | Selected decimal ASNs, `other` for unselected networks, `unknown` for no ASN. Absent for an empty list. No country by ASN cross product. |
-| `lookups_total` | `result` | Local lookup results: `country`, `asn`, `country_asn` or `unknown`, before the country reporting filter. |
+| `lookups_total` | `result` | Local lookup results before the reporting filter: `country`, `asn`, `country_asn`, `unknown` (no data) or `error` (lookup or decoding failed, including unsupported IP families). Errors stop fallback and policies requiring GeoIP data deny access. |
 | `lookup_duration_seconds` | `result` | Histogram of the lookup including configured fallbacks. |
 | `database_age_seconds` | `database,provider` | Age since the active database's build timestamp, not its download or file modification date. |
 | `database_bytes` | `database,provider` | Verified file bytes in each active slot, not process RSS. |
