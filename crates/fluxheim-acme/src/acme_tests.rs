@@ -46,6 +46,9 @@ mod plan;
 #[path = "acme_tests_renewal.rs"]
 mod renewal;
 #[cfg(feature = "acme-client")]
+#[path = "acme_tests_renewal_deadline.rs"]
+mod renewal_deadline;
+#[cfg(feature = "acme-client")]
 #[path = "acme_tests_scheduling_contract.rs"]
 mod scheduling_contract;
 #[path = "acme_tests_storage.rs"]

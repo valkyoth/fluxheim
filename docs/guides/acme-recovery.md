@@ -80,6 +80,13 @@ same protected mounts/configuration, rather than making state world-readable.
 
 ## Install Recovery
 
+The 180-second renewal deadline ends when the issuer returns the certificate.
+Fluxheim then waits for the installation result and challenge cleanup, even
+if they take the total time past 180 seconds. A successful install still
+counts toward reload when challenge cleanup fails. Allow for storage latency
+when setting supervisor timeouts. If you interrupt the process, check both
+the on-disk pair and the certificate served by the listener before retrying.
+
 Fluxheim validates issued material before publication: parsing, current leaf
 validity, server-auth use, requested DNS names and private-key match. Installation
 uses temporary files, backups, a journal and a per-target lock. This is a
