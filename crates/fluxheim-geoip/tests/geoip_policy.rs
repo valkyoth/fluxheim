@@ -1,7 +1,7 @@
 #![cfg(feature = "runtime")]
 
 use fluxheim_config::{ByteSize, GeoIpConfig, GeoIpDatabaseConfig, GeoIpProvider};
-use fluxheim_geoip::{GeoIpPolicyUsage, GeoIpRuntime};
+use fluxheim_geoip::{GeoIpLookupError, GeoIpPolicyUsage, GeoIpRuntime};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +15,12 @@ const BOTH: GeoIpPolicyUsage = GeoIpPolicyUsage {
 
 // One IPv4 node. Both halves point at the same record after the MMDB separator.
 fn database(kind: &str, record: &[u8]) -> GeoIpDatabaseConfig {
-    let mut bytes = vec![0, 0, 17, 0, 0, 17];
+    ipv4_database(kind, record, true)
+}
+
+fn ipv4_database(kind: &str, record: &[u8], both_halves: bool) -> GeoIpDatabaseConfig {
+    // Pointer 1 (node count) represents a network with no record.
+    let mut bytes = vec![0, 0, 17, 0, 0, if both_halves { 17 } else { 1 }];
     bytes.extend([0; 16]);
     bytes.extend(record);
     bytes.extend(b"\xab\xcd\xefMaxMind.com\xe9");
@@ -80,7 +85,11 @@ fn reload_preserves_active_data_and_charges_draining_generations() {
         std::io::ErrorKind::OutOfMemory
     );
     assert_eq!(
-        draining.lookup("192.0.2.1".parse().unwrap()).unwrap().asn(),
+        draining
+            .lookup("192.0.2.1".parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .asn(),
         Some(64513)
     );
     drop(draining);
@@ -128,26 +137,58 @@ fn policy_distinguishes_missing_fields_from_unsupported_address_families() {
     let mut config = split_config();
     let runtime = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
     let v6 = "2001:db8::1".parse().unwrap();
-    assert_eq!(
-        runtime.try_lookup_for_policy(v6, BOTH).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidData
+    assert!(
+        matches!(runtime.lookup(v6), Err(GeoIpLookupError::Database(error)) if error.kind() == std::io::ErrorKind::InvalidData)
     );
     let v4 = "192.0.2.1".parse().unwrap();
-    assert!(runtime.try_lookup_for_policy(v4, BOTH).unwrap().is_some());
+    assert!(runtime.lookup(v4).unwrap().is_some());
+    let original_country = config.databases[0].clone();
+    config.databases[0] = ipv4_database(
+        "GeoLite2-Country",
+        b"\xe1\x47country\xe1\x48iso_code\x42SE",
+        false,
+    );
+    let strict = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
+    assert!(strict.lookup("1.2.3.4".parse().unwrap()).unwrap().is_some());
+    assert!(
+        matches!(strict.lookup(v4), Err(GeoIpLookupError::MissingRequired(Some(ctx))) if ctx.asn() == Some(64513) && ctx.country_iso().is_none())
+    );
+    config.databases[1] = ipv4_database(
+        "GeoLite2-ASN",
+        b"\xe1\x58autonomous_system_number\xc2\xfc\x01",
+        false,
+    );
+    let missing = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
+    assert!(matches!(
+        missing.lookup(v4),
+        Err(GeoIpLookupError::MissingRequired(None))
+    ));
+    config.databases[0] = original_country;
+    let country_only = GeoIpRuntime::from_config(
+        &config,
+        GeoIpPolicyUsage {
+            country: true,
+            asn: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        country_only.lookup(v4).unwrap().unwrap().country_iso(),
+        Some("SE")
+    );
+    let strict = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
+    assert!(
+        matches!(strict.lookup(v4), Err(GeoIpLookupError::MissingRequired(Some(ctx))) if ctx.country_iso() == Some("SE") && ctx.asn().is_none())
+    );
     config.databases[0] = database("GeoLite2-Country", b"\xe0");
     let load = |config: &GeoIpConfig| {
         GeoIpRuntime::from_config(config, Default::default())
             .unwrap()
             .unwrap()
     };
-    let partial = load(&config);
-    assert_eq!(partial.try_lookup(v4).unwrap().unwrap().asn(), Some(64513));
-    assert_eq!(
-        partial.try_lookup_for_policy(v4, BOTH).unwrap_err().kind(),
-        std::io::ErrorKind::NotFound
-    );
     config.fallback_enabled = false;
-    assert_eq!(load(&config).try_lookup(v4).unwrap(), None);
+    assert_eq!(load(&config).lookup(v4).unwrap(), None);
 }
 
 #[test]
@@ -168,11 +209,11 @@ fn geoopen_unknown_markers_allow_fallback_but_bad_values_do_not() {
         let runtime = GeoIpRuntime::from_config(&config, Default::default())
             .unwrap()
             .unwrap();
-        let result = runtime.try_lookup_for_policy("192.0.2.1".parse().unwrap(), BOTH);
+        let result = runtime.lookup("192.0.2.1".parse().unwrap());
         if valid {
             assert_eq!(result.unwrap().unwrap().country_iso(), Some("SE"));
         } else {
-            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            assert!(matches!(result, Err(GeoIpLookupError::Database(_))));
         }
     }
 }
@@ -196,12 +237,8 @@ fn malformed_record_is_not_a_miss_or_permission_to_fall_back() {
         let runtime = GeoIpRuntime::from_config(&config, Default::default())
             .unwrap()
             .unwrap();
-        assert_eq!(
-            runtime
-                .try_lookup("192.0.2.1".parse().unwrap())
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::InvalidData
+        assert!(
+            matches!(runtime.lookup("192.0.2.1".parse().unwrap()), Err(GeoIpLookupError::Database(error)) if error.kind() == std::io::ErrorKind::InvalidData)
         );
     }
 }
@@ -211,7 +248,10 @@ fn coverage_requires_usable_records_in_reachable_databases() {
     let _guard = LOAD.lock().unwrap();
     let mut config = split_config();
     let runtime = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
-    let context = runtime.lookup("192.0.2.1".parse().unwrap()).unwrap();
+    let context = runtime
+        .lookup("192.0.2.1".parse().unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(context.country_iso(), Some("SE"));
     assert_eq!(context.asn(), Some(64513));
     config.fallback_enabled = false;

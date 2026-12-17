@@ -102,9 +102,30 @@ mod geoip_runtime {
     pub struct GeoIpRuntime {
         databases: Vec<GeoIpDatabase>,
         fallback_enabled: bool,
+        required: GeoIpPolicyUsage,
         // Drop the database buffers before returning their capacity.
         _reservation: ResidentBytes<'static>,
     }
+
+    #[derive(Debug)]
+    pub enum GeoIpLookupError {
+        /// A lookup failed. No data from this address can be used.
+        Database(io::Error),
+        /// Only for routers that independently enforce each matched policy:
+        /// a valid record may satisfy a subset of the configured rules.
+        MissingRequired(Option<GeoContext>),
+    }
+
+    impl std::fmt::Display for GeoIpLookupError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Database(error) => write!(f, "{error}"),
+                Self::MissingRequired(_) => f.write_str("required GeoIP data unavailable"),
+            }
+        }
+    }
+
+    impl std::error::Error for GeoIpLookupError {}
 
     impl GeoIpRuntime {
         pub fn from_config(
@@ -161,6 +182,7 @@ mod geoip_runtime {
             Ok(Some(Self {
                 databases,
                 fallback_enabled: config.fallback_enabled,
+                required: policy_usage,
                 _reservation: reservation,
             }))
         }
@@ -173,31 +195,21 @@ mod geoip_runtime {
             })
         }
 
-        /// Best-effort enrichment only. Policy callers should use try_lookup_for_policy.
-        pub fn lookup(&self, ip: IpAddr) -> Option<GeoContext> {
-            self.try_lookup(ip).ok().flatten()
-        }
-
-        /// Require the fields used by this particular policy, including deny lists.
-        pub fn try_lookup_for_policy(
-            &self,
-            ip: IpAddr,
-            required: GeoIpPolicyUsage,
-        ) -> io::Result<Option<GeoContext>> {
-            let context = self.try_lookup(ip)?;
+        /// Enforce the policy requirements supplied to from_config on every lookup.
+        /// Only a runtime without required fields can return Ok(None).
+        pub fn lookup(&self, ip: IpAddr) -> Result<Option<GeoContext>, GeoIpLookupError> {
+            let context = self.try_lookup(ip).map_err(GeoIpLookupError::Database)?;
+            let required = self.required;
             if (required.country && context.as_ref().and_then(GeoContext::country_iso).is_none())
                 || (required.asn && context.as_ref().and_then(GeoContext::asn).is_none())
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "required GeoIP data unavailable",
-                ));
+                return Err(GeoIpLookupError::MissingRequired(context));
             }
             Ok(context)
         }
 
         /// Fallback fills absent fields, never a failed lookup or invalid record.
-        pub fn try_lookup(&self, ip: IpAddr) -> io::Result<Option<GeoContext>> {
+        fn try_lookup(&self, ip: IpAddr) -> io::Result<Option<GeoContext>> {
             let mut country = None;
             let mut asn = None;
 
@@ -611,7 +623,7 @@ mod geoip_runtime {
 }
 
 #[cfg(feature = "runtime")]
-pub use geoip_runtime::{GeoIpDatabaseInfo, GeoIpPolicyUsage, GeoIpRuntime};
+pub use geoip_runtime::{GeoIpDatabaseInfo, GeoIpLookupError, GeoIpPolicyUsage, GeoIpRuntime};
 
 #[cfg(test)]
 mod geo_context_tests {

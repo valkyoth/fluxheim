@@ -121,7 +121,16 @@ impl Options {
     ) -> Option<crate::NativeHttp1GeoContext> {
         #[cfg(feature = "metrics")]
         let started = self.recorder.as_ref().map(|_| std::time::Instant::now());
-        let result = geo.try_lookup(ip);
+        // The runtime's requirements are the union across all routes. A
+        // valid partial record can still serve a country-only or ASN-only
+        // rule. matches_geo requires every field used by the matched rules,
+        // including deny lists. Never retain data from a failed database.
+        let result = match geo.lookup(ip) {
+            Ok(context) | Err(fluxheim_geoip::GeoIpLookupError::MissingRequired(context)) => {
+                Ok(context)
+            }
+            Err(fluxheim_geoip::GeoIpLookupError::Database(error)) => Err(error),
+        };
         #[cfg(feature = "metrics")]
         if let (Some(recorder), Some(started)) = (&self.recorder, started) {
             let outcome = match &result {
@@ -133,8 +142,6 @@ impl Options {
             };
             recorder.lookup(outcome, started.elapsed());
         }
-        // Route selection happens later. Every country/ASN rule (including
-        // deny-only rules) rejects absent context; unrelated routes stay usable.
         let Ok(Some(context)) = result else {
             return None;
         };

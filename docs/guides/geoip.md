@@ -172,6 +172,12 @@ present in your dataset; `us`, `USA`, and `AS13335` are not valid policy values.
 - IP and client-certificate checks remain additional requirements.
 - A route that has no GeoIP rule still remains subject to its vhost's rules.
 
+For library users, `GeoIpRuntime::lookup(ip)` now returns a `Result` and
+enforces the fields passed to `from_config`. Handle a lookup error as a
+denial, not an ordinary miss. The gateway loads one database set for all
+routes, so it checks valid but incomplete records against the matched rules
+individually. A database error never supplies partial data.
+
 For a deny-only policy, replace the base file's access table with
 [deny-only.toml](../../examples/geoip/deny-only.toml). It rejects US records or
 ASN 13335. It also rejects clients missing either field, including local
