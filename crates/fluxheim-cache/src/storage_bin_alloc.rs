@@ -307,7 +307,7 @@ impl StorageBinFreeMap {
         Ok(())
     }
 
-    fn bin_capacity(&self, bin_id: u64) -> Option<u64> {
+    pub(crate) fn bin_capacity(&self, bin_id: u64) -> Option<u64> {
         let start = bin_id.checked_mul(self.bin_size_bytes)?;
         if start >= self.max_size_bytes {
             return None;

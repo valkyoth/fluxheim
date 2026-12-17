@@ -26,6 +26,8 @@ const MAX_STORAGE_BIN_MANIFEST_BYTES: u64 = 4096;
 
 #[path = "storage_bin_lifecycle.rs"]
 mod lifecycle;
+#[path = "storage_bin_scrub.rs"]
+mod scrub;
 pub use lifecycle::StorageBinAllocationStats;
 
 #[cfg(test)]
@@ -112,14 +114,7 @@ impl StorageBinFileSet {
             Err(error) => return Err(error),
         };
         let available = file.metadata()?.len().saturating_sub(location.offset);
-        let mut remaining = location.len.min(available);
-        file.seek(std::io::SeekFrom::Start(location.offset))?;
-        static ZEROES: [u8; 65536] = [0; 65536];
-        while remaining != 0 {
-            let count = remaining.min(ZEROES.len() as u64);
-            file.write_all(&ZEROES[..count as usize])?;
-            remaining = remaining.saturating_sub(count);
-        }
+        scrub::clear_range(&mut file, location.offset, location.len.min(available))?;
         file.sync_data()
     }
 
@@ -201,17 +196,16 @@ impl StorageBinFileSet {
         #[cfg(windows)]
         return StorageBinSafePath::bin(&self.layout.root, path, create);
         #[cfg(not(windows))]
-        {
-            let directory = match self.directory.get() {
-                Some(dir) => dir,
-                None => {
-                    let opened =
-                        crate::storage_bin_fs::BinDirectory::open(&self.layout.root, create)?;
-                    self.directory.get_or_init(|| opened)
-                }
-            };
-            directory.leaf(&path)
+        self.bin_directory(create)?.leaf(&path)
+    }
+
+    #[cfg(not(windows))]
+    fn bin_directory(&self, create: bool) -> std::io::Result<&crate::storage_bin_fs::BinDirectory> {
+        if let Some(dir) = self.directory.get() {
+            return Ok(dir);
         }
+        let opened = crate::storage_bin_fs::BinDirectory::open(&self.layout.root, create)?;
+        Ok(self.directory.get_or_init(|| opened))
     }
 }
 

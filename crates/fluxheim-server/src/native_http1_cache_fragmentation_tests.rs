@@ -12,6 +12,43 @@ fn body_entry(len: usize) -> NativeMemoryCacheEntry {
 }
 
 #[test]
+fn pending_retirement_skips_busy_victim_and_reclaims_an_idle_bin() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = storage_bin_config(&directory.path().join("probe"));
+    let entry = body_entry(800);
+    let probe = NativeDiskCache::from_config(&config).unwrap();
+    probe.store(disk_cache_store_key("A"), &entry).unwrap();
+    let size = probe.stats().size_bytes;
+    drop(probe);
+    config.disk.path = Some(directory.path().join("pressure"));
+    config.disk.storage_bin.bin_size_bytes = ByteSize::from_bytes(2 * size);
+    config.disk.max_size_bytes = ByteSize::from_bytes(4 * size);
+    let cache = NativeDiskCache::from_config(&config).unwrap();
+    for key in ["A", "B", "C", "D"] {
+        cache.store(disk_cache_store_key(key), &entry).unwrap();
+    }
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    let reader = bin.files.hold_reader_for_test(0).unwrap();
+    assert!(cache.remove_combined("A"));
+    cache.with_state_mut(|s| {
+        s.touch_object("B", SystemTime::UNIX_EPOCH);
+        s.touch_object("C", SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    });
+    let second = bin.files.hold_reader_for_test(1).unwrap();
+    cache.store(disk_cache_store_key("E"), &entry).unwrap();
+    assert_eq!(cache.stats().entries, 3, "no busy victim may be discarded");
+    drop(second);
+    cache.store(disk_cache_store_key("E"), &entry).unwrap();
+    assert!(cache.get_combined("C").is_none());
+    for key in ["B", "D", "E"] {
+        assert_eq!(&*cache.get_combined(key).unwrap().body, &*entry.body);
+    }
+    drop(reader);
+}
+
+#[test]
 fn storage_bin_fragmented_collision_child() {
     if std::env::var_os("FLUXHEIM_FRAGMENTED_BIN_CHILD").is_none() {
         return;

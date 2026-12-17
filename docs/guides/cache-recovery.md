@@ -146,13 +146,22 @@ Tracked cache status excludes those leftovers. Failed deletion retains and
 counts the object; it is not falsely reported as reclaimed space.
 
 For bins, the index is the location map, not an optional accelerator. A missing
-index starts cold; Fluxheim does not scan raw bin bytes to salvage unindexed
-objects. Latest admissions may be lost after a crash before index persistence.
+index starts cold. Fluxheim clears unindexed contents rather than trying
+to salvage them. Latest admissions may be lost after a crash before index persistence.
 Do not remove/rewrite the index as a maintenance shortcut. If layout or index
 recovery reports an error, investigate it and verify disk caching explicitly;
 process startup alone is not a successful recovery check.
 
 ## Storage-Bin Layout And Space
+
+Recovery validates the index for overlapping ranges before clearing anything.
+It visits existing bin files and clears unindexed ranges, including any
+purged ranges still waiting for a reader when the process stopped. **A
+missing or empty index makes the entire contents of those bins disposable.**
+Recovery also clears invalid indexed objects. It never needs a complete
+copy of a bin in memory. Allow extra startup time for large bins, especially
+on filesystems without hole punching. If clearing or syncing fails, correct
+the storage problem before retrying. Do not delete the index to bypass it.
 
 The layout manifest binds all four fields:
 

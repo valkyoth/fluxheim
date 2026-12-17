@@ -163,7 +163,7 @@ fn logical_retirement_survives_same_bin_readers_and_global_saturation() {
 }
 
 #[test]
-fn pending_cleanup_is_not_a_signal_to_evict_more_entries() {
+fn pending_cleanup_does_not_hide_capacity_pressure() {
     let (_root, files) = fixture(2);
     let first = files.store_object(&[1; 4096]).unwrap().unwrap();
     for _ in 1..8 {
@@ -171,10 +171,27 @@ fn pending_cleanup_is_not_a_signal_to_evict_more_entries() {
     }
     let reader = files.open_bin_for_read(0).unwrap();
     files.retire(first).unwrap();
-    assert_eq!(
-        files.store_object(b"new").unwrap_err().kind(),
-        ErrorKind::WouldBlock
-    );
+    assert_eq!(files.store_object(b"new").unwrap(), None);
     drop(reader);
     assert_eq!(files.store_object(&[3; 4096]).unwrap(), Some(first));
+}
+
+#[test]
+fn persistent_cleanup_error_does_not_stop_fills_in_other_bins() {
+    let (_root, files) = fixture(2);
+    let old = files.store_object(&[1; 4096]).unwrap().unwrap();
+    let path = files.layout.bin_path(old.bin_id);
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(files.discard(old).is_err());
+    assert!(files.drain_pending(1).is_err());
+    let other = files.store_object(b"available").unwrap().unwrap();
+    assert_ne!(other.bin_id, old.bin_id);
+    assert_eq!(files.allocator().unwrap().pending.len(), 1);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(saved, &path).unwrap();
+    files.drain_pending(1).unwrap();
+    assert_eq!(files.read_object(old).unwrap(), [0; 4096]);
+    assert_eq!(files.read_object(other).unwrap(), b"available");
 }

@@ -177,21 +177,26 @@ highest-numbered bins. It does not compact live objects between bins. Total
 free bytes alone do not prove that the next object fits; inspect the largest
 free range too.
 
-Before returning an object range to the allocator, Fluxheim overwrites its
-stored bytes with zeros and syncs the file. This adds disk writes and latency
+Before returning an object range to the allocator, Fluxheim clears its
+stored bytes and syncs the file. On supported Linux filesystems it punches
+holes without changing file length. Otherwise it reads the range in bounded
+blocks and overwrites only blocks with nonzero bytes. This adds I/O and latency
 to eviction, replacement and purge. Clearing needs exclusive access to that
 bin even when `max_open_bins` allows more handles. When a bin is busy or
 all handles are in use, invalidation still removes the indexed object.
 The range stays reserved until cleanup succeeds. New writes and the index
-worker retry cleanup, including ticks with no index changes. Fills can be
-skipped while space is pending. Only a reservation
+worker retry cleanup, including ticks with no index changes. A failed
+retry does not prevent fills in other free ranges. When no contiguous
+range fits, a fill can examine up to eight oldest candidates, skipping
+busy bins. If it cannot reclaim enough space, the fill is skipped.
+Only a reservation
 that never reached the write step can be returned without clearing.
 This is logical clearing, not physical erasure: old snapshots, backups,
 copy-on-write blocks, SSD remapping and previously freed space may retain
 data. For sensitive content, enable [disk encryption](#encryption-and-network-boundaries)
 from the start and manage key retirement and backup retention separately.
-Upgrading does not scrub old unindexed bytes; use a fresh encrypted root and
-retire the old storage according to your media policy.
+When changing encryption policy, use a fresh encrypted root and retire the
+old storage according to your media policy.
 
 `preallocate = true` extends newly created bins to their configured size.
 Physical block allocation depends on the filesystem; this is not a device-space
@@ -199,13 +204,14 @@ reservation guarantee. Manifest-bound values cannot be changed in place by
 editing TOML or the manifest. Even a max-open-bins change needs the documented
 new-root procedure today.
 
+Cache storage is not a durable database. Keep an authoritative copy at the origin.
 One process-wide persistence worker coalesces native bin-index updates with a
 one-second debounce per root. Request paths mark the index dirty; final teardown
 attempts a flush. A crash can lose recently admitted index entries. Restart
-checks indexed ranges for overlaps before clearing rejected objects and
-reconstructing free space. Pending cleanup is in memory: a crash can leave
-unindexed bytes on disk. Restart does not scan raw
-bin data to recover unindexed entries. Cache storage is not a durable database.
+checks indexed ranges for overlaps, clears gaps and unindexed bins, then
+clears rejected rows before admitting writes. Thus a crash can leave bytes
+on disk until the next successful recovery, but they are not reused as hits.
+See [storage-bin recovery](cache-recovery.md#storage-bin-layout-and-space).
 
 Fills reserve room in the 64 MiB recovery index before replacing or evicting
 objects. The reservation includes room for future access times and extent

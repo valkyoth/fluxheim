@@ -119,6 +119,7 @@ dependencies = [
  "getrandom",
  "http",
  "rustix",
+ "sanitization",
  "windows-sys",
 ]
 
@@ -196,6 +197,7 @@ dependencies = [
 name = "fluxheim-windows-security"
 version = "1.9.0"
 dependencies = [
+ "socket2",
  "windows-permissions",
  "windows-sys",
 ]

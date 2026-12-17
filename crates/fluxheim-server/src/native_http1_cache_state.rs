@@ -29,6 +29,10 @@ impl NativeDiskCache {
             }
             return false;
         }
+        self.forget_location_locked(combined_key)
+    }
+
+    fn forget_location_locked(&self, combined_key: &str) -> bool {
         self.with_state_mut(|state| {
             let removed = state.remove_object(combined_key);
             if let Some(record) = &removed {
@@ -56,6 +60,45 @@ impl NativeDiskCache {
             Err(error) => return Err(error),
         };
         Ok(self.remove_combined_locked(&key))
+    }
+
+    // Unlike invalidation, a capacity eviction only helps if it frees bytes
+    // now. Skip busy bins rather than retiring additional objects into them.
+    pub(super) fn reclaim_bin_space(&self, budget: &mut usize) -> std::io::Result<bool> {
+        let NativeDiskCacheBackend::StorageBin(bin) = &self.backend else {
+            return Ok(false);
+        };
+        let candidates = self.with_state(|s| {
+            s.eviction_order
+                .iter()
+                .take(*budget)
+                .filter_map(|(_, key)| {
+                    let record = s.objects.get(key)?;
+                    Some((key.clone(), record.identity.clone()))
+                })
+                .collect::<Vec<_>>()
+        });
+        for (key, identity) in candidates {
+            *budget = budget.saturating_sub(1);
+            let _guard = match self.try_lock_key_mutation(&key) {
+                Ok(guard) => guard,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            };
+            let location = self.with_state(|s| {
+                let record = s.objects.get(&key)?;
+                Arc::ptr_eq(&identity, &record.identity).then(|| record.location.clone())
+            });
+            let Some(NativeDiskCacheLocation::StorageBin(location)) = location else {
+                continue;
+            };
+            match bin.files.clear_and_release(location) {
+                Ok(()) => return Ok(self.forget_location_locked(&key)),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn pause_filesystem_writes(&self) {

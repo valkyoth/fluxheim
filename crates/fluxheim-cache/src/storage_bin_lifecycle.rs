@@ -70,12 +70,13 @@ impl StorageBinFileSet {
         )
     }
 
-    /// Construct the allocator from validated recovery rows before serving requests.
+    /// Recover exclusively before serving requests. All bytes outside the
+    /// supplied, non-overlapping index rows are discarded, even for an empty index.
     pub fn from_occupied(
         layout: StorageBinLayoutPlan,
         entries: &[StorageBinIndexEntry],
     ) -> io::Result<Self> {
-        let map = StorageBinFreeMap::from_occupied(&layout, entries)?;
+        let mut map = StorageBinFreeMap::from_occupied(&layout, entries)?;
         let live = entries
             .iter()
             .map(|entry| {
@@ -83,15 +84,14 @@ impl StorageBinFileSet {
                 ((loc.bin_id, loc.offset), loc.len)
             })
             .collect();
-        Ok(Self::with_allocator(
-            layout,
-            Allocator {
-                map,
-                live,
-                pending: VecDeque::new(),
-                clearing: 0,
-            },
-        ))
+        let files = Self::new(layout);
+        files.scrub_unindexed(&mut map, &live)?;
+        {
+            let mut allocator = files.allocator()?;
+            allocator.map = map;
+            allocator.live = live;
+        }
+        Ok(files)
     }
 
     fn with_allocator(layout: StorageBinLayoutPlan, allocator: Allocator) -> Self {
@@ -124,19 +124,16 @@ impl StorageBinFileSet {
     /// Reserve and write as one operation. Only untouched reservations can
     /// be refunded directly; any possible write must be cleared first.
     pub fn store_object(&self, bytes: &[u8]) -> io::Result<Option<StorageBinObjectLocation>> {
-        self.drain_pending(1)?;
+        // A failed clear is requeued and reported by the periodic drain.
+        // It must not block an allocation in an unrelated free range.
+        let _ = self.drain_pending(1);
         let reserved = {
             let mut allocator = self.allocator()?;
             let pending = allocator.pending.len().saturating_add(allocator.clearing);
             if pending >= super::StorageBinIndexBudget::MAX_ROWS {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            let slot = allocator.map.allocate(bytes.len() as u64)?;
-            if slot.is_none() && pending != 0 {
-                // Evicting more objects cannot unblock an outstanding clear.
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            slot
+            allocator.map.allocate(bytes.len() as u64)?
         };
         let Some(location) = reserved else {
             return Ok(None);

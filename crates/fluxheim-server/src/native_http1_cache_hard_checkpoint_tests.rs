@@ -16,6 +16,11 @@ fn acknowledged_purge_child() {
     cache.suspend_periodic_checkpoint_for_test();
     register_native_disk_cache_purge_handle("hard-checkpoint".into(), None, &cache);
     assert!(cache.get("removed", |_| None).is_some());
+    // Keep the purge physically pending until the parent terminates this process.
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    let _reader = bin.files.hold_reader_for_test(0).unwrap();
     if mode == "encrypted" {
         let batch = crate::purge_native_disk_cache_path_exact(
             "hard-checkpoint",
@@ -60,6 +65,20 @@ fn acknowledged_purge_survives_exit_without_destructors() {
                 .store(disk_cache_store_key(key), &disk_cache_entry(b"value"))
                 .unwrap();
         }
+        let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+            unreachable!()
+        };
+        let path = bin.layout.bin_path(0);
+        let removed = cache.with_state(|s| {
+            let NativeDiskCacheLocation::StorageBin(loc) = s.objects["removed"].location else {
+                unreachable!()
+            };
+            loc
+        });
+        assert_eq!(removed.bin_id, 0);
+        let before = std::fs::read(&path).unwrap();
+        let span = removed.offset as usize..(removed.offset + removed.len) as usize;
+        assert!(before[span.clone()].iter().any(|b| *b != 0));
         drop(cache);
         let mut child = self_command(TestBinary::NativeServer)
             .unwrap()
@@ -89,9 +108,17 @@ fn acknowledged_purge_survives_exit_without_destructors() {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let recovered = NativeDiskCache::from_config(&config).unwrap();
+        let after = std::fs::read(path).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert!(after[span].iter().all(|b| *b == 0));
         assert!(recovered.get("removed", |_| None).is_none());
         if mode == "batch" {
+            assert!(
+                after.iter().all(|b| *b == 0),
+                "empty checkpoint left unindexed bytes"
+            );
             assert!(recovered.get("second", |_| None).is_none());
             assert!(recovered.get("survivor", |_| None).is_none());
         } else {

@@ -389,6 +389,8 @@ impl NativeDiskCache {
             return Ok(false);
         }
         let mut index_evictions = native_http1_cache_admission::BIN_INDEX_EVICTIONS_PER_FILL;
+        const BIN_RECLAIM_CANDIDATES: usize = 8;
+        let mut bin_candidates = BIN_RECLAIM_CANDIDATES;
         loop {
             let mutation = match self.try_lock_key_mutation(&key.combined) {
                 Ok(guard) => guard,
@@ -436,7 +438,7 @@ impl NativeDiskCache {
                 drop(admission);
                 drop(index_reservation);
                 drop(mutation);
-                if !self.evict_oldest()? {
+                if !self.reclaim_bin_space(&mut bin_candidates)? {
                     return Ok(false);
                 }
                 *evictions = evictions.saturating_add(1);

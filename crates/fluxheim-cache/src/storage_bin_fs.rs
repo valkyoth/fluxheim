@@ -108,6 +108,10 @@ impl BinDirectory {
         })
     }
 
+    pub(crate) fn entries(&self) -> io::Result<fs::Dir> {
+        Ok(fs::Dir::read_from(&*self.bins)?)
+    }
+
     pub(crate) fn leaf(&self, path: &Path) -> io::Result<StorageBinSafePath> {
         for dir in [&self.root, self.bins.as_ref()] {
             let stat = fs::fstat(dir)?;
