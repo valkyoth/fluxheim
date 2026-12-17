@@ -1,6 +1,6 @@
 use super::{
-    GeoIpLoadLimits, GeoIpPolicyUsage, GeoIpRuntime, admitted_geoip_total, normalized_asn,
-    normalized_country, open_verified_mmdb, read_verified_mmdb_with_post_read,
+    GeoIpPolicyUsage, GeoIpRuntime, admitted_geoip_total, normalized_asn, normalized_country,
+    open_verified_mmdb, read_verified_mmdb_with_post_read,
 };
 use fluxheim_config::{GeoIpConfig, GeoIpDatabaseConfig, GeoIpProvider};
 
@@ -8,6 +8,8 @@ fn test_database(path: &std::path::Path) -> GeoIpDatabaseConfig {
     GeoIpDatabaseConfig {
         provider: GeoIpProvider::Maxmind,
         path: path.to_path_buf(),
+        sha256: "a".repeat(64),
+        min_build_epoch: 1,
     }
 }
 
@@ -43,23 +45,27 @@ fn aggregate_limit_rejects_before_mmdb_parse() {
     let config = GeoIpConfig {
         enabled: true,
         fallback_enabled: true,
-        databases: vec![test_database(&path)],
+        databases: vec![test_database(&path), test_database(&path)],
+        max_resident_bytes: fluxheim_config::ByteSize::from_bytes(24),
+        ..Default::default()
     };
 
-    let error = GeoIpRuntime::from_config_with_limits(
-        &config,
-        GeoIpPolicyUsage::default(),
-        GeoIpLoadLimits {
-            max_database_bytes: 64,
-            max_total_bytes: 8,
-            max_databases: 8,
-        },
-    )
-    .unwrap_err();
+    let error = GeoIpRuntime::from_config(&config, GeoIpPolicyUsage::default()).unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("total GeoIP database size"));
     assert!(!error.to_string().contains("failed to parse"));
+    let mut single = config;
+    single.databases.truncate(1);
+    let error = GeoIpRuntime::from_config(&single, GeoIpPolicyUsage::default()).unwrap_err();
+    assert!(error.to_string().contains("SHA-256 mismatch"));
+    single.databases[0].sha256.clear();
+    assert_eq!(
+        GeoIpRuntime::from_config(&single, GeoIpPolicyUsage::default())
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -77,6 +83,7 @@ fn runtime_boundary_rejects_excessive_database_count() {
         databases: (0..=fluxheim_config::config_geoip::MAX_GEOIP_DATABASES)
             .map(|_| test_database(std::path::Path::new("/missing.mmdb")))
             .collect(),
+        ..Default::default()
     };
 
     let error = GeoIpRuntime::from_config(&config, GeoIpPolicyUsage::default()).unwrap_err();

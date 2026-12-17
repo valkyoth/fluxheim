@@ -283,6 +283,11 @@ jobs:
       - name: Run default tests
         run: cargo test --workspace --locked
 
+      - name: Check GeoIP policy, integrity and reload budgets
+        run: |
+          cargo test --locked -p fluxheim-geoip --features runtime
+          cargo test --locked -p fluxheim-config --features geoip geoip
+
       - name: Check bodyless traffic mirror eligibility and wire projection
         run: cargo test --locked -p fluxheim-server --features auth-request,traffic-mirror,fluxheim-config/traffic-mirror,load-balancer --lib mirror
 
@@ -603,6 +608,11 @@ jobs:
       - name: Run macOS workspace tests
         run: cargo test --workspace --locked
 
+      - name: Check GeoIP policy, integrity and reload budgets
+        run: |
+          cargo test --locked -p fluxheim-geoip --features runtime
+          cargo test --locked -p fluxheim-config --features geoip geoip
+
       - name: Check macOS portable profiles
         if: needs.qualification-scope.outputs.full == 'true'
         run: |
@@ -782,6 +792,12 @@ jobs:
 
       - name: Run Windows workspace tests
         run: cargo test --workspace --locked
+
+      - name: Check GeoIP policy, integrity and reload budgets
+        shell: bash
+        run: |
+          cargo test --locked -p fluxheim-geoip --features runtime
+          cargo test --locked -p fluxheim-config --features geoip geoip
 
       - name: Verify Windows ACME account outcomes across companion restarts
         run: sh scripts/check_acme_account_outcomes.sh

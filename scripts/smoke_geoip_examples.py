@@ -50,7 +50,7 @@ def request(port, address, path):
         connection.close()
 
 
-def run_case(parent, database, label, source, requests, invalid=False):
+def run_case(parent, database, label, source, requests, expected_errors=()):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -59,20 +59,19 @@ def run_case(parent, database, label, source, requests, invalid=False):
         content = prepare(source, database, port)
         config.write_text(content, encoding="utf-8")
         command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
-        if not invalid:
+        if not expected_errors:
             subprocess.run(command + ["--validate-config"], check=True, timeout=20,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=error_log)
         try:
-            if invalid:
+            if expected_errors:
                 if process.wait(timeout=15) == 0:
                     raise AssertionError(f"{label}: invalid database was accepted")
                 error_log.seek(0)
                 diagnostic = error_log.read(8192)
-                if (b"invalid config: geoip.databases.path" not in diagnostic
-                        or b"missing.mmdb" not in diagnostic or b"os error 2" not in diagnostic):
+                if not all(message in diagnostic for message in expected_errors):
                     raise AssertionError(f"{label}: unexpected diagnostic: {diagnostic!r}")
                 print(f"GeoIP guide: {label}: rejected as expected")
                 return
@@ -127,18 +126,23 @@ def main():
     run_case(parent, database, "disabled vhost policy", disabled, [(None, "/", 200)])
     deny = trusted.split("[vhosts.access]\n", 1)[0] + (EXAMPLES / "deny-only.toml").read_text()
     run_case(parent, database, "deny-only and unknown client", deny,
-             [("1.1.1.1", "/", 403), (None, "/", 200)])
-    # CIRCL has standard country fields but its ASN needs the CIRCL decoder.
-    # This proves fallback mechanics, not a separately licensed MaxMind dataset.
-    second = '\n[[geoip.databases]]\nprovider = "circl-geo-open"\npath = "database.mmdb"\n'
+             [("1.1.1.1", "/", 403), (None, "/", 403), ("194.71.11.69", "/", 200)])
+    wrong_provider = replace_once(trusted, 'provider = "circl-geo-open"', 'provider = "maxmind"')
+    run_case(parent, database, "wrong provider", wrong_provider, [], (b"database type", b"provider"))
+    stale = replace_once(trusted, "min_build_epoch = 1782456909", "min_build_epoch = 1782456910")
+    run_case(parent, database, "database below build floor", stale, [], (b"min_build_epoch",))
+    changed = replace_once(trusted, 'sha256 = "dd26', 'sha256 = "0000')
+    run_case(parent, database, "digest mismatch", changed, [], (b"SHA-256 mismatch",))
+    second = '\n[[geoip.databases]]' + trusted.split("[[geoip.databases]]", 1)[1].split("[[vhosts]]", 1)[0]
     second = second.replace('"database.mmdb"', json.dumps(str(database)))
-    fallback = replace_once(trusted, 'provider = "circl-geo-open"', 'provider = "maxmind"')
-    fallback = replace_once(fallback, "[[vhosts]]", second + "\n[[vhosts]]")
-    run_case(parent, database, "fallback fills missing ASN", fallback, [("1.1.1.1", "/", 200)])
+    fallback = replace_once(trusted, "[[vhosts]]", second + "\n[[vhosts]]")
+    limited = replace_once(fallback, "[geoip]", '[geoip]\nmax_resident_bytes = "128MiB"')
+    run_case(parent, database, "combined size over budget", limited, [], (b"total GeoIP database size",))
     fallback_off = replace_once(fallback, "fallback_enabled = true", "fallback_enabled = false")
-    run_case(parent, database, "fallback disabled", fallback_off, [("1.1.1.1", "/", 403)])
+    run_case(parent, database, "fallback disabled", fallback_off, [("1.1.1.1", "/", 200)])
     missing = replace_once(fallback_off, second, second.replace(json.dumps(str(database)), '"missing.mmdb"'))
-    run_case(parent, database, "invalid second database even without fallback", missing, [], invalid=True)
+    run_case(parent, database, "invalid second database even without fallback", missing, [],
+             (b"invalid config: geoip.databases.path", b"missing.mmdb", b"os error 2"))
 
 
 if __name__ == "__main__":

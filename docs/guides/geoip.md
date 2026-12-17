@@ -50,6 +50,8 @@ Use [the complete local example](../../examples/geoip/local.toml) and its
 [static page](../../examples/geoip/site/index.html). Copy them into a directory
 owned by the service user, with no writable-by-others parent directory.
 Install a verified combined CIRCL MMDB as `database.mmdb` beside the TOML.
+The example pins the [historical CIRCL fixture](#circl-geo-open). For another
+release, set `sha256` and `min_build_epoch` to the values approved for that file.
 The database is not bundled with Fluxheim; see [Local Databases](#local-databases).
 
 The important part of that complete example is:
@@ -58,10 +60,14 @@ The important part of that complete example is:
 [geoip]
 enabled = true
 fallback_enabled = true
+max_database_bytes = "128MiB"
+max_resident_bytes = "256MiB"
 
 [[geoip.databases]]
 provider = "circl-geo-open"
 path = "database.mmdb"
+sha256 = "dd2607402f0614e4d4ff7a4bd4627e5e0e9bdedc7a97492d57c6e6a5c91b8423"
+min_build_epoch = 1782456909
 
 [[vhosts]]
 name = "geo"
@@ -138,9 +144,13 @@ route policy; the latter cannot relax a vhost denial.
 | --- | --- | --- |
 | `geoip.enabled` | Boolean, `false` | Loads local databases when true; requires the compiled feature. |
 | `geoip.fallback_enabled` | Boolean, `true` | True fills missing country/ASN fields from later databases. False uses only the first for lookup. |
+| `geoip.max_database_bytes` | 128 MiB | One file, from 1 byte to 512 MiB. |
+| `geoip.max_resident_bytes` | 256 MiB | Database buffers across overlapping generations in one process, from 1 byte to 1 GiB. |
 | `geoip.databases` | Array of tables, empty | When enabled: 1 to 8 entries, in lookup order. Every configured file is loaded and validated even when fallback is false. |
 | `geoip.databases[].provider` | Required string | Exactly `maxmind` or `circl-geo-open`. No network call or automatic provider discovery. |
 | `geoip.databases[].path` | Required path | Nonempty local MMDB path; relative paths are resolved by the config loader against the configuration base directory. |
+| `geoip.databases[].sha256` | Required when enabled | 64 hexadecimal digits. Checked against the bytes read from the verified file handle before MMDB parsing. |
+| `geoip.databases[].min_build_epoch` | Required when enabled | Positive Unix time in seconds. Reject an MMDB whose metadata build time is older than this value. |
 | `vhosts.access.enabled` / `vhosts.routes.access.enabled` | Boolean, `true` | Disables the entire policy at that scope when false, including IP and client-certificate rules, not just GeoIP. Validation still applies. |
 | `allow_countries` | String array, `[]` | Up to 512 entries; exactly two uppercase ASCII letters per entry, without duplicates. Empty means no country allow restriction. |
 | `deny_countries` | String array, `[]` | Same syntax/limit; matching country is denied even if also allowed. |
@@ -156,16 +166,16 @@ present in your dataset; `us`, `USA`, and `AS13335` are not valid policy values.
 - Any matching country or ASN deny rule rejects the request with 403.
 - Each nonempty allow list must match. Country and ASN allow lists combine
   with **AND**, not OR.
-- A missing country fails a nonempty country allow list; a missing ASN fails a
-  nonempty ASN allow list.
-- Deny-only rules permit missing/unmatched records. They are not a reliable
-  way to block every unknown network.
+- A missing country or ASN gives 403 if that field has any enabled allow or
+  deny rule. A country-only rule does not require an ASN, or vice versa.
 - IP and client-certificate checks remain additional requirements.
 - A route that has no GeoIP rule still remains subject to its vhost's rules.
 
 For a deny-only policy, replace the base file's access table with
 [deny-only.toml](../../examples/geoip/deny-only.toml). It rejects US records or
-ASN 13335, but permits unknown records unless another access rule denies them.
+ASN 13335. It also rejects clients missing either field, including local
+addresses without a database record. Verify that health probes can still
+reach their endpoints before upgrading.
 
 Append [route.toml](../../examples/geoip/route.toml) to the base file to restrict
 `/restricted/`. That route denies ASN 13335 even though the vhost allows it.
@@ -202,8 +212,13 @@ country-only first file cannot supply ASN, even if the second file contains it.
 
 Fallback is **not startup failover**: a missing, unreadable, oversized, malformed
 or untrusted later file still fails loading. Keep only files you intend to use.
-A database-type warning about missing country/ASN support is diagnostic;
-test known addresses, rather than trusting the type string alone.
+Fluxheim accepts CIRCL `GeoOpen-Country` and `GeoOpen-Country-ASN`, or MaxMind
+`GeoLite2-Country`, `GeoLite2-City`, `GeoLite2-ASN`, `GeoIP2-Country`,
+`GeoIP2-City`, `GeoIP2-ASN` and `GeoIP2-ISP`. A mismatched provider or unknown
+type prevents activation. For each enabled policy field, Fluxheim must also
+decode a usable value within the first 4,096 network records of an eligible
+database. With fallback disabled only the first file can satisfy this check.
+This tests the decoder, not coverage of every address. Test known clients too.
 
 ### Permissions And Resource Limits
 
@@ -229,11 +244,14 @@ in-container path and ensure its ownership/mode or ACL is acceptable to the
 container service user. A host path alone does not make the database visible
 inside the container.
 
-Bounds are 512 MiB per file, 1 GiB aggregate input bytes and 8 databases.
-The runtime checks size before allocating, reads the admitted length, probes
-for unexpected growth, and rejects changed descriptors/metadata. These bounds
-are not a total-process RAM limit: parsing and other services use memory too.
-Old and new router generations can overlap during reload.
+The runtime opens and sizes all files before allocating any database buffer.
+It reserves their combined size against the incoming configuration's resident
+limit, including active, draining and concurrently loading databases. A failed
+load releases its reservation. An old generation remains charged until its
+last reference is dropped. Two 79 MiB generations need at least 158 MiB.
+If the budget is too small, the new load fails; allow room for overlap or
+use a controlled restart. This is a database byte budget, not an RSS limit.
+Leave memory for parsing, other services and separate handoff processes.
 
 Raw country values longer than eight bytes are rejected before normalization;
 accepted database values must normalize to two ASCII letters. ASN zero is not
@@ -249,12 +267,20 @@ automatically reload after an atomic rename.
 2. Test known addresses and policy decisions; a well-formed database can still
    have unexpected geographical semantics.
 3. Install a versioned regular file with trusted ownership and permissions.
-4. Update the configured path and use the
+4. Update the configured path, SHA-256 and minimum approved build timestamp
+   together. Use the MMDB metadata's `build_epoch`, not the filesystem mtime.
+   Apply through the
    [verified snapshot/reload workflow](config-snapshots.md), or restart Fluxheim.
-   If replacing bytes at an unchanged path, restart rather than relying on
-   configuration-diff detection to notice the new data.
-5. Verify real allowed and denied requests after application. Keep the old
-   file/configuration for rollback until satisfied.
+5. Verify real allowed and denied requests after application. Protect access
+   to configuration and snapshots. Pinning stops replacement under unchanged
+   configuration, not rollback of the trusted configuration itself. Enforce
+   nondecreasing build floors in deployment tooling and retire older snapshots
+   if rollback to those releases must be prohibited.
+
+**Migration:** Add both pins to every enabled database, including fallbacks,
+before upgrading. Regenerate rollback snapshots that lack them. Fluxheim
+does not authenticate a publisher from a type name, fetch a new digest, or
+advance the configured floor automatically.
 
 An invalid replacement must not be treated as permission to allow all clients.
 A fresh process fails startup; do not stop a healthy deployment until its
@@ -280,6 +306,7 @@ Inspect local data with the same runtime lookup implementation:
 ```bash
 cargo run --locked -p fluxheim-geoip --features runtime --example lookup -- \
   circl-geo-open /var/lib/fluxheim/geo/2026-06-26-GeoOpen-Country-ASN.mmdb \
+  dd2607402f0614e4d4ff7a4bd4627e5e0e9bdedc7a97492d57c6e6a5c91b8423 1782456909 \
   1.1.1.1 8.8.8.8
 ```
 
@@ -309,12 +336,14 @@ as a routing template. See [logging](logging.md) for the actual event contract.
 ## Verification And Coverage
 
 ```bash
+cargo test --locked -p fluxheim-geoip --features runtime
 cargo test --locked -p fluxheim-config --features geoip geoip
 cargo test --locked -p fluxheim-config --no-default-features geoip
 sh scripts/smoke_geoip_circl.sh
 ```
 
-The live smoke downloads/checksums about 79 MiB and proves static serving,
+Native CI runs the runtime and configuration regressions using small local
+fixtures. The separate live smoke downloads/checksums about 79 MiB and proves static serving,
 direct proxying and two-origin load balancing with real country/ASN decisions.
 It is opt-in through `scripts/test_starter.py`, not an automatic normal-CI gate.
 Use `FLUXHEIM_GEOIP_CIRCL_DATABASE` for an existing file with the pinned digest,

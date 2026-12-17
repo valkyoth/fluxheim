@@ -566,7 +566,10 @@ fn native_host_router_constructs_geoip_runtime_fail_closed() {
             databases: vec![fluxheim_config::GeoIpDatabaseConfig {
                 provider: fluxheim_config::GeoIpProvider::CirclGeoOpen,
                 path: root.path().join("missing.mmdb"),
+                sha256: "a".repeat(64),
+                min_build_epoch: 1,
             }],
+            ..Default::default()
         },
         ..fluxheim_config::Config::default()
     };

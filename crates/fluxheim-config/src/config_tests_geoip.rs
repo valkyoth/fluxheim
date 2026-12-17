@@ -111,10 +111,14 @@ fn geoip_config_accepts_local_mmdb_providers() {
             [[geoip.databases]]
             provider = "maxmind"
             path = "/var/lib/fluxheim/geo/GeoLite2-Country.mmdb"
+            sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            min_build_epoch = 1
 
             [[geoip.databases]]
             provider = "circl-geo-open"
             path = "/var/lib/fluxheim/geo/circl-country.mmdb"
+            sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            min_build_epoch = 1
             "#,
     )
     .unwrap();
@@ -122,6 +126,44 @@ fn geoip_config_accepts_local_mmdb_providers() {
     let root = TestDir::new("geoip-providers");
     stage_databases(&mut config, &root);
     config.validate().unwrap();
+}
+
+#[cfg(all(feature = "geoip", not(feature = "privacy-mode")))]
+#[test]
+fn geoip_requires_pins_and_bounded_memory_on_load_and_reload() {
+    let (config, _root) = guide_config(GEOIP_GUIDE_BASE);
+    assert_eq!(config.geoip.max_database_bytes.as_u64(), 128 << 20);
+    assert_eq!(config.geoip.max_resident_bytes.as_u64(), 256 << 20);
+    let assert_invalid = |cfg: &Config, field| {
+        let snapshot = toml::to_string(cfg).unwrap();
+        assert!(
+            matches!(cfg.validate(), Err(ConfigError::InvalidGeoIpPolicy {field: actual,..}) if actual == field)
+        );
+        assert!(Config::load_snapshot_bytes(snapshot.as_bytes()).is_err());
+    };
+    for pin in [
+        String::new(),
+        "a".repeat(63),
+        "g".repeat(64),
+        "a".repeat(65),
+    ] {
+        let mut cfg = config.clone();
+        cfg.geoip.databases[0].sha256 = pin;
+        assert_invalid(&cfg, "geoip.databases.sha256");
+    }
+    let mut cfg = config.clone();
+    cfg.geoip.databases[0].min_build_epoch = 0;
+    assert_invalid(&cfg, "geoip.databases.min_build_epoch");
+    for limit in [0, (512 << 20) + 1] {
+        let mut cfg = config.clone();
+        cfg.geoip.max_database_bytes = crate::ByteSize::from_bytes(limit);
+        assert_invalid(&cfg, "geoip.max_database_bytes");
+    }
+    for limit in [0, (1024 << 20) + 1] {
+        let mut cfg = config.clone();
+        cfg.geoip.max_resident_bytes = crate::ByteSize::from_bytes(limit);
+        assert_invalid(&cfg, "geoip.max_resident_bytes");
+    }
 }
 
 #[cfg(all(feature = "geoip", not(feature = "privacy-mode")))]

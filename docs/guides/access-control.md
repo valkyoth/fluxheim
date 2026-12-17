@@ -244,8 +244,8 @@ deny_asns = [64514]
 ```
 
 These addresses/ASNs only illustrate syntax. IP, country and ASN allow conditions
-are ANDed, and every deny list still applies. Unknown country/ASN fails its
-nonempty allowlist; deny-only geographic rules do not deny absent data. GeoIP
+are ANDed, and every deny list still applies. If a geographic rule uses a
+field, a missing value gives 403 even for a deny-only rule. GeoIP
 rules require global GeoIP enablement even in a disabled access block. Consult
 the [GeoIP guide](geoip.md) for provider fields, databases, accuracy limits and
 complete runnable configurations. Geography is not proof of a person's identity.

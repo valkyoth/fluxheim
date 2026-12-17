@@ -31,6 +31,9 @@ fallback_enabled = true
 [[geoip.databases]]
 provider = "circl-geo-open"
 path = "database.mmdb"
+# CIRCL 2026-06-26. Update both values for a different verified release.
+sha256 = "dd2607402f0614e4d4ff7a4bd4627e5e0e9bdedc7a97492d57c6e6a5c91b8423"
+min_build_epoch = 1782456909
 
 [[vhosts]]
 name = "geo"

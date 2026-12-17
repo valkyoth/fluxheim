@@ -3871,14 +3871,21 @@ local MMDB Geo-Context lookup for access policy:
 [geoip]
 enabled = true
 fallback_enabled = true
+max_database_bytes = "128MiB"
+max_resident_bytes = "256MiB"
 
+# Replace example pins with approved values from each release.
 [[geoip.databases]]
 provider = "maxmind"
 path = "/var/lib/fluxheim/geo/GeoLite2-Country.mmdb"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+min_build_epoch = 1782456909
 
 [[geoip.databases]]
 provider = "circl-geo-open"
-path = "/var/lib/fluxheim/geo/circl-country.mmdb"
+path = "/var/lib/fluxheim/geo/2026-06-26-GeoOpen-Country-ASN.mmdb"
+sha256 = "dd2607402f0614e4d4ff7a4bd4627e5e0e9bdedc7a97492d57c6e6a5c91b8423"
+min_build_epoch = 1782456909
 ```
 
 `provider = "maxmind"` covers MaxMind GeoIP2/GeoLite2 MMDB files.
@@ -3891,11 +3898,13 @@ are ordered local fallbacks when `fallback_enabled = true`; Fluxheim fills
 missing country or ASN fields from later databases when possible. The pinned
 real-database setup and opt-in static/proxy/load-balancer proof are documented
 in [`docs/guides/geoip.md`](../guides/geoip.md).
-Fluxheim does not download GeoIP databases in-process. Each MMDB file is capped
-at 512 MiB, each loaded GeoIP runtime is capped at 1 GiB total, and at most
-eight databases are accepted. Aggregate capacity is checked from the verified
-open descriptor before its contents are allocated, read, or parsed. The loader
-allocates exactly the admitted length, reads it completely, then probes for one
+Fluxheim does not download databases. Each enabled entry needs a 64-digit
+hexadecimal SHA-256 pin and a positive minimum MMDB build time in Unix seconds.
+The provider type must match and reachable files must supply usable data for
+enabled policy fields. The defaults are 128 MiB per file and 256 MiB across
+live and incoming generations per process (maximum 512 MiB and 1 GiB respectively).
+At most eight files are accepted per configuration. Combined size is reserved
+before reading the first file. The loader reads the admitted length, then probes for one
 extra byte separately so concurrent file growth cannot amplify the heap
 allocation. Relative paths in configuration are resolved against the config
 base directory; runtime paths must be absolute and symlink-free. On Unix the
@@ -3920,9 +3929,8 @@ deny_asns = [64512]
 
 Country values must be uppercase ISO alpha-2 codes. ASN values are numeric and
 must be greater than zero. The Geo-Context API also validates these invariants
-and canonicalizes valid country values before they can reach policy. Geo allow
-lists fail closed when no Geo-Context is available; Geo deny lists deny only on
-a resolved match. See
+and canonicalizes valid country values before they can reach policy. A missing
+field rejects the request when used in an enabled allow or deny list. See
 [`docs/guides/geoip.md`](../guides/geoip.md) for the feature boundary and operational update
 pattern.
 

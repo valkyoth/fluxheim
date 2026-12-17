@@ -158,7 +158,10 @@ policy_fragment!(AccessLogFragment => AccessLoggingConfig {
 });
 
 policy_fragment!(GeoIpFragment => GeoIpConfig {
-    values { enabled: bool, fallback_enabled: bool, databases: Vec<GeoIpDatabaseConfig>, }
+    values {
+        enabled: bool, fallback_enabled: bool, max_database_bytes: ByteSize,
+        max_resident_bytes: ByteSize, databases: Vec<GeoIpDatabaseConfig>,
+    }
 });
 
 policy_fragment!(UdpFragment => UdpConfig {

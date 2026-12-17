@@ -1,0 +1,162 @@
+#![cfg(feature = "runtime")]
+
+use fluxheim_config::{ByteSize, GeoIpConfig, GeoIpDatabaseConfig, GeoIpProvider};
+use fluxheim_geoip::{GeoIpPolicyUsage, GeoIpRuntime};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+
+// These tests share the same process-wide capacity counter.
+static LOAD: Mutex<()> = Mutex::new(());
+
+const BOTH: GeoIpPolicyUsage = GeoIpPolicyUsage {
+    country: true,
+    asn: true,
+};
+
+// One IPv4 node. Both halves point at the same record after the MMDB separator.
+fn database(kind: &str, record: &[u8]) -> GeoIpDatabaseConfig {
+    let mut bytes = vec![0, 0, 17, 0, 0, 17];
+    bytes.extend([0; 16]);
+    bytes.extend(record);
+    bytes.extend(b"\xab\xcd\xefMaxMind.com\xe9");
+    bytes.extend(b"\x5bbinary_format_major_version\xa1\x02\x5bbinary_format_minor_version\xa0");
+    bytes.extend(b"\x4bbuild_epoch\x01\x02\x2a\x4ddatabase_type");
+    bytes.push(0x40 + u8::try_from(kind.len()).unwrap());
+    bytes.extend(kind.as_bytes());
+    bytes.extend(b"\x4bdescription\xe0\x4aip_version\xa1\x04\x49languages\x00\x04");
+    bytes.extend(b"\x4anode_count\xc1\x01\x4brecord_size\xa1\x18");
+    let root = fluxheim_common::test_support::unique_temp_path("geoip-pinned");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("fixture.mmdb");
+    std::fs::write(&path, &bytes).unwrap();
+    GeoIpDatabaseConfig {
+        path,
+        provider: GeoIpProvider::Maxmind,
+        min_build_epoch: 42,
+        sha256: Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect(),
+    }
+}
+
+fn split_config() -> GeoIpConfig {
+    GeoIpConfig {
+        enabled: true,
+        databases: vec![
+            database("GeoLite2-Country", b"\xe1\x47country\xe1\x48iso_code\x42SE"),
+            database(
+                "GeoLite2-ASN",
+                b"\xe1\x58autonomous_system_number\xc2\xfc\x01",
+            ),
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn reload_preserves_active_data_and_charges_draining_generations() {
+    let _guard = LOAD.lock().unwrap();
+    let mut config = split_config();
+    let size: u64 = config
+        .databases
+        .iter()
+        .map(|db| db.path.metadata().unwrap().len())
+        .sum();
+    config.max_resident_bytes = ByteSize::from_bytes(size * 2);
+    let load = |cfg: &GeoIpConfig| GeoIpRuntime::from_config(cfg, BOTH);
+    let active = Arc::new(load(&config).unwrap().unwrap());
+    let draining = active.clone();
+    drop(active);
+    let mut bad = config.clone();
+    bad.databases[1].sha256 = "0".repeat(64);
+    assert_eq!(
+        load(&bad).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let replacement = load(&config).unwrap().unwrap();
+    assert_eq!(
+        load(&config).unwrap_err().kind(),
+        std::io::ErrorKind::OutOfMemory
+    );
+    assert_eq!(
+        draining.lookup("192.0.2.1".parse().unwrap()).unwrap().asn(),
+        Some(64513)
+    );
+    drop(draining);
+    assert!(load(&config).unwrap().is_some());
+    drop(replacement);
+    config.max_database_bytes = ByteSize::from_bytes(1);
+    assert!(
+        load(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds 1 bytes")
+    );
+    config.max_database_bytes = ByteSize::from_bytes(513 << 20);
+    assert_eq!(
+        load(&config).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn coverage_requires_usable_records_in_reachable_databases() {
+    let _guard = LOAD.lock().unwrap();
+    let mut config = split_config();
+    let runtime = GeoIpRuntime::from_config(&config, BOTH).unwrap().unwrap();
+    let context = runtime.lookup("192.0.2.1".parse().unwrap()).unwrap();
+    assert_eq!(context.country_iso(), Some("SE"));
+    assert_eq!(context.asn(), Some(64513));
+    config.fallback_enabled = false;
+    assert!(
+        GeoIpRuntime::from_config(&config, BOTH)
+            .unwrap_err()
+            .to_string()
+            .contains("ASN policy")
+    );
+    config.databases.reverse();
+    assert!(
+        GeoIpRuntime::from_config(&config, BOTH)
+            .unwrap_err()
+            .to_string()
+            .contains("country policy")
+    );
+    config.fallback_enabled = true;
+    config.databases[0] = database("GeoLite2-ASN", b"\xe0");
+    assert!(
+        GeoIpRuntime::from_config(&config, BOTH)
+            .unwrap_err()
+            .to_string()
+            .contains("ASN policy")
+    );
+    config.enabled = false;
+    assert!(GeoIpRuntime::from_config(&config, BOTH).is_err());
+    assert!(
+        GeoIpRuntime::from_config(&config, GeoIpPolicyUsage::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn pins_provider_and_build_floor_apply_to_every_file_before_activation() {
+    let _guard = LOAD.lock().unwrap();
+    let mut config = split_config();
+    config.fallback_enabled = false;
+    let load_error = |cfg: &GeoIpConfig| {
+        GeoIpRuntime::from_config(cfg, GeoIpPolicyUsage::default())
+            .unwrap_err()
+            .to_string()
+    };
+    config.databases[1].min_build_epoch = 43;
+    assert!(load_error(&config).contains("min_build_epoch"));
+    config.databases[1].min_build_epoch = 42;
+    config.databases[1].provider = GeoIpProvider::CirclGeoOpen;
+    assert!(load_error(&config).contains("provider"));
+    config.databases[1] = database("Not-ASN", b"\xe0");
+    assert!(load_error(&config).contains("provider"));
+    config.databases[1] = database("GeoLite2-ASN", b"\xe0");
+    std::fs::write(&config.databases[1].path, b"changed").unwrap();
+    assert!(load_error(&config).contains("SHA-256 mismatch"));
+}

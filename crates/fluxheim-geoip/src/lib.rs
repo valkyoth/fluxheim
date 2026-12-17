@@ -72,6 +72,8 @@ mod geoip_runtime {
 
     use crate::GeoContext;
 
+    mod admission;
+    mod coverage;
     mod file_path;
     #[cfg(test)]
     mod tests;
@@ -80,25 +82,7 @@ mod geoip_runtime {
     use file_path::path_contains_symlink;
     use value::{admitted_geoip_total, normalized_asn, normalized_country};
 
-    const MAX_GEOIP_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
-    const MAX_TOTAL_GEOIP_DATABASE_BYTES: u64 = 1024 * 1024 * 1024;
-
-    #[derive(Clone, Copy, Debug)]
-    struct GeoIpLoadLimits {
-        max_database_bytes: u64,
-        max_total_bytes: u64,
-        max_databases: usize,
-    }
-
-    impl GeoIpLoadLimits {
-        const fn production() -> Self {
-            Self {
-                max_database_bytes: MAX_GEOIP_DATABASE_BYTES,
-                max_total_bytes: MAX_TOTAL_GEOIP_DATABASE_BYTES,
-                max_databases: MAX_GEOIP_DATABASES,
-            }
-        }
-    }
+    use admission::ResidentBytes;
 
     #[derive(Clone, Copy, Debug, Default)]
     pub struct GeoIpPolicyUsage {
@@ -110,6 +94,8 @@ mod geoip_runtime {
     pub struct GeoIpRuntime {
         databases: Vec<GeoIpDatabase>,
         fallback_enabled: bool,
+        // Drop the database buffers before returning their capacity.
+        _reservation: ResidentBytes<'static>,
     }
 
     impl GeoIpRuntime {
@@ -117,46 +103,57 @@ mod geoip_runtime {
             config: &GeoIpConfig,
             policy_usage: GeoIpPolicyUsage,
         ) -> io::Result<Option<Self>> {
-            Self::from_config_with_limits(config, policy_usage, GeoIpLoadLimits::production())
-        }
-
-        fn from_config_with_limits(
-            config: &GeoIpConfig,
-            policy_usage: GeoIpPolicyUsage,
-            limits: GeoIpLoadLimits,
-        ) -> io::Result<Option<Self>> {
             if !config.enabled {
+                if policy_usage.country || policy_usage.asn {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "GeoIP policies require enabled GeoIP databases",
+                    ));
+                }
                 return Ok(None);
             }
+            config
+                .validate_limits()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+            let maximum = config.max_resident_bytes.as_u64();
             let database_count = config.databases.len();
-            if database_count == 0 || database_count > limits.max_databases {
+            if database_count == 0 || database_count > MAX_GEOIP_DATABASES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
                         "GeoIP requires 1..={} databases; got {database_count}",
-                        limits.max_databases
+                        MAX_GEOIP_DATABASES
                     ),
                 ));
             }
+            let mut pending = Vec::with_capacity(database_count);
+            let mut total_bytes = 0u64;
+            for configured in &config.databases {
+                configured.validate_pins().map_err(|error| {
+                    io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
+                })?;
+                let verified =
+                    open_verified_mmdb(&configured.path, config.max_database_bytes.as_u64())?;
+                total_bytes = admitted_geoip_total(total_bytes, verified.byte_len, maximum)?;
+                pending.push((configured, verified));
+            }
+            let reservation = admission::reserve(total_bytes, maximum)?;
+            // Locals drop in reverse declaration order on a failed load.
+            // Keep the reservation until all partially loaded databases drop.
             let mut databases = Vec::new();
             databases
                 .try_reserve_exact(database_count)
                 .map_err(|error| {
                     io::Error::other(format!("failed to reserve GeoIP database list: {error}"))
                 })?;
-            let mut total_bytes = 0u64;
-            for configured in &config.databases {
-                let verified = open_verified_mmdb(&configured.path, limits.max_database_bytes)?;
-                let next_total =
-                    admitted_geoip_total(total_bytes, verified.byte_len, limits.max_total_bytes)?;
-                let database = GeoIpDatabase::from_open_file(configured.provider, verified)?;
-                databases.push(database);
-                total_bytes = next_total;
+            for (configured, verified) in pending {
+                databases.push(GeoIpDatabase::from_open_file(configured, verified)?);
             }
-            warn_if_policy_coverage_missing(&databases, policy_usage);
+            coverage::validate(&databases, config.fallback_enabled, policy_usage)?;
             Ok(Some(Self {
                 databases,
                 fallback_enabled: config.fallback_enabled,
+                _reservation: reservation,
             }))
         }
 
@@ -189,12 +186,17 @@ mod geoip_runtime {
     struct GeoIpDatabase {
         provider: GeoIpProvider,
         reader: Reader<Vec<u8>>,
-        database_type: String,
+        capabilities: GeoIpPolicyUsage,
     }
 
     impl GeoIpDatabase {
-        fn from_open_file(provider: GeoIpProvider, verified: VerifiedMmdbFile) -> io::Result<Self> {
+        fn from_open_file(
+            config: &fluxheim_config::GeoIpDatabaseConfig,
+            verified: VerifiedMmdbFile,
+        ) -> io::Result<Self> {
+            let provider = config.provider;
             let contents = read_verified_mmdb(verified)?;
+            coverage::verify_digest(&contents, &config.sha256)?;
             let reader = Reader::from_source(contents).map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -204,11 +206,16 @@ mod geoip_runtime {
                     ),
                 )
             })?;
-            let database_type = reader.metadata().database_type.clone();
+            let capabilities = coverage::capabilities(
+                provider,
+                &reader.metadata().database_type,
+                reader.metadata().build_epoch,
+                config.min_build_epoch,
+            )?;
             Ok(Self {
                 provider,
                 reader,
-                database_type,
+                capabilities,
             })
         }
 
@@ -216,6 +223,13 @@ mod geoip_runtime {
             let Ok(lookup) = self.reader.lookup(ip) else {
                 return (None, None);
             };
+            self.decode(&lookup)
+        }
+
+        fn decode(
+            &self,
+            lookup: &maxminddb::LookupResult<'_, Vec<u8>>,
+        ) -> (Option<String>, Option<u32>) {
             let country = lookup
                 .decode_path::<&str>(&path!["country", "iso_code"])
                 .ok()
@@ -242,41 +256,12 @@ mod geoip_runtime {
                         })
                         .flatten()
                 });
-            (country.and_then(normalized_country), asn)
-        }
-
-        fn appears_to_provide_country(&self) -> bool {
-            let database_type = self.database_type.to_ascii_lowercase();
-            database_type.contains("country") || database_type.contains("city")
-        }
-
-        fn appears_to_provide_asn(&self) -> bool {
-            let database_type = self.database_type.to_ascii_lowercase();
-            database_type.contains("asn")
-                || database_type.contains("connection-type")
-                || database_type.contains("isp")
-        }
-    }
-
-    fn warn_if_policy_coverage_missing(
-        databases: &[GeoIpDatabase],
-        policy_usage: GeoIpPolicyUsage,
-    ) {
-        if policy_usage.country
-            && !databases
-                .iter()
-                .any(GeoIpDatabase::appears_to_provide_country)
-        {
-            log::warn!(
-                target: "fluxheim::security",
-                "geoip: country access policies are configured but no loaded database type appears to provide country records"
-            );
-        }
-        if policy_usage.asn && !databases.iter().any(GeoIpDatabase::appears_to_provide_asn) {
-            log::warn!(
-                target: "fluxheim::security",
-                "geoip: ASN access policies are configured but no loaded database type appears to provide ASN records"
-            );
+            (
+                country
+                    .filter(|_| self.capabilities.country)
+                    .and_then(normalized_country),
+                asn.filter(|_| self.capabilities.asn),
+            )
         }
     }
 
@@ -530,16 +515,24 @@ mod geoip_runtime {
         contents.try_reserve_exact(expected).map_err(|error| {
             io::Error::other(format!("failed to reserve GeoIP database buffer: {error}"))
         })?;
-        contents.resize(expected, 0);
-        verified.file.read_exact(&mut contents).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "GeoIP database became shorter while reading {}: {error}",
-                    verified.path.display()
-                ),
-            )
-        })?;
+        // Touch only the bytes read, never pre-zero a database-sized buffer.
+        let mut chunk = [0u8; 16 * 1024];
+        while contents.len() < expected {
+            let len = (expected - contents.len()).min(chunk.len());
+            verified
+                .file
+                .read_exact(&mut chunk[..len])
+                .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "GeoIP database became shorter while reading {}: {error}",
+                            verified.path.display()
+                        ),
+                    )
+                })?;
+            contents.extend_from_slice(&chunk[..len]);
+        }
         post_read(contents.capacity());
         let mut extra = [0_u8; 1];
         if verified.file.read(&mut extra)? != 0 {

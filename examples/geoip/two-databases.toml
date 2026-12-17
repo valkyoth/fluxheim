@@ -1,4 +1,5 @@
 # Replace [geoip] and its database entries in local.toml with this block.
+# Replace both example hashes and build timestamps with approved provider values.
 [geoip]
 enabled = true
 fallback_enabled = true
@@ -6,7 +7,11 @@ fallback_enabled = true
 [[geoip.databases]]
 provider = "maxmind"
 path = "GeoLite2-Country.mmdb"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+min_build_epoch = 1782456909
 
 [[geoip.databases]]
 provider = "maxmind"
 path = "GeoLite2-ASN.mmdb"
+sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+min_build_epoch = 1782456909

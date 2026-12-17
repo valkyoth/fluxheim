@@ -178,6 +178,8 @@ fallback_enabled = true
 
 [[geoip.databases]]
 provider = "circl-geo-open"
+sha256 = "$CIRCL_SHA256"
+min_build_epoch = 1782456909
 path = "$DATABASE"
 
 [[vhosts]]

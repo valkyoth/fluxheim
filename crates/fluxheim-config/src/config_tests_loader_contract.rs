@@ -405,6 +405,12 @@ max_age_secs = 0
 
 #[test]
 fn database_fragments_preserve_replace_and_clear_lists_with_source_paths() {
+    let (_, limits) = fragments(
+        "[geoip]\nmax_database_bytes = '32MiB'\nmax_resident_bytes = '80MiB'",
+        "[geoip]\nmax_resident_bytes = '96MiB'",
+    );
+    assert_eq!(limits.geoip.max_database_bytes.as_u64(), 32 << 20);
+    assert_eq!(limits.geoip.max_resident_bytes.as_u64(), 96 << 20);
     let base = "[geoip]\nfallback_enabled = false\n[[geoip.databases]]\nprovider = 'maxmind'\npath = 'one.mmdb'";
     let (dir, cfg) = fragments(base, "[geoip]");
     assert!(!cfg.geoip.fallback_enabled);

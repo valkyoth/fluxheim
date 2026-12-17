@@ -547,6 +547,9 @@ fn record_geoip_policy_usage(
     access: &fluxheim_config::AccessPolicyConfig,
     usage: &mut GeoIpPolicyUsage,
 ) {
+    if !access.enabled {
+        return;
+    }
     usage.country |= !access.allow_countries.is_empty() || !access.deny_countries.is_empty();
     usage.asn |= !access.allow_asns.is_empty() || !access.deny_asns.is_empty();
 }

@@ -121,8 +121,13 @@ impl NativeIpAccessPolicy {
             return true;
         }
         let Some(geo_context) = geo_context else {
-            return !has_allow;
+            return false;
         };
+        if (!self.deny_countries.is_empty() && geo_context.country_iso.is_none())
+            || (!self.deny_asns.is_empty() && geo_context.asn.is_none())
+        {
+            return false;
+        }
         let country = geo_context
             .country_iso
             .as_deref()

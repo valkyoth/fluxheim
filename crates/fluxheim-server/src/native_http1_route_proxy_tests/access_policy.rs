@@ -362,6 +362,37 @@ async fn native_route_proxy_access_policy_checks_tls_client_identity() {
     assert_eq!(missing_response.status(), 403);
 }
 
+#[test]
+fn deny_only_geo_rules_require_only_the_fields_they_use() {
+    use crate::native_http1_route_limits::NativeIpAccessPolicy;
+    let country = NativeHttp1GeoContext {
+        country_iso: Some("SE".into()),
+        asn: None,
+    };
+    let asn = NativeHttp1GeoContext {
+        country_iso: None,
+        asn: Some(64513),
+    };
+    for (field, missing, present) in [(true, &asn, &country), (false, &country, &asn)] {
+        let mut cfg = fluxheim_config::AccessPolicyConfig::default();
+        if field {
+            cfg.deny_countries.push("NO".into());
+        } else {
+            cfg.deny_asns.push(64512);
+        }
+        let policy = NativeIpAccessPolicy::from_config(&cfg).unwrap();
+        assert!(!policy.allows(None, None, None));
+        assert!(!policy.allows(None, None, Some(missing)));
+        assert!(policy.allows(None, None, Some(present)));
+        cfg.enabled = false;
+        assert!(
+            NativeIpAccessPolicy::from_config(&cfg)
+                .unwrap()
+                .allows(None, None, None)
+        );
+    }
+}
+
 #[tokio::test]
 async fn native_route_proxy_access_policy_checks_geo_context() {
     let upstream = upstream_expect_path("/geo", "geo-ok").await;
@@ -419,6 +450,12 @@ async fn native_route_proxy_access_policy_checks_geo_context() {
     let allowed_response = proxy.handle(allowed_request).await;
     let denied_country_response = proxy.handle(denied_country_request).await;
     let denied_asn_response = proxy.handle(denied_asn_request).await;
+    let mut partial = route_test_request("/geo");
+    partial.geo_context = Some(NativeHttp1GeoContext {
+        country_iso: Some("SE".to_owned()),
+        asn: None,
+    });
+    assert_eq!(proxy.handle(partial).await.status(), 403);
     let missing_response = proxy.handle(route_test_request("/geo")).await;
 
     assert_eq!(allowed_response.status(), 200);

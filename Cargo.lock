@@ -1254,10 +1254,10 @@ version = "1.9.0"
 dependencies = [
  "fluxheim-common",
  "fluxheim-config",
- "log",
  "maxminddb",
  "rustix",
  "same-file",
+ "sha2 0.11.1",
  "windows-sys 0.61.2",
 ]
 

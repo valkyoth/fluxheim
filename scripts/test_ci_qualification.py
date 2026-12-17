@@ -206,6 +206,11 @@ class WorkflowTests(unittest.TestCase):
         for name in ("checks", "macos-portable", "windows-x86_64-portable"):
             commands = [s.get("run") for s in self.jobs[name]["steps"] if "if" not in s]
             self.assertIn("cargo test --workspace --locked", commands, name)
+            self.assertIn(
+                "cargo test --locked -p fluxheim-geoip --features runtime\n"
+                "cargo test --locked -p fluxheim-config --features geoip geoip\n",
+                commands, name,
+            )
         linux = "\n".join(s.get("run", "") for s in self.jobs["checks"]["steps"] if "if" not in s)
         for command in ("cargo fmt --all --check", "cargo clippy --all-targets -- -D warnings",
                         "cargo deny check", "cargo audit", "--features tls-openssl --lib contract_tests",
