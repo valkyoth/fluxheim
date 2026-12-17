@@ -545,8 +545,12 @@ Automatic activation does not depend on the renewal caller staying alive.
 The installer records a generation in the [certificate transaction](acme-recovery.md#install-recovery).
 Each gateway checks at startup, on local install notifications and every 30
 seconds, even if no certificate is due. It records a generation as loaded in
-memory only after a successful TLS reload. Failed attempts are retried.
-The companion still requests immediate reload over the Unix socket. A lost
+memory only after a successful TLS reload. An unreadable generation marker
+is retried on the next scan without hiding changes to other pairs.
+The companion can request an immediate reload over the Unix socket without
+waiting for the scan or requiring valid markers. Actual TLS reloads run one
+at a time and still validate the certificate files. A later automatic scan
+may repeat the reload to acknowledge a pending generation. A lost
 reply does not mean activation failed: check a fresh connection with the
 intended SNI. Install-only commands do not request automatic activation;
 as with any certificate file change, a later listener-wide reload or restart

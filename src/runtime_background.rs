@@ -48,15 +48,6 @@ mod activation;
 #[cfg(feature = "acme-client")]
 pub(super) use activation::ActivationMonitor;
 
-#[cfg(all(
-    test,
-    feature = "acme-client",
-    feature = "tls-rustls",
-    not(feature = "tls-openssl")
-))]
-#[path = "runtime_acme_activation_tests.rs"]
-mod activation_tests;
-
 #[cfg(all(feature = "acme-client", unix))]
 pub(super) fn certificate_reload_control_service(
     task: fluxheim_runtime::BackgroundTaskSpec,

@@ -13,6 +13,7 @@ pub(in crate::runtime) struct ActivationMonitor {
     reloader: DownstreamCertificateReloader,
     paths: Arc<[fluxheim_acme::AcmeCertificatePaths]>,
     loaded: Arc<Mutex<Vec<Generation>>>,
+    activation: Arc<Mutex<()>>,
 }
 
 impl ActivationMonitor {
@@ -30,30 +31,53 @@ impl ActivationMonitor {
         Some(Self {
             reloader: reloader?,
             loaded: Arc::new(Mutex::new(vec![None; paths.len()])),
+            activation: Arc::new(Mutex::new(())),
             paths,
         })
     }
 
-    // Called only on blocking workers. Explicit socket reloads must also
-    // work for manually installed certificates with no generation file.
+    // Serialize the actual resolver replacements, not the generation reads.
+    fn activate(&self) -> ReloadResult {
+        let _guard = self
+            .activation
+            .lock()
+            .map_err(|_| "certificate reload poisoned")?;
+        self.reloader.reload()?;
+        Ok(true)
+    }
+
     pub(super) fn reload_blocking(&self, explicit: bool) -> ReloadResult {
+        if explicit {
+            // Manual installs need no marker. Leave automatic acknowledgements
+            // to the monitor, even if this means an extra reload on the next scan.
+            return self.activate();
+        }
         let mut loaded = self
             .loaded
             .try_lock()
             .map_err(|_| "certificate reload busy")?;
-        let observed = self
-            .paths
-            .iter()
-            .map(fluxheim_acme::certificate_reload_generation_blocking)
-            .collect::<std::io::Result<Vec<_>>>()?;
+        let mut observed = loaded.clone();
+        let mut unreadable = false;
+        for (path, generation) in self.paths.iter().zip(&mut observed) {
+            match fluxheim_acme::certificate_reload_generation_blocking(path) {
+                Ok(value) => *generation = value,
+                Err(_) => unreadable = true,
+            }
+        }
+        if unreadable {
+            log::warn!("ACME activation marker unreadable; will retry on next scan");
+        }
         let changed = observed
             .iter()
             .zip(loaded.iter())
             .any(|(new, old)| new.is_some() && new != old);
-        if !explicit && !changed {
+        if !changed {
+            if unreadable {
+                return Err("ACME activation scan incomplete".into());
+            }
             return Ok(false);
         }
-        self.reloader.reload()?;
+        self.activate()?;
         // Never acknowledge a generation published while reload was running.
         *loaded = observed;
         Ok(true)
@@ -65,6 +89,10 @@ impl ActivationMonitor {
         tokio::task::spawn_blocking(move || monitor.reload_blocking(false)).await?
     }
 }
+
+#[cfg(all(test, feature = "tls-rustls", not(feature = "tls-openssl")))]
+#[path = "runtime_acme_activation_tests.rs"]
+mod activation_tests;
 
 #[async_trait::async_trait]
 impl crate::background::FluxBackgroundTask for ActivationMonitor {

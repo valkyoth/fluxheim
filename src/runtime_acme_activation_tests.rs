@@ -65,7 +65,7 @@ async fn check_activation() {
     assert!(ActivationMonitor::new(&config, Some(handle.clone())).is_none());
     config.tls.acme.renewal.reload_after_renewal = true;
     assert!(ActivationMonitor::new(&config, None).is_none());
-    let monitor = ActivationMonitor::new(&config, Some(handle)).unwrap();
+    let mut monitor = ActivationMonitor::new(&config, Some(handle)).unwrap();
     let server = tokio_rustls::TlsAcceptor::from(Arc::new(
         rustls::ServerConfig::builder()
             .with_no_client_auth()
@@ -144,10 +144,35 @@ async fn check_activation() {
         initial.cert.der()
     );
     assert!(!monitor.reconcile().await.unwrap());
+    // An unreadable second marker must not suppress the first pair, nor
+    // acknowledge the second pair until its marker becomes readable again.
+    let other = fluxheim_acme::managed_certificate_paths(root.path(), "other");
+    let other_marker = other.cert_path.with_file_name(".reload-generation");
+    std::fs::create_dir_all(other_marker.parent().unwrap()).unwrap();
+    std::fs::write(&other_marker, b"invalid").unwrap();
+    monitor.paths = vec![monitor.paths[0].clone(), other].into();
+    monitor.loaded.lock().unwrap().push(None);
+    std::fs::write(&generation, [b'c'; 32]).unwrap();
+    assert!(monitor.reconcile().await.unwrap());
+    assert!(monitor.reconcile().await.is_err());
+    std::fs::write(&other_marker, [b'd'; 32]).unwrap();
+    assert!(monitor.reconcile().await.unwrap());
+    assert!(!monitor.reconcile().await.unwrap());
+
+    install(&next);
+    std::fs::write(&generation, b"invalid").unwrap();
+    assert!(monitor.reconcile().await.is_err());
     assert!(
-        tokio::task::spawn_blocking(move || monitor.reload_blocking(true))
-            .await
-            .unwrap()
-            .unwrap()
+        tokio::task::spawn_blocking(move || {
+            let _scan = monitor.loaded.lock().unwrap();
+            monitor.reload_blocking(true)
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    );
+    assert_eq!(
+        &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],
+        next.cert.der()
     );
 }
