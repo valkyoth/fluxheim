@@ -12,10 +12,10 @@ default = []
 structured-events = ["dep:serde", "dep:serde_json", "dep:tokio", "dep:sanitization"]
 test-support = ["structured-events"]
 privacy-mode = []
-metrics-secret = ["dep:fluxheim-config", "dep:sanitization", "dep:zeroize"]
-otlp-http = ["dep:ureq", "dep:fluxheim-config", "dep:serde_json", "dep:zeroize"]
+metrics-secret = ["dep:fluxheim-config", "dep:sanitization"]
+otlp-http = ["dep:ureq", "dep:fluxheim-config", "dep:serde_json", "dep:sanitization"]
 otlp-metrics = ["dep:prometheus", "dep:serde_json"]
-otlp-trace = ["dep:fluxheim-config", "dep:serde_json", "otlp-http"]
+otlp-trace = ["dep:fluxheim-config", "dep:serde", "dep:serde_json", "otlp-http"]
 
 [dependencies]
 fluxheim-config = { path = "../fluxheim-config", optional = true }
@@ -27,7 +27,6 @@ sanitization = { version = "2.2.0", features = ["alloc"], optional = true }
 serde_json = { version = "1.0.157", optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 ureq = { version = "3.5.0", default-features = false, features = ["json", "rustls"], optional = true }
-zeroize = { version = "1.9.1", features = ["derive"], optional = true }
 
 [dev-dependencies]
 fluxheim-common = { path = "../fluxheim-common", features = ["test-support"] }

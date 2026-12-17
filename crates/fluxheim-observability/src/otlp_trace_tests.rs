@@ -1,6 +1,12 @@
 use super::*;
 use crate::OtlpHttpEndpoint as HttpEndpoint;
 
+fn build_trace_payload(span: TraceSpan, service: &str) -> String {
+    encode::payload(&span, service)
+        .unwrap()
+        .with_secret(|bytes| std::str::from_utf8(bytes).unwrap().to_owned())
+}
+
 #[test]
 fn parses_http_otlp_endpoint() {
     let endpoint = HttpEndpoint::parse("http://127.0.0.1:4318/v1/traces").unwrap();
@@ -115,6 +121,44 @@ fn accepts_runtime_request_and_attempt_labels() {
         s.php_outcome = Some(outcome.into());
         assert!(bounded_span(&s));
     }
+}
+
+#[test]
+fn trace_fields_and_encoded_bytes_stay_in_clearing_owners() {
+    use sanitization::{SecretVec, SecureSanitize};
+    let mut span = sample();
+    span.client = true;
+    span.parent_span_id = Some("a".repeat(16));
+    span.attempt = Some(2);
+    span.error = true;
+    let mut bytes: SecretVec = encode::payload(&span, "test \"service\"").unwrap();
+    assert!(std::mem::needs_drop::<TraceSpan>());
+    assert!(!format!("{span:?}{bytes:?}").contains(&span.trace_id));
+    bytes.with_secret(|body| {
+        let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let resource = &payload["resourceSpans"][0];
+        assert_eq!(
+            resource["resource"]["attributes"][0]["value"]["stringValue"],
+            "test \"service\""
+        );
+        let record = &resource["scopeSpans"][0]["spans"][0];
+        assert_eq!(record["kind"], "SPAN_KIND_CLIENT");
+        assert_eq!(record["status"]["code"], "STATUS_CODE_ERROR");
+        assert_eq!(record["parentSpanId"], "a".repeat(16));
+        assert!(
+            record["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["key"] == "fluxheim.upstream.attempt"
+                    && field["value"]["intValue"] == "2")
+        );
+    });
+    span.secure_sanitize();
+    assert!(span.trace_id.is_empty() && span.span_id.is_empty() && span.parent_span_id.is_none());
+    assert!(span.route.is_none() && span.vhost.is_empty());
+    bytes.clear_secret();
+    assert!(bytes.is_empty());
 }
 
 #[test]

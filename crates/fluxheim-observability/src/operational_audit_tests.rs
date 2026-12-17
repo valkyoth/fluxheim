@@ -24,7 +24,7 @@ fn reserved_completion_is_not_rate_limited_again() {
     assert!(reserve(&dispatcher, now).is_err());
     assert_eq!(dispatcher.status().audit.reserved, 100);
     for permit in permits {
-        permit.commit(AuditOutcome::Succeeded).unwrap();
+        permit.commit_blocking(AuditOutcome::Succeeded).unwrap();
     }
     dispatcher.shutdown(Duration::from_millis(500));
     let status = dispatcher.status().audit;
@@ -49,7 +49,7 @@ fn reserved_queued_and_inflight_audits_share_a_hard_capacity_bound() {
     assert_eq!(dispatcher.status().audit.accepted, 127);
     assert_eq!(dispatcher.status().audit.reserved, 1);
     assert!(reserve(&dispatcher, now + Duration::from_secs(5)).is_err());
-    assert!(permit.commit(AuditOutcome::Succeeded).is_err());
+    assert!(permit.commit_blocking(AuditOutcome::Succeeded).is_err());
     assert_eq!(dispatcher.status().audit.accepted, 128);
     assert_eq!(dispatcher.status().audit.pending, 128);
     assert_eq!(dispatcher.status().audit.reserved, 0);
@@ -114,7 +114,7 @@ fn shutdown_rejects_reservation_and_completion_without_leaking_credit() {
     let permit = reserve(&dispatcher, now).unwrap();
     dispatcher.shutdown(Duration::from_millis(500));
     assert!(reserve(&dispatcher, now).is_err());
-    assert!(permit.commit(AuditOutcome::Failed).is_err());
+    assert!(permit.commit_blocking(AuditOutcome::Failed).is_err());
     assert_eq!(dispatcher.status().audit.reserved, 0);
     assert_eq!(dispatcher.status().audit.accepted, 0);
     assert_eq!(
@@ -142,11 +142,11 @@ fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
     let held = reserve(&dispatcher, now).unwrap();
     reserve(&dispatcher, now)
         .unwrap()
-        .commit(AuditOutcome::Succeeded)
+        .commit_blocking(AuditOutcome::Succeeded)
         .unwrap_err();
     wait_until(|| !dispatcher.status().audit.worker_alive);
     assert!(reserve(&dispatcher, now).is_err());
-    assert!(held.commit(AuditOutcome::Failed).is_err());
+    assert!(held.commit_blocking(AuditOutcome::Failed).is_err());
     assert_eq!(dispatcher.status().audit.sink_errors, 1);
     assert_eq!(dispatcher.status().audit.written, 0);
     assert_eq!(dispatcher.status().audit.reserved, 0);
@@ -186,7 +186,7 @@ fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
     });
     assert!(dispatcher.status().audit.accepted <= 127);
     let before = dispatcher.status().audit.accepted;
-    let completion = std::thread::spawn(move || held.commit(AuditOutcome::Succeeded));
+    let completion = std::thread::spawn(move || held.commit_blocking(AuditOutcome::Succeeded));
     wait_until(|| dispatcher.status().audit.accepted > before);
     let accepted = dispatcher.status().audit.accepted;
     gate.release();

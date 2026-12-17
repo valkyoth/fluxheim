@@ -85,8 +85,9 @@ pub struct AuditPermit {
 
 impl AuditPermit {
     /// Wait up to 250 ms for the writer to finish and flush the outcome.
-    /// Run off async executors. Failure does not imply the mutation was undone.
-    pub fn commit(mut self, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
+    /// Tokio callers must run the mutation and receipt wait in a bounded
+    /// `spawn_blocking` task. Failure does not imply the mutation was undone.
+    pub fn commit_blocking(mut self, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
         crate::operational::metrics::record(crate::operational::metrics::Measurement::Event(data(
             self.operation,
             outcome,

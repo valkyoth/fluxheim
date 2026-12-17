@@ -94,7 +94,7 @@ not sample all traffic; see [tracing](opentelemetry-tracing.md).
 | Metrics preflight | At most 1024 families; names 256 bytes, descriptions 1024; 16 labels per point, label names 128/value 256; 128 histogram buckets; aggregate weighted input budget 512 KiB |
 | Queued trace items | `queue_size`, 1..1,000,000; default 8192, subject also to the byte ceiling |
 | Queued metrics items | One pending snapshot; an active snapshot can also be in flight |
-| Payload storage | At most 8 MiB queued string capacity plus one active payload of at most 4 MiB per worker; queue-entry/JSON/transport overhead is additional |
+| Payload storage | At most 8 MiB queued buffer capacity plus one active payload of at most 4 MiB per worker; queue-entry/JSON/transport overhead is additional |
 | Wire request | At most 4 MiB; oversized snapshots are dropped as a whole, not truncated into invalid OTLP |
 | Response | At most 16 KiB headers and 16 KiB successful-response body; error bodies are not consumed |
 | Concurrent delivery | One HTTP request per worker; at most 32 workers process-wide |
@@ -110,6 +110,12 @@ full, stopped or out of byte budget. Expired queued data is discarded without
 contacting the collector. Metrics collection
 still obtains the existing bounded registry snapshot; exporter limits are not
 a new bound on arbitrary third-party Prometheus collector implementations.
+
+The worker takes ownership of export buffers before admission. Sanitization
+clears their full capacity on drop, including rejection, expiry and shutdown
+discard. Retries borrow the same bytes. Traces serialize directly into a
+clearing buffer. This does not erase copies held by transport libraries or
+collectors, or guarantee cleanup on abrupt process termination.
 
 OS DNS calls cannot be cancelled portably. A stuck OS lookup can retain the
 single DNS thread until the resolver returns, but cannot create more DNS threads

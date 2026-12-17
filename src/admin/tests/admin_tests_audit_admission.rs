@@ -19,6 +19,64 @@ fn assert_unavailable(response: AdminResponse) {
     assert_eq!(response.body, br#"{"error":"audit_unavailable"}"#);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn audit_receipt_leaves_the_only_runtime_thread_free_to_release_the_sink() {
+    use std::time::Duration;
+    struct PausedFlush {
+        started: Option<tokio::sync::oneshot::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+    impl std::io::Write for PausedFlush {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.started.take().unwrap().send(()).unwrap();
+            self.release
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(std::io::Error::other)
+        }
+    }
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut app = app();
+    app.self_healing_enabled = false;
+    app.audit_dispatcher = Some(Arc::new(
+        Dispatcher::new(
+            EventFormat::Json,
+            Arc::new(|_| true),
+            [
+                Box::new(std::io::sink()),
+                Box::new(std::io::sink()),
+                Box::new(PausedFlush {
+                    started: Some(started),
+                    release: wait,
+                }),
+            ],
+        )
+        .unwrap(),
+    ));
+    let task = tokio::spawn(async move {
+        let request = native_request(
+            "POST",
+            "/_fluxheim/snapshot",
+            vec![(
+                header::AUTHORIZATION.as_str().to_owned(),
+                "Bearer secret-token".to_owned(),
+            )],
+        );
+        fluxheim_server::NativeHttp1Handler::handle(&app, request).await
+    });
+    // An inline receipt wait would time out before this task could resume.
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!task.is_finished());
+    release.send(()).unwrap();
+    assert_eq!(task.await.unwrap().status(), StatusCode::CREATED.as_u16());
+}
+
 #[test]
 fn disabled_audit_rejects_every_mutation_before_dispatch_but_not_reads_or_auth() {
     let mut app = app();

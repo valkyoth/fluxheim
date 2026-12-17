@@ -58,7 +58,7 @@ pub(super) fn complete(
     response: AdminResponse,
 ) -> AdminResponse {
     if let Some(permit) = permit
-        && permit.commit(outcome).is_err()
+        && permit.commit_blocking(outcome).is_err()
     {
         // The operation may already have executed. Do not report a false success
         // or imply that retrying is safe; this differs from pre-mutation rejection.

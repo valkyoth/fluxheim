@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::otlp_delivery::{Delivery, ExportOutcome, ExportSignal, MAX_EXPORT_BYTES};
+use sanitization::SecretVec;
 
 #[cfg(test)]
 #[path = "otlp_worker_tests.rs"]
@@ -118,7 +119,7 @@ struct Queue {
     finished: bool,
 }
 struct Job {
-    payload: String,
+    payload: SecretVec,
     deadline: Instant,
 }
 struct State {
@@ -195,21 +196,27 @@ impl ExportWorker {
     /// Never waits for collector I/O or queue capacity. Rejects new work after shutdown.
     /// The short queue lock covers bookkeeping only, never delivery or retry waits.
     pub fn try_export(&self, payload: String) -> bool {
+        // Take ownership before any rejection. Keep the same allocation through retries.
+        self.try_export_bytes(SecretVec::from_vec(payload.into_bytes()))
+    }
+
+    pub(crate) fn try_export_bytes(&self, payload: SecretVec) -> bool {
+        let bytes = payload.capacity();
         let state = &self.0.0;
-        if payload.is_empty() || payload.capacity() > MAX_EXPORT_BYTES {
+        if payload.is_empty() || bytes > MAX_EXPORT_BYTES {
             self.record_drop();
             return false;
         }
         let mut queue = state.queue.lock().unwrap_or_else(|e| e.into_inner());
         if queue.stop.is_some()
             || queue.items.len() >= state.limit
-            || payload.capacity() > MAX_QUEUE_BYTES.saturating_sub(queue.bytes)
+            || bytes > MAX_QUEUE_BYTES.saturating_sub(queue.bytes)
         {
             self.record_drop();
             return false;
         }
-        queue.bytes += payload.capacity();
-        add(&state.health.queued_bytes, payload.capacity() as u64);
+        queue.bytes += bytes;
+        add(&state.health.queued_bytes, bytes as u64);
         queue.items.push_back(Job {
             payload,
             deadline: Instant::now() + state.timeout,
@@ -258,7 +265,7 @@ pub fn shutdown_exports() {
 
 fn run(state: Arc<State>, delivery: Delivery, on_complete: Option<fn(ExportOutcome)>) {
     loop {
-        let payload = {
+        let job = {
             let mut queue = state.queue.lock().unwrap_or_else(|e| e.into_inner());
             while queue.items.is_empty() && queue.stop.is_none() {
                 queue = state.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -270,23 +277,28 @@ fn run(state: Arc<State>, delivery: Delivery, on_complete: Option<fn(ExportOutco
                 sub(&state.health.queued_bytes, queue.bytes as u64);
                 let discarded = std::mem::take(&mut queue.items);
                 queue.bytes = 0;
-                queue.finished = true;
-                state.wake.notify_all();
                 drop(queue);
                 drop(discarded);
+                state
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .finished = true;
+                state.wake.notify_all();
                 return;
             }
-            let Some(payload) = queue.items.pop_front() else {
+            let Some(job) = queue.items.pop_front() else {
                 continue;
             };
-            queue.bytes = queue.bytes.saturating_sub(payload.payload.capacity());
-            sub(
-                &state.health.queued_bytes,
-                payload.payload.capacity() as u64,
-            );
-            payload
+            let bytes = job.payload.capacity();
+            queue.bytes = queue.bytes.saturating_sub(bytes);
+            sub(&state.health.queued_bytes, bytes as u64);
+            job
         };
-        let outcome = deliver(&state, &delivery, &payload.payload, payload.deadline);
+        let outcome = job
+            .payload
+            .with_secret(|payload| deliver(&state, &delivery, payload, job.deadline));
+        drop(job);
         state.health.last_outcome.store(
             match outcome {
                 ExportOutcome::Success => 1,
@@ -309,7 +321,7 @@ fn run(state: Arc<State>, delivery: Delivery, on_complete: Option<fn(ExportOutco
     }
 }
 
-fn deliver(state: &State, delivery: &Delivery, payload: &str, end: Instant) -> ExportOutcome {
+fn deliver(state: &State, delivery: &Delivery, payload: &[u8], end: Instant) -> ExportOutcome {
     let mut outcome = ExportOutcome::Transport;
     for attempt in 0..ATTEMPTS {
         let deadline = state

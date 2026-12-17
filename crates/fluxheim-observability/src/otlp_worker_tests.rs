@@ -150,6 +150,10 @@ fn shutdown_and_last_owner_drop_stop_idle_workers() {
 #[test]
 fn queue_byte_count_limits_are_enforced_before_admission() {
     let worker = worker("http://127.0.0.1:1/v1/traces");
+    assert!(!worker.try_export(String::new()));
+    let mut spare = String::with_capacity(MAX_EXPORT_BYTES + 1);
+    spare.push_str("{}");
+    assert!(!worker.try_export(spare));
     assert!(!worker.try_export("a".repeat(MAX_EXPORT_BYTES + 1)));
     let mut queue = worker.0.0.queue.lock().unwrap();
     // Hold a full queue behind its lock so the worker cannot race the assertions.
@@ -160,6 +164,53 @@ fn queue_byte_count_limits_are_enforced_before_admission() {
     worker.shutdown();
     wait_finished(&worker.0.0);
     assert!(!worker.try_export("after-stop".into()));
+}
+
+#[test]
+fn queued_allocations_are_protected_and_released_on_expiry_and_shutdown() {
+    for stop_now in [false, true] {
+        // Control dequeue deterministically by starting the worker after admission.
+        static HEALTH: Health = Health::new();
+        let state = Arc::new(State {
+            queue: Mutex::new(Queue::default()),
+            wake: Condvar::new(),
+            limit: 1,
+            timeout: Duration::ZERO,
+            health: &HEALTH,
+        });
+        let worker = ExportWorker(Arc::new(Owner(state.clone())));
+        let mut payload = String::with_capacity(1024);
+        payload.push_str("fixture-label");
+        let capacity = payload.capacity();
+        assert!(worker.try_export(payload));
+        assert!(!worker.try_export("queue-full".into()));
+        {
+            let mut queue = state.queue.lock().unwrap();
+            let protected: &SecretVec = &queue.items.front().unwrap().payload;
+            assert_eq!(protected.capacity(), capacity);
+            assert_eq!(queue.bytes, capacity);
+            protected.with_secret(|bytes| assert_eq!(bytes, b"fixture-label"));
+            assert!(!format!("{protected:?}").contains("fixture-label"));
+            queue.stop = Some(Instant::now() + if stop_now { Duration::ZERO } else { DRAIN });
+        }
+        let delivery = Delivery::new(
+            "http://127.0.0.1:1/v1/metrics",
+            None,
+            None,
+            ExportSignal::Metrics,
+        )
+        .unwrap();
+        let failed = HEALTH.failed.load(Ordering::Relaxed);
+        run(state.clone(), delivery, None);
+        let queue = state.queue.lock().unwrap();
+        assert!(queue.finished && queue.items.is_empty());
+        assert_eq!(queue.bytes, 0);
+        assert_eq!(HEALTH.queued_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            HEALTH.failed.load(Ordering::Relaxed),
+            failed + u64::from(!stop_now)
+        );
+    }
 }
 
 #[test]
@@ -254,7 +305,7 @@ fn expired_jobs_never_contact_collector() {
     .unwrap();
     let worker = worker("http://127.0.0.1:1/v1/traces");
     assert_eq!(
-        deliver(&worker.0.0, &delivery, "{}", Instant::now()),
+        deliver(&worker.0.0, &delivery, b"{}", Instant::now()),
         ExportOutcome::Transport
     );
     worker.shutdown();
@@ -266,7 +317,7 @@ fn oversized_response_bodies_are_bounded() {
     let (endpoint, fixture) = collector(vec![response(200, &"x".repeat(20 * 1024))]);
     let delivery = Delivery::new(&endpoint, None, None, ExportSignal::Metrics).unwrap();
     assert_eq!(
-        delivery.post("{}", Duration::from_secs(1)),
+        delivery.post(b"{}", Duration::from_secs(1)),
         ExportOutcome::Malformed
     );
     fixture.join().unwrap();
@@ -282,7 +333,12 @@ fn retry_after_longer_than_remaining_budget_drops_without_sleeping() {
     let worker = worker("http://127.0.0.1:1/v1/traces");
     let start = Instant::now();
     assert_eq!(
-        deliver(&worker.0.0, &delivery, "{}", start + Duration::from_secs(1)),
+        deliver(
+            &worker.0.0,
+            &delivery,
+            b"{}",
+            start + Duration::from_secs(1)
+        ),
         ExportOutcome::Retry(Duration::from_secs(60))
     );
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -310,7 +366,7 @@ fn stalled_response_after_headers_obeys_the_request_deadline() {
     let delivery = Delivery::new(&endpoint, None, None, ExportSignal::Traces).unwrap();
     let start = Instant::now();
     assert_eq!(
-        delivery.post("{}", Duration::from_millis(100)),
+        delivery.post(b"{}", Duration::from_millis(100)),
         ExportOutcome::Malformed
     );
     assert!(start.elapsed() < Duration::from_millis(450));

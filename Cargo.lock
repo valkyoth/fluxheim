@@ -1330,7 +1330,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "ureq",
- "zeroize",
 ]
 
 [[package]]

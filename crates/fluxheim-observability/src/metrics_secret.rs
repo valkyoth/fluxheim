@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::Path;
 
 use sanitization::SecretString;
-use zeroize::Zeroizing;
+use sanitization::wipe::WipeOnDrop;
 
 const MAX_METRICS_TOKEN_BYTES: usize = 8 * 1024;
 const MAX_METRICS_TOKEN_FILE_BYTES: u64 = MAX_METRICS_TOKEN_BYTES as u64;
@@ -25,19 +25,21 @@ pub fn load_native_metrics_token(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let token = raw.trim();
-    if token.is_empty() {
-        Err("metrics token cannot be empty".into())
-    } else if token.len() > MAX_METRICS_TOKEN_BYTES {
-        Err(format!("metrics token cannot exceed {MAX_METRICS_TOKEN_BYTES} bytes").into())
-    } else {
-        Ok(Some(SecretString::from_secret_str(token)))
-    }
+    raw.with_secret(|raw| {
+        let token = raw.trim();
+        if token.is_empty() {
+            Err("metrics token cannot be empty".into())
+        } else if token.len() > MAX_METRICS_TOKEN_BYTES {
+            Err(format!("metrics token cannot exceed {MAX_METRICS_TOKEN_BYTES} bytes").into())
+        } else {
+            Ok(Some(SecretString::from_secret_str(token)))
+        }
+    })
 }
 
 fn read_metrics_secret_file(
     path: &Path,
-) -> Result<Zeroizing<String>, Box<dyn Error + Send + Sync>> {
+) -> Result<WipeOnDrop<String>, Box<dyn Error + Send + Sync>> {
     if metrics_secret_parent_path_contains_symlink(path).map_err(|error| {
         format!(
             "failed to inspect metrics token parent path {}: {error}",
@@ -100,16 +102,18 @@ fn read_bounded_metrics_secret_file(
     file: fs::File,
     path: &Path,
     max_bytes: u64,
-) -> Result<Zeroizing<String>, Box<dyn Error + Send + Sync>> {
-    let mut token = Zeroizing::new(String::new());
+) -> Result<WipeOnDrop<String>, Box<dyn Error + Send + Sync>> {
+    let mut token = WipeOnDrop::new(String::with_capacity(MAX_METRICS_TOKEN_BYTES + 1));
     let mut limited = file.take(max_bytes.saturating_add(1));
-    limited.read_to_string(&mut token).map_err(|error| {
-        format!(
-            "failed to read metrics token file {}: {error}",
-            path.display()
-        )
-    })?;
-    if token.len() as u64 > max_bytes {
+    let read = token
+        .with_secret_mut(|text| limited.read_to_string(text))
+        .map_err(|error| {
+            format!(
+                "failed to read metrics token file {}: {error}",
+                path.display()
+            )
+        })?;
+    if read as u64 > max_bytes {
         return Err(format!(
             "metrics token file {} changed while reading and exceeded {max_bytes} bytes",
             path.display(),
@@ -153,13 +157,39 @@ mod tests {
             );
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-        assert_eq!(read_metrics_secret_file(&path).unwrap().trim(), "fixture");
+        read_metrics_secret_file(&path)
+            .unwrap()
+            .with_secret(|s| assert_eq!(s.trim(), "fixture"));
         symlink(&path, &link).unwrap();
         assert!(read_metrics_secret_file(&link).is_err());
         assert!(read_metrics_secret_file(&parent).is_err());
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o770)).unwrap();
         assert!(read_metrics_secret_file(&path).is_err());
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn metrics_read_preserves_the_limit_and_redacts_debug() {
+        let path = unique_temp_path("metrics-token-limit");
+        fs::write(&path, [b'x'; MAX_METRICS_TOKEN_BYTES]).unwrap();
+        let raw = read_bounded_metrics_secret_file(
+            fs::File::open(&path).unwrap(),
+            &path,
+            MAX_METRICS_TOKEN_FILE_BYTES,
+        )
+        .unwrap();
+        raw.with_secret(|s| assert_eq!(s.len(), MAX_METRICS_TOKEN_BYTES));
+        assert!(!format!("{raw:?}").contains("xxxx"));
+        fs::write(&path, [0xff]).unwrap();
+        assert!(
+            read_bounded_metrics_secret_file(
+                fs::File::open(&path).unwrap(),
+                &path,
+                MAX_METRICS_TOKEN_FILE_BYTES
+            )
+            .is_err()
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -189,7 +219,9 @@ mod tests {
         let result = read_metrics_secret_file(&canonical);
         fs::remove_file(&token).unwrap();
         assert!(!inspected.unwrap());
-        assert_eq!(result.unwrap().as_str(), "fixture-token\n");
+        result
+            .unwrap()
+            .with_secret(|s| assert_eq!(s, "fixture-token\n"));
     }
 
     #[cfg(unix)]

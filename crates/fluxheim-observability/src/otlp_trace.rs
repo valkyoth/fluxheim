@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use serde_json::json;
-
 use fluxheim_config::OtlpTraceExportConfig;
 
 #[derive(Debug, Clone)]
@@ -50,8 +48,12 @@ impl TraceExporter {
             self.worker.record_drop();
             return;
         }
-        self.worker
-            .try_export(build_trace_payload(span, &self.service_name));
+        match encode::payload(&span, &self.service_name) {
+            Ok(payload) => {
+                self.worker.try_export_bytes(payload);
+            }
+            Err(_) => self.worker.record_drop(),
+        }
     }
 }
 
@@ -108,220 +110,43 @@ fn bounded_span(span: &TraceSpan) -> bool {
         )
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TraceSpan {
-    pub client: bool,
-    pub attempt: Option<u32>,
-    pub trace_id: String,
-    pub span_id: String,
-    pub parent_span_id: Option<String>,
-    pub name: String,
-    pub method: String,
-    pub vhost: String,
-    pub route: Option<String>,
-    pub status_code: Option<u16>,
-    pub error: bool,
-    pub start_time_unix_nanos: u128,
-    pub end_time_unix_nanos: u128,
-    pub request_body_bytes: Option<u64>,
-    pub response_body_bytes: Option<u64>,
-    pub load_balancer_upstream_alias: Option<String>,
-    pub load_balancer_retries: Option<u8>,
-    pub cache_phase: Option<String>,
-    pub cache_lookup_duration_ms: Option<f64>,
-    pub cache_lock_wait_duration_ms: Option<f64>,
-    pub compression_encoding: Option<String>,
-    pub php_runtime: Option<String>,
-    pub php_outcome: Option<String>,
+sanitization::secure_drop_struct! {
+    #[derive(Clone, PartialEq)]
+    pub struct TraceSpan {
+        pub client: bool,
+        pub attempt: Option<u32>,
+        pub trace_id: String,
+        pub span_id: String,
+        pub parent_span_id: Option<String>,
+        pub name: String,
+        pub method: String,
+        pub vhost: String,
+        pub route: Option<String>,
+        pub status_code: Option<u16>,
+        pub error: bool,
+        pub start_time_unix_nanos: u128,
+        pub end_time_unix_nanos: u128,
+        pub request_body_bytes: Option<u64>,
+        pub response_body_bytes: Option<u64>,
+        pub load_balancer_upstream_alias: Option<String>,
+        pub load_balancer_retries: Option<u8>,
+        pub cache_phase: Option<String>,
+        pub cache_lookup_duration_ms: Option<f64>,
+        pub cache_lock_wait_duration_ms: Option<f64>,
+        pub compression_encoding: Option<String>,
+        pub php_runtime: Option<String>,
+        pub php_outcome: Option<String>,
+    }
 }
 
-fn build_trace_payload(span: TraceSpan, service_name: &str) -> String {
-    let mut attributes = vec![string_attr("http.request.method", span.method)];
-    if safe_low_cardinality_name(&span.vhost) {
-        attributes.push(string_attr("fluxheim.vhost", span.vhost));
+impl std::fmt::Debug for TraceSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TraceSpan([REDACTED])")
     }
-    attributes.push(bool_attr("error", span.error));
-    if let Some(size) = span.request_body_bytes {
-        attributes.push(int_attr("http.request.body.size", size));
-    }
-    if let Some(size) = span.response_body_bytes {
-        attributes.push(int_attr("http.response.body.size", size));
-    }
-    let mut span_json = json!({
-        "traceId": span.trace_id,
-        "spanId": span.span_id,
-        "name": span.name,
-        "kind": if span.client { "SPAN_KIND_CLIENT" } else { "SPAN_KIND_SERVER" },
-        "startTimeUnixNano": span.start_time_unix_nanos.to_string(),
-        "endTimeUnixNano": span.end_time_unix_nanos.to_string(),
-        "attributes": attributes,
-        "status": {
-            "code": if span.error { "STATUS_CODE_ERROR" } else { "STATUS_CODE_OK" }
-        }
-    });
-
-    if let Some(attempt) = span.attempt
-        && let Some(attributes) = span_json["attributes"].as_array_mut()
-    {
-        attributes.push(int_attr("fluxheim.upstream.attempt", u64::from(attempt)));
-    }
-
-    if let Some(parent_span_id) = span.parent_span_id
-        && let Some(object) = span_json.as_object_mut()
-    {
-        object.insert("parentSpanId".to_owned(), json!(parent_span_id));
-    }
-    if let Some(status_code) = span.status_code
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(int_attr("http.response.status_code", status_code as u64));
-    }
-    if let Some(route) = span.route
-        && safe_low_cardinality_name(&route)
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr("fluxheim.route", route));
-    }
-    if let Some(upstream_alias) = span
-        .load_balancer_upstream_alias
-        .filter(|value| safe_low_cardinality_name(value))
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr(
-            "fluxheim.load_balancer.upstream",
-            upstream_alias,
-        ));
-    }
-    if let Some(retries) = span.load_balancer_retries
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(int_attr("fluxheim.load_balancer.retries", retries as u64));
-    }
-    if let Some(cache_phase) = span.cache_phase
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr("fluxheim.cache.phase", cache_phase));
-    }
-    if let Some(duration_ms) = span.cache_lookup_duration_ms
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(double_attr(
-            "fluxheim.cache.lookup.duration_ms",
-            duration_ms,
-        ));
-    }
-    if let Some(duration_ms) = span.cache_lock_wait_duration_ms
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(double_attr(
-            "fluxheim.cache.lock_wait.duration_ms",
-            duration_ms,
-        ));
-    }
-    if let Some(compression_encoding) = span.compression_encoding
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr(
-            "fluxheim.compression.encoding",
-            compression_encoding,
-        ));
-    }
-    if let Some(php_runtime) = span.php_runtime
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr("fluxheim.php.runtime", php_runtime));
-    }
-    if let Some(php_outcome) = span.php_outcome
-        && let Some(attributes) = span_json
-            .as_object_mut()
-            .and_then(|object| object.get_mut("attributes"))
-            .and_then(|attributes| attributes.as_array_mut())
-    {
-        attributes.push(string_attr("fluxheim.php.outcome", php_outcome));
-    }
-
-    json!({
-        "resourceSpans": [{
-            "resource": {
-                "attributes": [
-                    string_attr("service.name", service_name),
-                    string_attr("service.version", env!("CARGO_PKG_VERSION")),
-                ]
-            },
-            "scopeSpans": [{
-                "scope": {
-                    "name": "fluxheim",
-                    "version": env!("CARGO_PKG_VERSION")
-                },
-                "spans": [span_json]
-            }]
-        }]
-    })
-    .to_string()
 }
 
-fn string_attr(key: &str, value: impl Into<String>) -> serde_json::Value {
-    json!({
-        "key": key,
-        "value": {
-            "stringValue": value.into()
-        }
-    })
-}
-
-fn int_attr(key: &str, value: u64) -> serde_json::Value {
-    json!({
-        "key": key,
-        "value": {
-            "intValue": value.to_string()
-        }
-    })
-}
-
-fn bool_attr(key: &str, value: bool) -> serde_json::Value {
-    json!({
-        "key": key,
-        "value": {
-            "boolValue": value
-        }
-    })
-}
-
-fn double_attr(key: &str, value: f64) -> serde_json::Value {
-    json!({
-        "key": key,
-        "value": {
-            "doubleValue": value
-        }
-    })
-}
+#[path = "otlp_trace_encode.rs"]
+mod encode;
 
 fn safe_low_cardinality_name(value: &str) -> bool {
     !value.is_empty()

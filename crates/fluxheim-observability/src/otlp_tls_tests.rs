@@ -122,7 +122,7 @@ fn tls_verification_authentication_and_redirect_policy_are_enforced() {
             ExportSignal::Traces,
         )
         .unwrap();
-        let outcome = delivery.post("{}", Duration::from_secs(2));
+        let outcome = delivery.post(b"{}", Duration::from_secs(2));
         let _ = release.try_send(());
         let authorized = server.join().unwrap();
         assert_eq!(outcome, expected);
@@ -136,6 +136,7 @@ fn tls_verification_authentication_and_redirect_policy_are_enforced() {
 fn token_reader_is_bounded_and_rejects_header_injection() {
     for content in [
         vec![b'x'; 4097],
+        vec![0xff],
         b"secret\r\nInjected: header".to_vec(),
         Vec::new(),
     ] {
@@ -144,4 +145,14 @@ fn token_reader_is_bounded_and_rejects_header_injection() {
         assert!(load_token(&path).is_err());
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn token_reader_preserves_exact_limit_and_redacts_debug() {
+    let path = fluxheim_common::test_support::unique_temp_path("otlp-token-limit");
+    private_file(&path, &[b'x'; 4096]);
+    let token = load_token(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    token.with_secret(|s| assert_eq!(s, &format!("Bearer {}", "x".repeat(4096))));
+    assert!(!format!("{token:?}").contains("Bearer"));
 }

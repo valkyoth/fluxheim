@@ -200,6 +200,9 @@ use `RUST_LOG=warn,fluxheim::event::audit=info`. A global `warn`/`off` filter or
 message-regex filter excluding an audit outcome blocks mutations deliberately;
 logging filters are not silently bypassed. Default INFO logging permits audits.
 
+The synchronous `AuditPermit::commit_blocking` runs off the async executor.
+Admin requests that can mutate state use bounded blocking workers; the
+self-healing watchdog awaits one blocking job at a time.
 After enqueue, the permit waits up to 250 ms for successful encoding, write and
 flush. File-backed audits also require data sync under the handle lock. Failure
 or timeout returns 503 `audit_delivery_failed` with

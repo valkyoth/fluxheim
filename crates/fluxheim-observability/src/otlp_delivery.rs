@@ -1,8 +1,8 @@
 //! Bounded OTLP/HTTP delivery. Never exposes collector bodies, URLs or credentials in errors.
+use sanitization::wipe::WipeOnDrop;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 thread_local! {
     static IN_DELIVERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -47,7 +47,7 @@ pub enum ExportOutcome {
 pub(super) struct Delivery {
     agent: ureq::Agent,
     endpoint: String,
-    authorization: Option<Zeroizing<String>>,
+    authorization: Option<WipeOnDrop<String>>,
     signal: ExportSignal,
 }
 
@@ -81,7 +81,7 @@ impl Delivery {
         })
     }
 
-    pub(super) fn post(&self, payload: &str, timeout: Duration) -> ExportOutcome {
+    pub(super) fn post(&self, payload: &[u8], timeout: Duration) -> ExportOutcome {
         let _diagnostics = DiagnosticScope::enter();
         if payload.len() > MAX_EXPORT_BYTES || timeout.is_zero() {
             return ExportOutcome::Rejected;
@@ -94,7 +94,7 @@ impl Delivery {
             .build()
             .header("content-type", "application/json");
         if let Some(token) = &self.authorization {
-            request = request.header("authorization", token.as_str());
+            request = token.with_secret(|text| request.header("authorization", text.as_str()));
         }
         let mut response = match request.send(payload) {
             Ok(response) => response,
@@ -134,31 +134,32 @@ impl Delivery {
     }
 }
 
-fn load_token(path: &Path) -> io::Result<Zeroizing<String>> {
+fn load_token(path: &Path) -> io::Result<WipeOnDrop<String>> {
     let file = fluxheim_config::fs_trust::open_confidential_file(path).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             "cannot securely open OTLP token file",
         )
     })?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(4097).read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
+    let mut bytes = WipeOnDrop::new(Vec::with_capacity(4097));
+    if bytes.with_secret_mut(|buf| file.take(4097).read_to_end(buf))? > 4096 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "OTLP token exceeds limit",
         ));
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid OTLP token"))?;
-    let text = text.trim_end_matches(['\r', '\n']);
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid OTLP token",
-        ));
-    }
-    Ok(Zeroizing::new(format!("Bearer {text}")))
+    bytes.with_secret(|bytes| {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid OTLP token"))?;
+        let text = text.trim_end_matches(['\r', '\n']);
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid OTLP token",
+            ));
+        }
+        Ok(WipeOnDrop::new(format!("Bearer {text}")))
+    })
 }
 
 fn parse_response(body: &[u8], signal: ExportSignal) -> ExportOutcome {
