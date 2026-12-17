@@ -148,6 +148,27 @@ fn separates_request_revalidation_from_no_store() {
 }
 
 #[test]
+fn any_cookie_bypasses_shared_cache_even_without_a_configured_match() {
+    let mut cache = fluxheim_config::CacheConfig::default();
+    for configured in [false, true] {
+        if configured {
+            cache.bypass_cookie_names.push("other".into());
+        }
+        for value in ["", "session=alice", "unparsed"] {
+            let request = TestRequest::new("/").with_header("CoOkIe", value);
+            assert_eq!(
+                super::request_cache_bypass_reason(&request, &cache),
+                Some("request-cookie")
+            );
+        }
+        assert_eq!(
+            super::request_cache_bypass_reason(&TestRequest::new("/"), &cache),
+            None
+        );
+    }
+}
+
+#[test]
 fn cookie_headers_match_configured_bypass_policy() {
     let values = std::collections::BTreeMap::from([("session".to_owned(), "admin".to_owned())]);
 

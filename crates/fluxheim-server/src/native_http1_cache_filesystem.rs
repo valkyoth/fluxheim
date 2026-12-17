@@ -199,6 +199,25 @@ impl NativeDiskCache {
                     report.retain(metadata.len());
                     continue;
                 }
+                if !parsed.user_tag.is_some_and(|tag| {
+                    state
+                        .purge_index
+                        .insert_with_path_and_tags(
+                            combined.clone(),
+                            primary.clone(),
+                            tag,
+                            parsed.index_path,
+                            parsed.cache_tags,
+                        )
+                        .is_ok()
+                }) {
+                    report.remove_or_retain(
+                        &path,
+                        metadata.len(),
+                        self.filesystem_cleanup_allowed(),
+                    );
+                    continue;
+                }
                 let weight = bytes.len() as u64;
                 state.bytes = state.bytes.saturating_add(weight);
                 let path = if self.filesystem_cleanup_allowed() {
@@ -221,15 +240,6 @@ impl NativeDiskCache {
                             fields: meta.vary_fields,
                             key: combined.clone(),
                         },
-                    );
-                }
-                if let Some(user_tag) = parsed.user_tag {
-                    state.purge_index.insert_with_path_and_tags(
-                        combined,
-                        primary,
-                        user_tag,
-                        parsed.index_path,
-                        parsed.cache_tags,
                     );
                 }
             }

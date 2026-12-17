@@ -12,7 +12,7 @@ use crate::storage_bin::{
     storage_bin_index_path, write_storage_bin_index,
 };
 #[cfg(unix)]
-use crate::storage_bin_fs::storage_bin_path_contains_symlink;
+use crate::storage_bin_fs::StorageBinSafePath;
 
 fn storage_bin_plan() -> DiskTierPlan {
     DiskTierPlan {
@@ -128,7 +128,7 @@ fn storage_bin_descriptor_walk_rejects_symlinked_component() {
     .unwrap();
     rustix::fs::symlinkat("real", &root_fd, "linked").unwrap();
 
-    assert!(storage_bin_path_contains_symlink(root.path(), &linked.join("object")).unwrap());
+    assert!(StorageBinSafePath::checked(linked.join("object")).is_err());
 }
 
 #[cfg(unix)]
@@ -144,7 +144,7 @@ fn storage_bin_descriptor_walk_allows_missing_normal_leaf() {
     )
     .unwrap();
 
-    assert!(!storage_bin_path_contains_symlink(root.path(), &data.join("missing")).unwrap());
+    assert!(StorageBinSafePath::checked(data.join("missing")).is_ok());
 }
 
 #[cfg(unix)]
@@ -165,9 +165,76 @@ fn storage_bin_descriptor_walk_rejects_non_directory_intermediate() {
     )
     .unwrap();
 
-    let error =
-        storage_bin_path_contains_symlink(root.path(), &regular.join("object")).unwrap_err();
+    let error = StorageBinSafePath::checked(regular.join("object")).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_cache_leaf_retains_parent_through_rename_and_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let parent = base.join("root");
+    let original = base.join("original");
+    let other = base.join("other");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("index"), b"untouched").unwrap();
+    let leaf = StorageBinSafePath::checked(parent.join("index")).unwrap();
+    std::fs::rename(&parent, &original).unwrap();
+    std::os::unix::fs::symlink(&other, &parent).unwrap();
+    assert!(StorageBinSafePath::checked(parent.join("index")).is_err());
+    let temp = leaf.sibling(parent.join("temp")).unwrap();
+    temp.create_new_file().unwrap();
+    leaf.rename_from(&temp).unwrap();
+    leaf.sync_parent_directory().unwrap();
+    assert!(original.join("index").is_file());
+    assert_eq!(
+        leaf.open_existing_file().unwrap().metadata().unwrap().len(),
+        0
+    );
+    leaf.remove_file().unwrap();
+    assert!(!original.join("index").exists());
+    assert_eq!(std::fs::read(other.join("index")).unwrap(), b"untouched");
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_bin_rejects_writable_components_and_unsafe_existing_leaves() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut plan = storage_bin_plan();
+    let parent = tmp.path().canonicalize().unwrap().join("parent");
+    plan.path = parent.join("cache");
+    let layout = StorageBinLayoutPlan::from_disk_plan(&plan).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    let mode = |path: &std::path::Path, value| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(value)).unwrap()
+    };
+    mode(&parent, 0o770);
+    assert!(prepare_storage_bin_layout(&layout).is_err());
+    assert!(!layout.root.exists());
+    mode(&parent, 0o700);
+    prepare_storage_bin_layout(&layout).unwrap();
+    let files = StorageBinFileSet::new(layout.clone());
+    let loc = StorageBinObjectLocation {
+        bin_id: 0,
+        offset: 0,
+        len: 1,
+    };
+    mode(&layout.data_dir, 0o777);
+    assert!(files.write_object(loc, b"x").is_err());
+    mode(&layout.data_dir, 0o700);
+    files.write_object(loc, b"a").unwrap();
+    let alias = parent.join("alias");
+    std::fs::hard_link(layout.bin_path(0), &alias).unwrap();
+    assert!(files.write_object(loc, b"x").is_err());
+    assert!(files.read_object(loc).is_err());
+    assert_eq!(std::fs::read(&alias).unwrap()[0], b'a');
+    mode(&layout.root, 0o772);
+    assert!(write_storage_bin_index(&layout, &[]).is_err());
+    assert!(read_storage_bin_index(&layout).is_err());
+    assert!(prepare_storage_bin_layout(&layout).is_err());
 }
 
 #[test]

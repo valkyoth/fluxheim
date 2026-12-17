@@ -26,6 +26,8 @@ mod storage_bin_admission;
 mod storage_bin_alloc;
 #[cfg(not(windows))]
 mod storage_bin_fs;
+#[cfg(unix)]
+pub use storage_bin_fs::open_cache_directory;
 #[cfg(windows)]
 #[path = "storage_bin_fs_windows.rs"]
 mod storage_bin_fs;
@@ -98,8 +100,9 @@ pub use request::{
     append_cache_key_component, cache_key_with_component, cache_method_temporarily_bypassed,
     eligible_image_request, eligible_static_request, image_cache_key, parse_bounded_single_range,
     parse_cache_client_ranges, parse_cache_content_range, required_slice_bounds,
-    resolve_client_slice_ranges, response_content_length_matches_range,
-    response_content_range_matches, slice_request_within_policy, static_cache_key,
+    required_slice_bounds_limited, resolve_client_slice_ranges,
+    response_content_length_matches_range, response_content_range_matches,
+    slice_request_within_policy, static_cache_key,
 };
 pub use storage::{
     FluxCacheHitHandler, FluxCacheMissHandler, FluxCacheStorage, FluxCacheTrace, FluxHandleHit,

@@ -107,6 +107,8 @@ impl Default for CacheRangeSliceConfig {
 }
 
 impl CacheRangeSliceConfig {
+    pub const MAX_SLICES: u32 = 65_536;
+
     fn merge(&mut self, fragment: CacheRangeSliceConfigFragment) {
         if let Some(enabled) = fragment.enabled {
             self.enabled = enabled;
@@ -153,11 +155,11 @@ impl CacheRangeSliceConfig {
                 reason: "slice size must not exceed max_object_bytes",
             });
         }
-        if self.max_slices == 0 {
+        if !(1..=Self::MAX_SLICES).contains(&self.max_slices) {
             return Err(ConfigError::InvalidCacheRangePolicy {
                 scope,
                 field: "range.slice.max_slices",
-                reason: "max slices must be greater than zero",
+                reason: "max slices must be between 1 and 65536",
             });
         }
         let max_assembled = self

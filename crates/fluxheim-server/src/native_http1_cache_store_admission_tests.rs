@@ -29,6 +29,76 @@ pub(super) fn configure_encryption(config: &mut CacheConfig, directory: &std::pa
 }
 
 #[test]
+fn purge_quota_refuses_unindexed_objects_and_preserves_replacements_on_restart() {
+    for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
+        for encrypted in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut config = storage_bin_config(&directory.path().join("cache"));
+            config.disk.backend = backend;
+            if encrypted {
+                configure_encryption(&mut config, directory.path());
+            }
+            let cache = NativeDiskCache::from_config(&config).unwrap();
+            cache.with_state_mut(|s| {
+                s.purge_index = fluxheim_cache::CachePurgeIndex::with_limits(1, 4096)
+            });
+            cache
+                .store(disk_cache_store_key("kept"), &disk_cache_entry(b"old"))
+                .unwrap();
+            cache
+                .store(disk_cache_store_key("other"), &disk_cache_entry(b"no"))
+                .unwrap();
+            let mut too_big = disk_cache_store_key("kept");
+            too_big.index_path = Some("x".repeat(8192));
+            cache.store(too_big, &disk_cache_entry(b"no")).unwrap();
+            assert_eq!(&*cache.get_combined("kept").unwrap().body, b"old");
+            assert_eq!(cache.stats().entries, 1);
+            cache
+                .store(disk_cache_store_key("kept"), &disk_cache_entry(b"new"))
+                .unwrap();
+            drop(cache);
+            let cache = NativeDiskCache::from_config(&config).unwrap();
+            assert_eq!(cache.stats().entries, 1);
+            assert_eq!(cache.stats().purge_index_entries, 1);
+            assert_eq!(&*cache.get_combined("kept").unwrap().body, b"new");
+            assert!(cache.get_combined("other").is_none());
+        }
+    }
+}
+
+#[test]
+fn recovery_never_exposes_an_object_without_a_purge_row() {
+    for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = storage_bin_config(&directory.path().join("cache"));
+        config.disk.backend = backend;
+        let cache = NativeDiskCache::from_config(&config).unwrap();
+        for key in ["one", "two"] {
+            cache
+                .store(disk_cache_store_key(key), &disk_cache_entry(b"stored"))
+                .unwrap();
+        }
+        drop(cache);
+        let cache = NativeDiskCache::from_config(&config).unwrap();
+        assert_eq!(cache.stats().entries, 2);
+        // Replay the real on-disk fixture under a tighter recovery budget.
+        let mut state = NativeDiskCacheState {
+            purge_index: fluxheim_cache::CachePurgeIndex::with_limits(1, 4096),
+            ..Default::default()
+        };
+        match backend {
+            CacheDiskBackend::Filesystem => cache.rebuild_filesystem_index(&mut state).unwrap(),
+            CacheDiskBackend::StorageBin => cache.rebuild_storage_bin_backend(&mut state).unwrap(),
+        }
+        assert_eq!(state.objects.len(), 1);
+        assert_eq!(state.purge_index.len(), 1);
+        let (key, record) = state.objects.iter().next().unwrap();
+        assert!(state.purge_index.contains_combined(key));
+        assert_eq!(state.bytes, record.weight);
+    }
+}
+
+#[test]
 fn impossible_bin_store_preserves_objects_accounting_and_restart() {
     for encrypted in [false, true] {
         let directory = tempfile::tempdir().unwrap();

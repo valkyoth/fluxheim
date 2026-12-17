@@ -30,6 +30,22 @@ database. [Peer fill](cache-peer-fill.md) fetches responses from peers; it does
 not replicate allocator state or provide cluster-wide purge. Review the explicit
 variant selection and version-2 compatibility rules in that guide.
 
+On Unix, use a real directory owned by the service account (prefer mode
+`0700`). Do not use symlinks or group/world-writable directories. Ancestors
+must belong to root or the service account; a root-owned sticky directory
+such as `/tmp` is allowed as an ancestor only. Bin files, the manifest and
+the index must be regular service-owned files with a single link and no
+group or other write access.
+
+Each proxy tier reserves purge-index space before publishing objects. Its
+row and metadata budgets scale with the tier size, with ceilings of 1,000,000
+rows and 128 MiB of charged metadata per index. Long paths, keys and tags
+can exhaust the metadata budget before the body store fills. A fill that
+cannot be indexed is skipped; recovery also excludes unindexable objects.
+Cache status reports the row limit of each live index as
+`purge_index_max_entries` (zero when no index is active). The fill ratio
+measures rows, not metadata bytes.
+
 ### Try Each Backend
 
 Start with the complete [local public-CSS example](../../examples/cache/local.toml)

@@ -150,7 +150,7 @@ fn native_scope_stats(
         },
         max_object_bytes: cache.max_object_bytes,
         purge_index_entries: occupancy.memory_purge_index_entries,
-        purge_index_max_entries: u64::MAX,
+        purge_index_max_entries: occupancy.memory_purge_index_max_entries,
         activity: scope.map(|s| s.memory).unwrap_or_default(),
     });
     let disk = (cache.enabled && cache.disk.enabled).then_some(DiskCacheStats {
@@ -168,10 +168,28 @@ fn native_scope_stats(
         max_size_bytes: cache.disk.max_size_bytes,
         max_object_bytes: cache.max_object_bytes,
         purge_index_entries: occupancy.disk_purge_index_entries,
-        purge_index_max_entries: u64::MAX,
+        purge_index_max_entries: occupancy.disk_purge_index_max_entries,
         activity: scope.map(|s| s.disk).unwrap_or_default(),
     });
     (memory, disk)
+}
+
+#[test]
+fn reports_live_purge_limits_for_both_tiers() {
+    let mut cache = crate::config::CacheConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    cache.memory.enabled = true;
+    cache.disk.enabled = true;
+    let mut scope = fluxheim_server::NativeCacheScopeStats::default();
+    scope.occupancy.memory_purge_index_max_entries = 17;
+    scope.occupancy.disk_purge_index_max_entries = 65;
+    let (memory, disk) = native_scope_stats(&cache, Some(&scope));
+    let mut totals = CacheRuntimeTotals::default();
+    native_accumulate_cache_stats(&mut totals, memory.as_ref(), disk.as_ref());
+    assert_eq!(totals.memory_purge_index_max_entries, 17);
+    assert_eq!(totals.disk_purge_index_max_entries, 65);
 }
 
 fn native_accumulate_cache_stats(

@@ -132,7 +132,9 @@ fn memory_preview_does_not_repair_orphaned_index_rows() {
     );
     let tag = fluxheim_cache::cache_user_tag(&scope, None);
     let index = state.lock().unwrap().purge_index.clone();
-    index.insert("orphan".into(), "orphan".into(), tag.clone());
+    index
+        .insert("orphan".into(), "orphan".into(), tag.clone())
+        .unwrap();
     let preview = crate::purge_native_memory_cache_stale(&scope, None, &tag, 1, true);
     assert_eq!((preview.scanned, preview.purged, index.len()), (0, 0, 1));
     crate::purge_native_memory_cache_stale(&scope, None, &tag, 1, false);

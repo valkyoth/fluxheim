@@ -1,197 +1,93 @@
-use std::path::{Path, PathBuf};
+use rustix::fs::{self, AtFlags, Mode, OFlags};
+use rustix::io::Errno;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, ErrorKind};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-pub(crate) fn prepare_storage_bin_data_dir(
-    root: &Path,
-    data_dir: &Path,
-) -> std::io::Result<PathBuf> {
-    if storage_bin_path_contains_symlink(root, data_dir)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "storage-bin data directory contains symlink: {}",
-                data_dir.display()
-            ),
-        ));
-    }
-    match storage_bin_path_file_type_no_follow(data_dir)? {
-        Some(file_type) if file_type.is_symlink() || !file_type.is_dir() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "storage-bin data directory is not a real directory: {}",
-                    data_dir.display()
-                ),
-            ));
-        }
-        Some(_) => {}
-        None => {
-            create_storage_bin_dir_all(data_dir)?;
-        }
-    }
-    if storage_bin_path_contains_symlink(root, data_dir)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "storage-bin data directory contains symlink: {}",
-                data_dir.display()
-            ),
-        ));
-    }
-    let canonical = data_dir.canonicalize()?;
-    if !canonical.starts_with(root) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "storage-bin data directory escaped root: {}",
-                canonical.display()
-            ),
-        ));
-    }
-    Ok(canonical)
+fn denied() -> io::Error {
+    io::Error::new(
+        ErrorKind::PermissionDenied,
+        "cache path requires trusted ownership and permissions",
+    )
 }
 
-pub(crate) fn create_storage_bin_dir_all(path: &Path) -> std::io::Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if matches!(
-            component,
-            std::path::Component::Prefix(_)
-                | std::path::Component::RootDir
-                | std::path::Component::CurDir
-        ) {
-            continue;
-        }
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "storage-bin directory path must not contain parent traversal: {}",
-                    path.display()
-                ),
-            ));
-        }
+fn uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
 
-        match storage_bin_path_file_type_no_follow(&current)? {
-            Some(file_type) if file_type.is_symlink() || !file_type.is_dir() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "storage-bin directory path is not a real directory: {}",
-                        current.display()
-                    ),
-                ));
-            }
-            Some(_) => {}
-            None => {
-                let mode = rustix::fs::Mode::RWXU | rustix::fs::Mode::RGRP | rustix::fs::Mode::XGRP;
-                match rustix::fs::mkdir(&current, mode) {
-                    Ok(()) => {}
-                    Err(error) if error == rustix::io::Errno::EXIST => {}
-                    Err(error) => return Err(storage_bin_rustix_to_io_error(error)),
-                }
-            }
-        }
+fn verify_directory(file: &File, leaf: bool) -> io::Result<()> {
+    let stat = fs::fstat(file)?;
+    // A root-owned sticky temporary ancestor cannot replace a trusted child.
+    // Never allow the cache directory itself to be shared in this way.
+    let sticky = !leaf && stat.st_uid == 0 && stat.st_mode & 0o1000 != 0;
+    if (stat.st_uid != uid() && (leaf || stat.st_uid != 0))
+        || (stat.st_mode & 0o022 != 0 && !sticky)
+    {
+        return Err(denied());
     }
     Ok(())
 }
 
-pub(crate) fn storage_bin_path_file_type_no_follow(
-    path: &Path,
-) -> std::io::Result<Option<rustix::fs::FileType>> {
-    match rustix::fs::statat(rustix::fs::CWD, path, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => Ok(Some(rustix::fs::FileType::from_raw_mode(stat.st_mode))),
-        Err(error) if error == rustix::io::Errno::NOENT => Ok(None),
-        Err(error) => Err(storage_bin_rustix_to_io_error(error)),
+fn directory_flags(leaf: bool) -> OFlags {
+    let flags = OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    #[cfg(target_os = "linux")]
+    if !leaf {
+        return flags | OFlags::PATH;
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = leaf;
+    flags | OFlags::RDONLY
 }
 
-pub(crate) fn storage_bin_configured_path_contains_symlink(path: &Path) -> std::io::Result<bool> {
-    if path
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return Ok(true);
-    }
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component);
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(true),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
+fn child_directory(parent: &File, name: &OsStr, create: bool, leaf: bool) -> io::Result<File> {
+    let open = || fs::openat(parent, name, directory_flags(leaf), Mode::empty());
+    let fd = match open() {
+        Err(Errno::NOENT) if create => {
+            match fs::mkdirat(parent, name, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            open()?
         }
-    }
-
-    Ok(false)
+        result => result?,
+    };
+    let file = File::from(fd);
+    verify_directory(&file, leaf)?;
+    Ok(file)
 }
 
-pub(crate) fn storage_bin_path_contains_symlink(root: &Path, path: &Path) -> std::io::Result<bool> {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return Ok(true);
-    };
-
-    let components = relative
-        .components()
-        .map(|component| match component {
-            std::path::Component::Normal(name) => Ok(name),
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "storage-bin path contains a non-normal component",
-            )),
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
-
-    let mut directory = match rustix::fs::open(
-        root,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    ) {
-        Ok(directory) => directory,
-        Err(error) if error == rustix::io::Errno::LOOP => return Ok(true),
-        Err(error) => return Err(storage_bin_rustix_to_io_error(error)),
-    };
-
-    for (index, name) in components.iter().enumerate() {
-        let stat =
-            match rustix::fs::statat(&directory, *name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(error) if error == rustix::io::Errno::NOENT => return Ok(false),
-                Err(error) => return Err(storage_bin_rustix_to_io_error(error)),
-            };
-        let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
-        if file_type.is_symlink() {
-            return Ok(true);
-        }
-        if index + 1 == components.len() {
-            continue;
-        }
-        if !file_type.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                "storage-bin path component is not a directory",
-            ));
-        }
-        directory = match rustix::fs::openat(
-            &directory,
-            *name,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        ) {
-            Ok(directory) => directory,
-            Err(error) if error == rustix::io::Errno::LOOP => return Ok(true),
-            Err(error) => return Err(storage_bin_rustix_to_io_error(error)),
-        };
+/// Walk and pin a service-owned cache directory, optionally creating missing
+/// components only below already verified handles.
+pub fn open_cache_directory(path: &Path, create: bool) -> io::Result<File> {
+    let path = std::path::absolute(path)?;
+    if path.components().any(|c| matches!(c, Component::ParentDir)) || path.file_name().is_none() {
+        return Err(ErrorKind::InvalidInput.into());
     }
+    let mut dir = File::from(fs::open("/", directory_flags(false), Mode::empty())?);
+    verify_directory(&dir, false)?;
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        if let Component::Normal(name) = component {
+            dir = child_directory(&dir, name, create, components.peek().is_none())?;
+        }
+    }
+    Ok(dir)
+}
 
-    Ok(false)
+pub(crate) fn prepare_storage_bin_data_dir(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    if path != root.join(crate::storage_bin::STORAGE_BIN_DATA_DIR) {
+        return Err(denied());
+    }
+    let root = open_cache_directory(root, true)?;
+    child_directory(
+        &root,
+        OsStr::new(crate::storage_bin::STORAGE_BIN_DATA_DIR),
+        true,
+        true,
+    )?;
+    Ok(path.to_owned())
 }
 
 pub(crate) fn storage_bin_temp_path(parent: &Path, label: &str) -> std::io::Result<PathBuf> {
@@ -213,132 +109,84 @@ pub(crate) fn storage_bin_temp_path(parent: &Path, label: &str) -> std::io::Resu
 
 #[derive(Debug, Clone)]
 pub(crate) struct StorageBinSafePath {
-    path: PathBuf,
+    parent: Arc<File>,
+    name: OsString,
 }
 
 impl StorageBinSafePath {
-    pub(crate) fn from_path(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    fn parent_and_name(&self) -> std::io::Result<(&Path, &std::ffi::OsStr)> {
-        let parent = self.path.parent().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("storage-bin path has no parent: {}", self.path.display()),
-            )
-        })?;
-        let name = self.path.file_name().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("storage-bin path has no file name: {}", self.path.display()),
-            )
-        })?;
-        Ok((parent, name))
-    }
-
-    fn open_parent_dir(&self) -> std::io::Result<std::fs::File> {
-        let (parent, _) = self.parent_and_name()?;
-        let fd = rustix::fs::open(
-            parent,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::DIRECTORY,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(storage_bin_rustix_to_io_error)?;
-        Ok(fd.into())
-    }
-
-    pub(crate) fn create_new_file(&self) -> std::io::Result<std::fs::File> {
-        let (_, name) = self.parent_and_name()?;
-        let parent = self.open_parent_dir()?;
-        let fd = rustix::fs::openat(
-            &parent,
+    pub(crate) fn checked(path: PathBuf) -> io::Result<Self> {
+        let parent = open_cache_directory(path.parent().ok_or_else(denied)?, false)?;
+        let name = path.file_name().ok_or_else(denied)?.to_owned();
+        let leaf = Self {
+            parent: Arc::new(parent),
             name,
-            rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::EXCL
-                | rustix::fs::OFlags::WRONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .map_err(storage_bin_rustix_to_io_error)?;
+        };
+        leaf.validate_existing()?;
+        Ok(leaf)
+    }
+
+    pub(crate) fn sibling(&self, path: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            parent: Arc::clone(&self.parent),
+            name: path.file_name().ok_or_else(denied)?.to_owned(),
+        })
+    }
+
+    fn validate_existing(&self) -> io::Result<()> {
+        match fs::statat(&*self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => check_file(&stat),
+            Err(Errno::NOENT) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn open(&self, access: OFlags) -> io::Result<File> {
+        let fd = fs::openat(
+            &*self.parent,
+            &self.name,
+            access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )?;
+        check_file(&fs::fstat(&fd)?)?;
         Ok(fd.into())
     }
 
-    pub(crate) fn create_new_read_write_file(&self) -> std::io::Result<std::fs::File> {
-        let (_, name) = self.parent_and_name()?;
-        let parent = self.open_parent_dir()?;
-        let fd = rustix::fs::openat(
-            &parent,
-            name,
-            rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::EXCL
-                | rustix::fs::OFlags::RDWR
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .map_err(storage_bin_rustix_to_io_error)?;
-        Ok(fd.into())
+    pub(crate) fn create_new_file(&self) -> io::Result<File> {
+        self.open(OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY)
     }
-
-    pub(crate) fn open_existing_file(&self) -> std::io::Result<std::fs::File> {
-        let (_, name) = self.parent_and_name()?;
-        let parent = self.open_parent_dir()?;
-        let fd = rustix::fs::openat(
-            &parent,
-            name,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::NONBLOCK,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(storage_bin_rustix_to_io_error)?;
-        Ok(fd.into())
+    pub(crate) fn create_new_read_write_file(&self) -> io::Result<File> {
+        self.open(OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)
     }
-
-    pub(crate) fn open_read_write_file(&self) -> std::io::Result<std::fs::File> {
-        let (_, name) = self.parent_and_name()?;
-        let parent = self.open_parent_dir()?;
-        let fd = rustix::fs::openat(
-            &parent,
-            name,
-            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(storage_bin_rustix_to_io_error)?;
-        Ok(fd.into())
+    pub(crate) fn open_existing_file(&self) -> io::Result<File> {
+        self.open(OFlags::RDONLY)
     }
-
-    pub(crate) fn rename_from(&self, source: &StorageBinSafePath) -> std::io::Result<()> {
-        let (_, source_name) = source.parent_and_name()?;
-        let (_, destination_name) = self.parent_and_name()?;
-        let source_parent = source.open_parent_dir()?;
-        let destination_parent = self.open_parent_dir()?;
-        rustix::fs::renameat(
-            &source_parent,
-            source_name,
-            &destination_parent,
-            destination_name,
-        )
-        .map_err(storage_bin_rustix_to_io_error)
+    pub(crate) fn open_read_write_file(&self) -> io::Result<File> {
+        self.open(OFlags::RDWR)
     }
-
-    pub(crate) fn remove_file(&self) -> std::io::Result<()> {
-        let (_, name) = self.parent_and_name()?;
-        let parent = self.open_parent_dir()?;
-        rustix::fs::unlinkat(&parent, name, rustix::fs::AtFlags::empty())
-            .map_err(storage_bin_rustix_to_io_error)
+    pub(crate) fn rename_from(&self, source: &Self) -> io::Result<()> {
+        self.validate_existing()?;
+        fs::renameat(&*source.parent, &source.name, &*self.parent, &self.name)?;
+        Ok(())
     }
-
-    pub(crate) fn sync_parent_directory(&self) -> std::io::Result<()> {
-        self.open_parent_dir()?.sync_all()
+    pub(crate) fn remove_file(&self) -> io::Result<()> {
+        fs::unlinkat(&*self.parent, &self.name, AtFlags::empty())?;
+        Ok(())
+    }
+    pub(crate) fn sync_parent_directory(&self) -> io::Result<()> {
+        self.parent.sync_all()
     }
 }
 
-fn storage_bin_rustix_to_io_error(error: rustix::io::Errno) -> std::io::Error {
-    std::io::Error::from_raw_os_error(error.raw_os_error())
+fn check_file(stat: &fs::Stat) -> io::Result<()> {
+    let kind = fs::FileType::from_raw_mode(stat.st_mode);
+    if kind.is_dir() || kind.is_symlink() {
+        return Err(denied());
+    }
+    if !kind.is_file() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if stat.st_nlink != 1 || stat.st_uid != uid() || stat.st_mode & 0o022 != 0 {
+        return Err(denied());
+    }
+    Ok(())
 }

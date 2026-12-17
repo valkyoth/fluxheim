@@ -133,6 +133,18 @@ pub(crate) struct NativeDiskCacheStoreKey {
     pub(crate) vary_fields: Vec<String>,
 }
 
+impl NativeDiskCacheStoreKey {
+    pub(crate) fn purge_entry(&self) -> fluxheim_cache::CachePurgeIndexEntry {
+        fluxheim_cache::CachePurgeIndexEntry {
+            combined_key: self.combined.clone(),
+            primary_key: self.primary.clone(),
+            user_tag: self.user_tag.clone(),
+            path: self.index_path.clone(),
+            cache_tags: self.cache_tags.clone(),
+        }
+    }
+}
+
 impl NativeDiskCacheBackend {
     pub(super) fn from_config(config: &CacheConfig) -> std::io::Result<(PathBuf, Self)> {
         let path = config.disk.path.as_ref().ok_or_else(|| {
@@ -203,26 +215,26 @@ fn native_storage_bin_already_owned_error(root: &std::path::Path) -> std::io::Er
 
 #[cfg(unix)]
 fn open_native_storage_bin_lease_file(root: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let root_fd = rustix::fs::open(
-        root,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(native_storage_bin_rustix_error)?;
+    let root_fd = fluxheim_cache::open_cache_directory(root, false)?;
     let fd = rustix::fs::openat(
         &root_fd,
         ".fluxheim-storage-bin.lock",
         rustix::fs::OFlags::CREATE
             | rustix::fs::OFlags::RDWR
+            | rustix::fs::OFlags::NONBLOCK
             | rustix::fs::OFlags::CLOEXEC
             | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
     .map_err(native_storage_bin_rustix_error)?;
-    Ok(fd.into())
+    let file = std::fs::File::from(fd);
+    super::native_http1_cache_disk_path::validate_single_link_file(&file)?;
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = file.metadata()?;
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
 }
 
 #[cfg(unix)]

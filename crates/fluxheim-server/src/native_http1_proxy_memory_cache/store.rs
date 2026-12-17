@@ -229,6 +229,13 @@ impl NativeProxyMemoryCache {
         mode: NativeCacheStoreMode,
         metadata: NativeProxyCacheStoreMetadata,
     ) -> Result<(), &'static str> {
+        if request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        {
+            return Err("request-cookie");
+        }
         // Cache records have no trailer section; never store a partial representation.
         if response.trailers.is_some() {
             return Err("response-trailers");
@@ -362,12 +369,16 @@ impl NativeProxyMemoryCache {
             primary: key.to_owned(),
             user_tag: self.user_tag(),
             index_path: Some(request.path().to_owned()),
-            cache_tags: cache_tags.clone(),
+            cache_tags,
             vary_fields: vary_fields.clone().unwrap_or_default(),
         };
         if self.memory_enabled() {
             let needs_prune = {
                 let mut state = lock_native_memory_cache(&self.state, "proxy");
+                let row = state
+                    .purge_index
+                    .reserve(disk_key.purge_entry())
+                    .map_err(|_| "purge-index")?;
                 if let Some(fields) = vary_fields {
                     if let Some(previous) = remove_native_memory_cache_entry(&mut state, key) {
                         state.bytes = state.bytes.saturating_sub(previous.weight);
@@ -390,13 +401,7 @@ impl NativeProxyMemoryCache {
                         state.bytes = state.bytes.saturating_sub(previous.weight);
                     }
                 }
-                state.purge_index.insert_with_path_and_tags(
-                    store_key.clone(),
-                    key.to_owned(),
-                    self.user_tag(),
-                    Some(request.path().to_owned()),
-                    cache_tags,
-                );
+                row.commit().map_err(|_| "purge-index")?;
                 if let Some(previous) = state.objects.insert(store_key, entry.clone()) {
                     state.bytes = state.bytes.saturating_sub(previous.weight);
                 }

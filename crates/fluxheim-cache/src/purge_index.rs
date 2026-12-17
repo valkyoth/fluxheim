@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
+#[path = "purge_admission.rs"]
+mod admission;
+pub use admission::PurgeReservation;
+
 #[path = "purge_scan.rs"]
 mod scan;
 pub use scan::{CachePurgeMode, CachePurgeScanResult, CachePurgeSelector, CachePurgeVisit};
@@ -10,6 +14,8 @@ pub const MAX_SOFT_PURGE_BATCH: usize = 32;
 pub struct CachePurgeIndex {
     inner: Arc<RwLock<CachePurgeIndexInner>>,
     scans: Arc<Mutex<scan::Scans>>,
+    max_entries: usize,
+    max_bytes: usize,
 }
 
 #[derive(Debug, Default)]
@@ -19,6 +25,8 @@ struct CachePurgeIndexInner {
     positions: HashMap<String, u64>,
     sequence: u64,
     exhausted: bool,
+    pending: std::collections::HashSet<String>,
+    charged: usize,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -66,16 +74,40 @@ pub struct CacheStalePurgeResult {
 }
 
 impl CachePurgeIndex {
+    pub const MAX_ENTRIES: usize = 1_000_000;
+    const MAX_BYTES: usize = 128 * 1024 * 1024;
+
+    /// Scale metadata with the configured tier while retaining global hard
+    /// ceilings. Small tiers still need room for a full key and its tags.
+    pub fn for_storage(storage_bytes: u64, row_limit: usize) -> Self {
+        let bytes = usize::try_from(storage_bytes).unwrap_or(usize::MAX);
+        Self::with_limits(
+            row_limit.min(bytes / 64 + 1),
+            bytes.saturating_mul(4).max(1024 * 1024),
+        )
+    }
+
     pub fn new() -> Self {
+        Self::with_limits(Self::MAX_ENTRIES, Self::MAX_BYTES)
+    }
+
+    pub fn with_limits(entries: usize, bytes: usize) -> Self {
         Self {
             inner: Arc::new(RwLock::new(CachePurgeIndexInner::default())),
             scans: Arc::new(Mutex::new(scan::Scans::default())),
+            max_entries: entries.min(Self::MAX_ENTRIES),
+            max_bytes: bytes.min(Self::MAX_BYTES),
         }
     }
 
-    pub fn insert(&self, combined_key: String, primary_key: String, user_tag: String) {
+    pub fn insert(
+        &self,
+        combined_key: String,
+        primary_key: String,
+        user_tag: String,
+    ) -> std::io::Result<()> {
         let path = cache_primary_component(&primary_key, "path");
-        self.insert_with_path_and_tags(combined_key, primary_key, user_tag, path, Vec::new());
+        self.insert_with_path_and_tags(combined_key, primary_key, user_tag, path, Vec::new())
     }
 
     pub fn insert_with_path(
@@ -84,8 +116,8 @@ impl CachePurgeIndex {
         primary_key: String,
         user_tag: String,
         path: Option<String>,
-    ) {
-        self.insert_with_path_and_tags(combined_key, primary_key, user_tag, path, Vec::new());
+    ) -> std::io::Result<()> {
+        self.insert_with_path_and_tags(combined_key, primary_key, user_tag, path, Vec::new())
     }
 
     pub fn insert_with_path_and_tags(
@@ -95,41 +127,29 @@ impl CachePurgeIndex {
         user_tag: String,
         path: Option<String>,
         cache_tags: Vec<String>,
-    ) {
-        let Ok(mut inner) = self.inner.write() else {
-            return;
-        };
-
-        let Some(sequence) = inner.sequence.checked_add(1) else {
-            inner.exhausted = true;
-            return;
-        };
-        inner.sequence = sequence;
-        if let Some(previous) = inner.positions.insert(combined_key.clone(), sequence) {
-            inner.order.remove(&previous);
-        }
-        inner.order.insert(sequence, combined_key.clone());
-        inner.entries.insert(
-            combined_key.clone(),
-            CachePurgeIndexEntry {
-                combined_key,
-                primary_key,
-                user_tag,
-                path,
-                cache_tags,
-            },
-        );
+    ) -> std::io::Result<()> {
+        self.reserve(CachePurgeIndexEntry {
+            combined_key,
+            primary_key,
+            user_tag,
+            path,
+            cache_tags,
+        })?
+        .commit()
     }
 
     pub fn remove_combined(&self, combined_key: &str) -> bool {
         let Ok(mut inner) = self.inner.write() else {
             return false;
         };
-        let removed = inner.entries.remove(combined_key).is_some();
-        if removed && let Some(position) = inner.positions.remove(combined_key) {
+        let Some(removed) = inner.entries.remove(combined_key) else {
+            return false;
+        };
+        inner.charged = inner.charged.saturating_sub(removed.charge());
+        if let Some(position) = inner.positions.remove(combined_key) {
             inner.order.remove(&position);
         }
-        removed
+        true
     }
 
     pub fn contains_combined(&self, combined_key: &str) -> bool {
@@ -157,10 +177,16 @@ impl CachePurgeIndex {
             if !inner.entries.contains_key(key) {
                 continue;
             }
-            let Some(sequence) = inner.sequence.checked_add(1) else {
+            if inner
+                .sequence
+                .checked_add(inner.pending.len() as u64)
+                .and_then(|n| n.checked_add(1))
+                .is_none()
+            {
                 inner.exhausted = true;
                 return;
-            };
+            }
+            let sequence = inner.sequence.saturating_add(1);
             inner.sequence = sequence;
             if let Some(previous) = inner.positions.insert(key.clone(), sequence) {
                 inner.order.remove(&previous);
@@ -289,7 +315,7 @@ impl CachePurgeIndex {
     }
 
     pub fn max_entries(&self) -> usize {
-        usize::MAX
+        self.max_entries
     }
 
     pub fn is_empty(&self) -> bool {
@@ -397,18 +423,22 @@ mod tests {
     #[test]
     fn purge_index_preserves_insertion_order() {
         let index = CachePurgeIndex::new();
-        index.insert_with_path(
-            "combined-a".to_owned(),
-            "primary-a".to_owned(),
-            "tag".to_owned(),
-            Some("/a".to_owned()),
-        );
-        index.insert_with_path(
-            "combined-b".to_owned(),
-            "primary-b".to_owned(),
-            "tag".to_owned(),
-            Some("/b".to_owned()),
-        );
+        index
+            .insert_with_path(
+                "combined-a".to_owned(),
+                "primary-a".to_owned(),
+                "tag".to_owned(),
+                Some("/a".to_owned()),
+            )
+            .unwrap();
+        index
+            .insert_with_path(
+                "combined-b".to_owned(),
+                "primary-b".to_owned(),
+                "tag".to_owned(),
+                Some("/b".to_owned()),
+            )
+            .unwrap();
 
         let entries = index.entries_for_user_tag("tag", 10);
         assert_eq!(

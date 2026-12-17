@@ -219,13 +219,15 @@ mod tests {
     fn index(count: usize) -> CachePurgeIndex {
         let index = CachePurgeIndex::new();
         for n in 0..count {
-            index.insert_with_path_and_tags(
-                n.to_string(),
-                n.to_string(),
-                "scope".into(),
-                Some(format!("/{n}")),
-                vec!["tag".into()],
-            );
+            index
+                .insert_with_path_and_tags(
+                    n.to_string(),
+                    n.to_string(),
+                    "scope".into(),
+                    Some(format!("/{n}")),
+                    vec!["tag".into()],
+                )
+                .unwrap();
         }
         index
     }
@@ -302,7 +304,9 @@ mod tests {
                 })
                 .truncated
         );
-        index.insert("0".into(), "0".into(), "scope".into());
+        index
+            .insert("0".into(), "0".into(), "scope".into())
+            .unwrap();
         let mut visited = Vec::new();
         let result = index.scan(selector, CachePurgeMode::Soft, 2, |entry| {
             visited.push(entry.combined_key.clone());

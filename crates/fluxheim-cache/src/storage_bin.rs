@@ -6,9 +6,12 @@ use crate::storage_bin_admission::{BinAdmission, BinPermit};
 
 pub use crate::storage_bin_alloc::{StorageBinFreeMap, StorageBinFreeRange};
 use crate::storage_bin_fs::{
-    StorageBinSafePath, create_storage_bin_dir_all, prepare_storage_bin_data_dir,
-    storage_bin_configured_path_contains_symlink, storage_bin_path_contains_symlink,
-    storage_bin_path_file_type_no_follow, storage_bin_temp_path,
+    StorageBinSafePath, prepare_storage_bin_data_dir, storage_bin_temp_path,
+};
+#[cfg(windows)]
+use crate::storage_bin_fs::{
+    create_storage_bin_dir_all, storage_bin_configured_path_contains_symlink,
+    storage_bin_path_contains_symlink, storage_bin_path_file_type_no_follow,
 };
 pub use crate::storage_bin_index::{
     STORAGE_BIN_INDEX_FILENAME, StorageBinIndexBudget, StorageBinIndexEntry,
@@ -69,8 +72,7 @@ impl StorageBinFileSet {
     pub fn remove_bin(&self, bin_id: u64) -> std::io::Result<()> {
         let _permit = self.admission.reserve(bin_id, true)?;
         let path = self.safe_bin_path(bin_id)?;
-        let safe_path = StorageBinSafePath::from_path(path);
-        match safe_path.remove_file() {
+        match StorageBinSafePath::checked(path).and_then(|path| path.remove_file()) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
@@ -83,7 +85,7 @@ impl StorageBinFileSet {
         if let Some(parent) = path.parent() {
             prepare_storage_bin_data_dir(&self.layout.root, parent)?;
         }
-        let safe_path = StorageBinSafePath::from_path(path);
+        let safe_path = StorageBinSafePath::checked(path)?;
         let file = match safe_path.open_read_write_file() {
             Ok(file) => Ok(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -114,7 +116,7 @@ impl StorageBinFileSet {
     fn open_bin_for_read(&self, bin_id: u64) -> std::io::Result<BinHandle> {
         let permit = self.admission.reserve(bin_id, false)?;
         let path = self.safe_bin_path(bin_id)?;
-        let file = StorageBinSafePath::from_path(path).open_existing_file()?;
+        let file = StorageBinSafePath::checked(path)?.open_existing_file()?;
         Ok(BinHandle {
             file,
             _permit: permit,
@@ -129,9 +131,11 @@ impl StorageBinFileSet {
             ));
         }
         let path = self.layout.bin_path(bin_id);
-        if !path.starts_with(&self.layout.root)
-            || storage_bin_path_contains_symlink(&self.layout.root, &path)?
-        {
+        if self.layout.data_dir != self.layout.root.join(STORAGE_BIN_DATA_DIR) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(windows)]
+        if storage_bin_path_contains_symlink(&self.layout.root, &path)? {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!("storage-bin path is unsafe: {}", path.display()),
@@ -174,6 +178,14 @@ pub fn prepare_storage_bin_layout(
     }
 }
 
+#[cfg(not(windows))]
+fn prepare_storage_bin_root(root: &Path) -> std::io::Result<PathBuf> {
+    let root = std::path::absolute(root)?;
+    crate::storage_bin_fs::open_cache_directory(&root, true)?;
+    Ok(root)
+}
+
+#[cfg(windows)]
 fn prepare_storage_bin_root(root: &Path) -> std::io::Result<PathBuf> {
     if storage_bin_configured_path_contains_symlink(root)? {
         return Err(std::io::Error::new(
@@ -209,6 +221,10 @@ fn read_storage_bin_manifest(
     root: &Path,
     path: &Path,
 ) -> std::io::Result<Option<StorageBinManifest>> {
+    if path != root.join(STORAGE_BIN_MANIFEST_FILENAME) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(windows)]
     if storage_bin_path_contains_symlink(root, path)? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -218,19 +234,11 @@ fn read_storage_bin_manifest(
             ),
         ));
     }
-    let canonical = match path.canonicalize() {
-        Ok(path) => path,
+    let file = match StorageBinSafePath::checked(path.to_owned())?.open_existing_file() {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !canonical.starts_with(root) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("storage-bin manifest escaped root: {}", canonical.display()),
-        ));
-    }
-
-    let file = StorageBinSafePath::from_path(canonical).open_existing_file()?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_STORAGE_BIN_MANIFEST_BYTES {
         return Err(std::io::Error::new(
@@ -255,7 +263,11 @@ fn write_storage_bin_manifest(
     path: &Path,
     manifest: &StorageBinManifest,
 ) -> std::io::Result<()> {
-    if !path.starts_with(root) || storage_bin_path_contains_symlink(root, path)? {
+    if path != root.join(STORAGE_BIN_MANIFEST_FILENAME) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(windows)]
+    if storage_bin_path_contains_symlink(root, path)? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("storage-bin manifest path is unsafe: {}", path.display()),
@@ -271,8 +283,8 @@ fn write_storage_bin_manifest(
         )
     })?;
     let temp_path = storage_bin_temp_path(parent, "manifest")?;
-    let path = StorageBinSafePath::from_path(path.to_path_buf());
-    let temp_path = StorageBinSafePath::from_path(temp_path);
+    let path = StorageBinSafePath::checked(path.to_path_buf())?;
+    let temp_path = path.sibling(temp_path)?;
     let write_result = (|| {
         let mut file = temp_path
             .create_new_file()

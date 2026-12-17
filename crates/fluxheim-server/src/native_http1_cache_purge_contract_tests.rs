@@ -254,7 +254,8 @@ fn memory_stale_and_soft_scans_progress_and_do_not_recount_changes() {
             state.objects.insert(key.into(), entry);
             state
                 .purge_index
-                .insert(key.into(), key.into(), tag.clone());
+                .insert(key.into(), key.into(), tag.clone())
+                .unwrap();
         }
     }
     let first = crate::purge_native_memory_cache_stale(&scope, None, &tag, 1, false);

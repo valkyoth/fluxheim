@@ -413,27 +413,53 @@ pub fn required_slice_bounds(
     slice_size: u64,
     total: u64,
 ) -> Vec<CacheSliceBounds> {
-    if slice_size == 0 || total == 0 {
-        return Vec::new();
+    required_slice_bounds_limited(ranges, slice_size, total, usize::MAX).unwrap_or_default()
+}
+
+/// Count distinct slice numbers before expanding any spans. Only the bounded
+/// list of input ranges is allocated until the entire request fits.
+pub fn required_slice_bounds_limited(
+    ranges: &[CacheSliceBounds],
+    slice_size: u64,
+    total: u64,
+    max_slices: usize,
+) -> Option<Vec<CacheSliceBounds>> {
+    if slice_size == 0 || ranges.is_empty() || ranges.len() > MAX_CACHE_CLIENT_RANGES {
+        return None;
     }
-    let mut slices = Vec::new();
-    let last = total.saturating_sub(1);
+    let limit = max_slices.min(fluxheim_config::CacheRangeSliceConfig::MAX_SLICES as usize);
+    let last = total.checked_sub(1)?;
+    let mut spans = Vec::with_capacity(ranges.len());
     for range in ranges {
-        let mut start = (range.start / slice_size).saturating_mul(slice_size);
-        while start <= range.end && start <= last {
-            let end = start.saturating_add(slice_size.saturating_sub(1)).min(last);
-            let slice = CacheSliceBounds { start, end };
-            if !slices.contains(&slice) {
-                slices.push(slice);
+        if range.start > range.end || range.start > last {
+            return None;
+        }
+        spans.push((range.start / slice_size, range.end.min(last) / slice_size));
+    }
+    spans.sort_unstable();
+    let mut next = 0;
+    let mut count = 0usize;
+    for (first, end) in &mut spans {
+        *first = (*first).max(next);
+        if *first <= *end {
+            next = end.checked_add(1)?;
+            count = count.checked_add(usize::try_from(next.checked_sub(*first)?).ok()?)?;
+            if count > limit {
+                return None;
             }
-            let Some(next) = start.checked_add(slice_size) else {
-                break;
-            };
-            start = next;
         }
     }
-    slices.sort_by_key(|slice| slice.start);
-    slices
+    let mut slices = Vec::with_capacity(count);
+    for (first, end) in spans {
+        for index in first..=end {
+            let start = index.checked_mul(slice_size)?;
+            slices.push(CacheSliceBounds {
+                start,
+                end: start.saturating_add(slice_size.saturating_sub(1)).min(last),
+            });
+        }
+    }
+    Some(slices)
 }
 
 pub fn slice_request_within_policy(
@@ -466,6 +492,5 @@ pub fn slice_request_within_policy(
             return false;
         }
     }
-    let slices = required_slice_bounds(ranges, slice_size, u64::MAX);
-    !slices.is_empty() && slices.len() <= max_slices
+    required_slice_bounds_limited(ranges, slice_size, u64::MAX, max_slices).is_some()
 }

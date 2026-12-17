@@ -95,7 +95,8 @@ pub fn native_representation_cache_config(
     route: Option<&str>,
 ) -> CacheConfig {
     let mut hash = Sha256::new();
-    hash.update(b"fluxheim-cache-context-v2\0");
+    // Older entries may have been populated by requests bearing cookies.
+    hash.update(b"fluxheim-cache-context-v3\0");
     hash.update(representation);
     for value in [Some(vhost), route, cache.key_namespace.as_deref()] {
         hash.update([u8::from(value.is_some())]);
@@ -109,7 +110,7 @@ pub fn native_representation_cache_config(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    scoped.key_namespace = Some(format!("context-v2-{hex}"));
+    scoped.key_namespace = Some(format!("context-v3-{hex}"));
     scoped
 }
 

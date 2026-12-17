@@ -163,6 +163,10 @@ impl NativeProxyMemoryCache {
             disk.as_deref(),
         );
         let state = Arc::new(Mutex::new(NativeMemoryCacheState {
+            purge_index: fluxheim_cache::CachePurgeIndex::for_storage(
+                config.memory.max_size_bytes.as_u64(),
+                fluxheim_cache::CachePurgeIndex::MAX_ENTRIES,
+            ),
             activity: config.memory.enabled.then(|| activity.clone()),
             ..Default::default()
         }));

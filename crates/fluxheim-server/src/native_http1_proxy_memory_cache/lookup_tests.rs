@@ -90,6 +90,15 @@ async fn disk_lookup_classifies_each_entry_with_one_read_including_variants() {
                     .unwrap();
                 }
                 let before = disk.with_state(|state| state.lookup_attempts);
+                let mut personalized = request.metadata_snapshot();
+                personalized
+                    .headers
+                    .push(("Cookie".into(), "unlisted=1".into()));
+                assert!(matches!(
+                    cache.lookup_with_key_components(&personalized, &[]).await,
+                    NativeProxyCacheLookup::Bypass("request-cookie")
+                ));
+                assert_eq!(disk.with_state(|state| state.lookup_attempts), before);
                 let result = cache.lookup_with_key_components(&request, &[]).await;
                 assert_eq!(
                     disk.with_state(|state| state.lookup_attempts) - before,

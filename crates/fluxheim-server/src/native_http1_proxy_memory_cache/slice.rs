@@ -14,7 +14,7 @@ use crate::native_http1_proxy_cache_slice::{
     NativeCacheSliceObject, NativeCacheSliceResponse, native_compose_slice_response,
     native_if_range_matches_slice_identity, native_response_has_non_identity_encoding,
     native_slice_cache_key, native_slice_identity, native_slice_not_satisfiable_response,
-    native_slice_object_from_entry, native_slice_request_within_policy, native_slice_strong_etag,
+    native_slice_object_from_entry, native_slice_plan, native_slice_strong_etag,
 };
 use crate::{NativeHttp1Request, NativeHttp1Response};
 use fluxheim_cache::{
@@ -88,19 +88,18 @@ impl NativeProxyMemoryCache {
         let Some(max_slices) = usize::try_from(self.config.range.slice.max_slices).ok() else {
             return Ok(None);
         };
-        if ranges.is_empty()
-            || !native_slice_request_within_policy(
-                &ranges,
-                self.config.range.max_bytes.as_u64(),
-                max_slices,
-                slice_size,
-            )
-        {
+        let Some(plan) = native_slice_plan(
+            &ranges,
+            self.config.range.max_bytes.as_u64(),
+            max_slices,
+            slice_size,
+            total,
+        ) else {
             return Ok(Some(NativeCacheSliceResponse {
                 response: native_slice_not_satisfiable_response(total),
                 filled: false,
             }));
-        }
+        };
 
         let identity = native_slice_identity(&first_slice);
         if let Some(if_range) = slice_request.if_range.as_deref()
@@ -115,7 +114,7 @@ impl NativeProxyMemoryCache {
             (first_slice.bounds.start, first_slice.bounds.end),
             first_slice,
         );
-        for bounds in fluxheim_cache::required_slice_bounds(&ranges, slice_size, total) {
+        for bounds in plan {
             if slices.contains_key(&(bounds.start, bounds.end)) {
                 continue;
             }

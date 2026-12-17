@@ -81,9 +81,9 @@ Keep these boundaries in place:
   cache lookup and storage. An empty configurable bypass list cannot disable it.
 - Responses carrying `Set-Cookie`, private/no-store/no-cache or zero freshness
   are not ordinarily admitted. Keep `ignore_origin_cache_headers = false`.
-- Cookies are not all bypassed automatically by the base defaults. If a route
-  can personalize its response, use `bypass_request_headers = ["cookie"]`, as
-  the example does, or define narrowly reviewed cookie bypass rules.
+- Any `Cookie` header bypasses shared lookup and storage, even if empty or
+  unrecognized. Cookie selectors cannot relax this rule. For public assets
+  that need high hit rates, serve them from a host that receives no cookies.
 - Do not strip `Set-Cookie` to make a personalized response cacheable. Header
   removal happens before admission and removes that safety signal.
 - Keep the host and query in the key unless you can prove they never change
@@ -200,7 +200,9 @@ sources. Tightening those settings makes previous entries cold after restart;
 for example, an object stored before adding `hide_response_headers` cannot be
 returned as a HIT under the new policy. This filters cached headers, not every
 fresh origin response; use the response-header policy for that broader purpose.
-The `context-v2` format deliberately does not reuse earlier `context-v1` keys.
+The `context-v3` format starts cold for both v1 and v2 keys so previously
+stored cookie-dependent responses cannot become anonymous hits. Plan for
+extra origin traffic during warm-up and retire old files separately.
 
 The identity deliberately covers the whole router: unrelated routing changes
 can also invalidate entries. Admin/metrics listener settings, server listen and

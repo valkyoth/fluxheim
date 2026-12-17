@@ -77,7 +77,7 @@ pub fn request_cache_bypass_reason(
     if request_headers_match_cache_bypass_value(request, &cache.bypass_request_header_values) {
         return Some("request-header-value");
     }
-    if request_cookie_headers_match_cache_bypass(request, cache) {
+    if request.contains_header("cookie") {
         return Some("request-cookie");
     }
     if request.query().is_some_and(|query| {
@@ -255,29 +255,6 @@ fn request_headers_match_cache_bypass_value(
             });
             matched
         })
-}
-
-fn request_cookie_headers_match_cache_bypass(
-    request: &impl CacheRequestView,
-    cache: &fluxheim_config::CacheConfig,
-) -> bool {
-    if cache.bypass_cookie_names.is_empty()
-        && cache.bypass_cookie_name_prefixes.is_empty()
-        && cache.bypass_cookie_values.is_empty()
-    {
-        return false;
-    }
-
-    let mut matched = false;
-    request.visit_header_values("cookie", &mut |value| {
-        matched |= cookie_headers_match_cache_bypass(
-            [value],
-            &cache.bypass_cookie_names,
-            &cache.bypass_cookie_name_prefixes,
-            &cache.bypass_cookie_values,
-        );
-    });
-    matched
 }
 
 fn request_values_match(

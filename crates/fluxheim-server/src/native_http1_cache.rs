@@ -131,6 +131,7 @@ pub(crate) struct NativeDiskCacheStats {
     pub(crate) bin_files: u64,
     pub(crate) max_size_bytes: u64,
     pub(crate) purge_index_entries: u64,
+    pub(crate) purge_index_max_entries: u64,
 }
 
 impl NativeDiskCache {
@@ -219,7 +220,13 @@ impl NativeDiskCache {
     }
 
     pub(crate) fn stats(&self) -> NativeDiskCacheStats {
-        let (entries, size_bytes, weighted_size_bytes) = self.with_state(|state| {
+        let (
+            entries,
+            size_bytes,
+            weighted_size_bytes,
+            purge_index_entries,
+            purge_index_max_entries,
+        ) = self.with_state(|state| {
             (
                 state.objects.len() as u64,
                 state.bytes,
@@ -227,6 +234,8 @@ impl NativeDiskCache {
                     .objects
                     .values()
                     .fold(0_u64, |total, record| total.saturating_add(record.weight)),
+                state.purge_index.len() as u64,
+                state.purge_index.max_entries() as u64,
             )
         });
         let mut stats = NativeDiskCacheStats {
@@ -236,7 +245,8 @@ impl NativeDiskCache {
             free_size_bytes: self.max_bytes.saturating_sub(size_bytes),
             largest_free_range_bytes: self.max_bytes.saturating_sub(size_bytes),
             max_size_bytes: self.max_bytes,
-            purge_index_entries: self.with_state(|state| state.purge_index.len() as u64),
+            purge_index_entries,
+            purge_index_max_entries,
             ..NativeDiskCacheStats::default()
         };
         if let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend {
@@ -407,6 +417,12 @@ impl NativeDiskCache {
                 }
                 continue;
             };
+            let Ok(row) = self.with_state(|s| s.purge_index.reserve(key.purge_entry())) else {
+                fluxheim_observability::operational::security(
+                    fluxheim_observability::event::SecurityReason::AdmissionRejected,
+                );
+                return Ok(false);
+            };
             self.remove_combined_locked(&key.combined);
             if self.with_state(|state| state.objects.contains_key(&key.combined)) {
                 // A failed unlink must not lose accounting or overwrite a
@@ -427,14 +443,11 @@ impl NativeDiskCache {
                 continue;
             };
             let abandoned = self.with_state_mut(|state| {
-                if state.bin_index.as_ref().is_some_and(|index| index.disabled) {
+                if state.bin_index.as_ref().is_some_and(|index| index.disabled)
+                    || row.commit().is_err()
+                {
                     return Some(location);
                 }
-                let combined = key.combined.clone();
-                let primary = key.primary.clone();
-                let user_tag = key.user_tag.clone();
-                let index_path = key.index_path.clone();
-                let cache_tags = key.cache_tags.clone();
                 state.insert_object(
                     key.combined.clone(),
                     NativeDiskCacheRecord {
@@ -454,14 +467,11 @@ impl NativeDiskCache {
                         key: key.combined.clone(),
                     });
                 }
-                state
-                    .purge_index
-                    .insert_with_path_and_tags(combined, primary, user_tag, index_path, cache_tags);
                 state.bytes = state.bytes.saturating_add(encoded_len);
                 None
             });
-            if let Some(NativeDiskCacheLocation::StorageBin(location)) = abandoned {
-                self.release_storage_bin_location(location)?;
+            if let Some(location) = abandoned {
+                self.remove_location(&location)?;
                 return Ok(false);
             }
             break;
@@ -619,7 +629,18 @@ impl NativeDiskCache {
     }
 
     fn rebuild_index(&mut self) -> std::io::Result<()> {
-        let mut state = NativeDiskCacheState::default();
+        let rows = match &self.backend {
+            NativeDiskCacheBackend::Filesystem => {
+                native_http1_cache_recovery::FILESYSTEM_OBJECT_LIMIT
+            }
+            NativeDiskCacheBackend::StorageBin(_) => {
+                fluxheim_cache::StorageBinIndexBudget::MAX_ROWS
+            }
+        };
+        let mut state = NativeDiskCacheState {
+            purge_index: fluxheim_cache::CachePurgeIndex::for_storage(self.max_bytes, rows),
+            ..Default::default()
+        };
         match &self.backend {
             NativeDiskCacheBackend::Filesystem => self.rebuild_filesystem_index(&mut state)?,
             NativeDiskCacheBackend::StorageBin(_) => {

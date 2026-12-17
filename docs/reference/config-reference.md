@@ -2802,7 +2802,8 @@ fill_missing = true
 When `range.slice.enabled = true`, `range.max_bytes` may be larger than
 `cache.max_object_bytes`, but `range.slice.size_bytes` must not exceed
 `cache.max_object_bytes`, and `range.max_bytes` must not exceed
-`range.slice.size_bytes * range.slice.max_slices`.
+`range.slice.size_bytes * range.slice.max_slices`. Set `range.slice.max_slices`
+between 1 and 65,536. Overlapping ranges count shared slices only once.
 
 `cache.disk.backend` defaults to `filesystem`, the complete-object disk backend.
 `storage-bin` stores objects inside bounded `.fhbin` data files with a persisted
@@ -3139,25 +3140,15 @@ predictable.
 storage for matching request paths. Prefixes are useful for app admin areas;
 exact paths are useful for login, XML-RPC, cron, sitemap, or legacy WordPress endpoints.
 `bypass_request_headers` disables both cache lookup and cache storage when any
-listed request header is present. Use it on routes where a header such as
-`Cookie` changes the upstream response but should not become part of the shared
-cache identity. Requests containing `Authorization` or `Proxy-Authorization`
-always bypass shared-cache lookup and storage, independently of this list. The
-configured default is empty so explicit static asset routes can still cache
-browser requests that carry unrelated cookies.
+listed request header is present. The list defaults to empty. Requests with
+`Cookie`, `Authorization` or `Proxy-Authorization` always bypass shared-cache
+lookup and storage, independently of this list.
 `bypass_request_header_values` disables lookup and storage only when a listed
 request header has the exact configured value. Use it for bounded flags such as
 `x-preview-mode = "1"` when header presence alone is too broad.
-`bypass_cookie_names` disables both cache lookup and cache storage when a
-listed cookie name appears in any `Cookie` request header. Only exact names are
-matched; values are ignored. `bypass_cookie_name_prefixes` applies the same
-behavior to cookie-name prefixes such as WordPress hashed login cookies.
-This is narrower than bypassing on every `Cookie` header and is useful for
-static routes where only session or preview cookies make the response unsafe to
-share.
-`bypass_cookie_values` disables both cache lookup and cache storage when a
-listed cookie name appears with the exact configured value. Use it for bounded
-flags such as `preview = "1"` when the cookie name alone is too broad.
+`bypass_cookie_names`, `bypass_cookie_name_prefixes` and `bypass_cookie_values`
+are accepted for compatibility. Even an empty or unlisted cookie bypasses
+shared caching. Removing the selectors does not change this behavior.
 `bypass_query = true` disables both cache lookup and cache storage for any
 non-empty query string. This matches common WordPress FastCGI cache examples
 where query-string requests are treated as dynamic.

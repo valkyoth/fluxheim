@@ -176,6 +176,15 @@ pub(crate) struct StorageBinSafePath {
 }
 
 impl StorageBinSafePath {
+    pub(crate) fn checked(path: PathBuf) -> std::io::Result<Self> {
+        reject_existing_reparse_point_if_present(&path)?;
+        Ok(Self::from_path(path))
+    }
+
+    pub(crate) fn sibling(&self, path: PathBuf) -> std::io::Result<Self> {
+        Self::checked(path)
+    }
+
     pub(crate) fn from_path(path: PathBuf) -> Self {
         Self { path }
     }

@@ -62,17 +62,17 @@ Proxy-Authorization always bypass regardless of this configuration.
 | `bypass_path_exact` | `["/login", "/account"]` | Exclude individual paths |
 | `bypass_request_headers` | `["cookie"]` | Header presence marks personalized traffic |
 | `bypass_request_header_values` | `{ x-preview = "1" }` | Exclude a particular header value |
-| `bypass_cookie_names` | `["sessionid"]` | Exclude a named session cookie |
-| `bypass_cookie_name_prefixes` | `["session_"]` | Exclude cookie-name families |
-| `bypass_cookie_values` | `{ preview = "1" }` | Exclude a selected cookie value |
+| `bypass_cookie_names` | `["sessionid"]` | Legacy cookie-name selector |
+| `bypass_cookie_name_prefixes` | `["session_"]` | Legacy cookie-prefix selector |
+| `bypass_cookie_values` | `{ preview = "1" }` | Legacy cookie-value selector |
 | `bypass_query_params` | `["preview", "token"]` | Exclude a query parameter by name |
 | `bypass_query_values` | `{ mode = "private" }` | Exclude a particular query value |
 | `bypass_query` | `true` | Bypass requests with a query instead of removing the query from the key |
 
 Query bypass examines raw and percent-decoded names/values. Path and cookie/query
-lists/maps are capped at 128 entries; header lists/maps at 64. Do not rely on a
-small list of known cookie names for an application that can introduce new
-authentication cookies. The complete local recipe bypasses any Cookie header.
+lists/maps are capped at 128 entries; header lists/maps at 64. Any `Cookie`
+header bypasses shared lookup and storage. Existing cookie selectors remain
+valid but cannot narrow this rule.
 
 ## Response Policy And Diagnostics
 
@@ -168,7 +168,7 @@ rate limiter or a guarantee of end-user latency.
 | `range.max_bytes` | `"8MiB"` | Positive response-range budget; without slicing must not exceed maximum object |
 | `range.slice.enabled` | `false` | Opt into fixed-slice storage/composition; requires range enabled |
 | `range.slice.size_bytes` | `"1MiB"` | Positive slice size, no larger than maximum object |
-| `range.slice.max_slices` | `128` | Positive slice count; max_bytes must fit size_bytes times max_slices |
+| `range.slice.max_slices` | `128` | 1 to 65,536 distinct slices; max_bytes must fit size_bytes times max_slices |
 | `range.slice.fill_missing` | `true` | Permit origin fetches for missing slices |
 
 See the [range guide](../guides/cache-ranges.md) for validator/variance rules

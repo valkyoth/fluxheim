@@ -69,16 +69,17 @@ impl NativeProxyMemoryCache {
         };
         if self.memory_enabled() && entry.weight <= self.max_bytes {
             let mut state = lock_native_memory_cache(&self.state, "proxy");
+            let Ok(row) = state.purge_index.reserve(disk_key.purge_entry()) else {
+                self.activity.store(Tier::Memory, false, 0);
+                return;
+            };
             if let Some(previous) = remove_native_memory_cache_entry(&mut state, key) {
                 state.bytes = state.bytes.saturating_sub(previous.weight);
             }
-            state.purge_index.insert_with_path_and_tags(
-                disk_key.combined.clone(),
-                disk_key.primary.clone(),
-                disk_key.user_tag.clone(),
-                disk_key.index_path.clone(),
-                disk_key.cache_tags.clone(),
-            );
+            if row.commit().is_err() {
+                self.activity.store(Tier::Memory, false, 0);
+                return;
+            }
             state.bytes = state.bytes.saturating_add(entry.weight);
             state.objects.insert(key.to_owned(), entry.clone());
             let evictions = prune_native_memory_cache(&mut state, self.max_bytes);

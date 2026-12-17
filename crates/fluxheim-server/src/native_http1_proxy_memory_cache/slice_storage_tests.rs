@@ -100,6 +100,49 @@ fn bounds() -> CacheSliceBounds {
 }
 
 #[tokio::test]
+async fn rejected_cookie_and_index_admission_leave_neither_variants_nor_slices() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path(), CacheDiskBackend::Filesystem, true, false);
+    let scope = root.path().display().to_string();
+    let cache = NativeProxyMemoryCache::from_config_with_metrics(&config, &scope, None).unwrap();
+    let mut full = request("en");
+    full.headers.retain(|(name, _)| name != "range");
+    let (primary, key) = keys(&cache, &full);
+    let page = NativeHttp1Response::new(200, "OK", b"fullbody".to_vec())
+        .with_header("cache-control", "max-age=120")
+        .with_header("vary", "Accept-Language")
+        .with_header("content-type", "image/png");
+    full.headers
+        .push(("cOoKie".into(), "unlisted=value".into()));
+    assert_eq!(
+        cache.store(&primary, &full, &page).await,
+        Err("request-cookie")
+    );
+    full.headers.pop();
+    lock_native_memory_cache(&cache.state, "test").purge_index =
+        fluxheim_cache::CachePurgeIndex::with_limits(0, 0);
+    assert_eq!(
+        cache.store(&primary, &full, &page).await,
+        Err("purge-index")
+    );
+    cache
+        .store_origin_slice(
+            &primary,
+            &key,
+            &request("en"),
+            bounds(),
+            &response(b"abcd", "bytes 0-3/8", "\"v1\""),
+        )
+        .await
+        .unwrap();
+    let state = lock_native_memory_cache(&cache.state, "test");
+    assert!(state.variants.is_empty());
+    assert!(state.objects.is_empty());
+    assert_eq!(state.bytes, 0);
+    assert_eq!(cache.disk.as_ref().unwrap().stats().entries, 0);
+}
+
+#[tokio::test]
 async fn slice_scoped_purge_preserves_other_paths_and_complete_object_variants() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         let root = tempfile::tempdir().unwrap();

@@ -252,6 +252,27 @@ fn computes_required_slice_bounds() {
 }
 
 #[test]
+fn limits_distinct_slices_before_expansion() {
+    use crate::required_slice_bounds_limited as plan;
+    let huge = [CacheSliceBounds {
+        start: 0,
+        end: u64::MAX - 1,
+    }];
+    assert!(plan(&huge, 1, u64::MAX, 2).is_none());
+    assert!(!slice_request_within_policy(&huge, u64::MAX, usize::MAX, 1));
+    let ranges = [
+        CacheSliceBounds { start: 9, end: 24 },
+        CacheSliceBounds { start: 0, end: 18 },
+        CacheSliceBounds { start: 3, end: 5 },
+    ];
+    assert!(plan(&ranges, 8, 25, 3).is_none());
+    let slices = plan(&ranges, 8, 25, 4).unwrap();
+    assert_eq!(slices.len(), 4);
+    assert_eq!(slices[3], CacheSliceBounds { start: 24, end: 24 });
+    assert_eq!(plan(&huge, u64::MAX, u64::MAX, 1).unwrap(), huge);
+}
+
+#[test]
 fn slice_policy_bounds_assembled_bytes_and_slice_count() {
     assert!(slice_request_within_policy(
         &[CacheSliceBounds { start: 0, end: 15 }],

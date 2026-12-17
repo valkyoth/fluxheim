@@ -93,7 +93,10 @@ impl NativeDiskCache {
         }
     }
 
-    fn remove_location(&self, location: &NativeDiskCacheLocation) -> std::io::Result<()> {
+    pub(super) fn remove_location(
+        &self,
+        location: &NativeDiskCacheLocation,
+    ) -> std::io::Result<()> {
         match (&self.backend, location) {
             (NativeDiskCacheBackend::Filesystem, NativeDiskCacheLocation::Filesystem(path)) => {
                 match NativeSafeDiskCachePath::from_path(path.clone()).remove_file() {

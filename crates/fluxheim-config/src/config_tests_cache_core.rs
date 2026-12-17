@@ -238,4 +238,9 @@ fn parses_cache_config() {
     assert!(config.cache.predictor.enabled);
     assert_eq!(config.cache.predictor.capacity, 8192);
     config.cache.validate("cache").unwrap();
+    let mut cache = config.cache.clone();
+    cache.range.slice.max_slices = 65_536;
+    cache.validate("cache").unwrap();
+    cache.range.slice.max_slices += 1;
+    assert!(cache.validate("cache").is_err());
 }

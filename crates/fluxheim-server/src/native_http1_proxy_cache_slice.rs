@@ -87,21 +87,20 @@ pub(crate) fn native_slice_strong_etag(headers: &[(String, String)]) -> Option<&
         .then_some(value)
 }
 
-pub(crate) fn native_slice_request_within_policy(
+pub(crate) fn native_slice_plan(
     ranges: &[CacheSliceBounds],
     max_bytes: u64,
     max_slices: usize,
     slice_size: u64,
-) -> bool {
-    let Some(requested_bytes) = ranges
+    total: u64,
+) -> Option<Vec<CacheSliceBounds>> {
+    let requested_bytes = ranges
         .iter()
-        .try_fold(0_u64, |sum, range| sum.checked_add(range.len()))
-    else {
-        return false;
-    };
-    requested_bytes <= max_bytes
-        && !ranges.is_empty()
-        && fluxheim_cache::required_slice_bounds(ranges, slice_size, u64::MAX).len() <= max_slices
+        .try_fold(0_u64, |sum, range| sum.checked_add(range.len()))?;
+    if requested_bytes > max_bytes {
+        return None;
+    }
+    fluxheim_cache::required_slice_bounds_limited(ranges, slice_size, total, max_slices)
 }
 
 pub(crate) fn native_response_has_non_identity_encoding(response: &NativeHttp1Response) -> bool {

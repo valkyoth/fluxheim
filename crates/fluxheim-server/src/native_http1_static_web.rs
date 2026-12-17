@@ -571,7 +571,11 @@ impl NativeStaticMemoryCache {
             ),
             config: config.clone(),
             max_bytes: config.memory.max_size_bytes.as_u64(),
-            state: Arc::new(Mutex::new(NativeStaticMemoryCacheState::default())),
+            state: Arc::new(Mutex::new(NativeStaticMemoryCacheState {
+                // Static entries use file identities, not proxy purge rows.
+                purge_index: fluxheim_cache::CachePurgeIndex::with_limits(0, 0),
+                ..Default::default()
+            })),
         })
     }
 

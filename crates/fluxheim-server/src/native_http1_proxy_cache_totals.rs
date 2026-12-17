@@ -21,6 +21,7 @@ pub struct NativeCacheRuntimeTotals {
     pub memory_weighted_size_bytes: u64,
     pub memory_max_size_bytes: u64,
     pub memory_purge_index_entries: u64,
+    pub memory_purge_index_max_entries: u64,
     pub disk_tiers: u64,
     pub disk_entries: u64,
     pub disk_size_bytes: u64,
@@ -31,6 +32,7 @@ pub struct NativeCacheRuntimeTotals {
     pub disk_bin_files: u64,
     pub disk_max_size_bytes: u64,
     pub disk_purge_index_entries: u64,
+    pub disk_purge_index_max_entries: u64,
 }
 
 pub fn native_cache_runtime_totals() -> NativeCacheRuntimeTotals {
@@ -96,6 +98,9 @@ impl NativeCacheRuntimeTotals {
         self.memory_purge_index_entries = self
             .memory_purge_index_entries
             .saturating_add(state.purge_index.len() as u64);
+        self.memory_purge_index_max_entries = self
+            .memory_purge_index_max_entries
+            .saturating_add(state.purge_index.max_entries() as u64);
     }
 
     pub(crate) fn add_disk(&mut self, disk: NativeDiskCacheStats) {
@@ -119,6 +124,9 @@ impl NativeCacheRuntimeTotals {
         self.disk_purge_index_entries = self
             .disk_purge_index_entries
             .saturating_add(disk.purge_index_entries);
+        self.disk_purge_index_max_entries = self
+            .disk_purge_index_max_entries
+            .saturating_add(disk.purge_index_max_entries);
     }
 }
 
@@ -160,8 +168,14 @@ mod lifecycle_stats_tests {
         policy.disk.enabled = true;
         policy.disk.path = Some(root.path().canonicalize().unwrap());
         let disk = Arc::new(NativeDiskCache::try_from_config(&policy).unwrap().unwrap());
-        let first = Arc::new(Mutex::new(NativeMemoryCacheState::default()));
-        let second = Arc::new(Mutex::new(NativeMemoryCacheState::default()));
+        let memory = || {
+            Arc::new(Mutex::new(NativeMemoryCacheState {
+                purge_index: fluxheim_cache::CachePurgeIndex::for_storage(1024, 100),
+                ..Default::default()
+            }))
+        };
+        let first = memory();
+        let second = memory();
         let mut handles = [&first, &second]
             .into_iter()
             .map(|state| NativeCacheStatsHandle {
@@ -174,10 +188,17 @@ mod lifecycle_stats_tests {
         let totals = totals_from_handles(&mut handles);
         assert_eq!(totals.disk_tiers, 1);
         assert_eq!(totals.memory_tiers, 2);
+        assert_eq!(totals.memory_purge_index_max_entries, 34);
+        assert!(totals.disk_purge_index_max_entries > 0);
+        assert_eq!(
+            totals.disk_purge_index_max_entries,
+            disk.stats().purge_index_max_entries
+        );
         drop(first);
         let totals = totals_from_handles(&mut handles);
         assert_eq!(totals.disk_tiers, 1);
         assert_eq!(totals.memory_tiers, 1);
+        assert_eq!(totals.memory_purge_index_max_entries, 17);
         assert_eq!(handles.len(), 1);
         drop(second);
         assert_eq!(totals_from_handles(&mut handles).disk_tiers, 0);

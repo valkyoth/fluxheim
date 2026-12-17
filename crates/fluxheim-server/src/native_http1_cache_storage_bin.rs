@@ -379,6 +379,20 @@ impl NativeDiskCache {
                 continue;
             }
             let combined = parsed_combined_key.to_owned();
+            if !parsed.user_tag.is_some_and(|tag| {
+                state
+                    .purge_index
+                    .insert_with_path_and_tags(
+                        combined.clone(),
+                        primary.clone(),
+                        tag,
+                        parsed.index_path,
+                        parsed.cache_tags,
+                    )
+                    .is_ok()
+            }) {
+                continue;
+            }
             state.bytes = state.bytes.saturating_add(entry.location.len);
             state.insert_object(
                 combined.clone(),
@@ -398,15 +412,6 @@ impl NativeDiskCache {
                         fields: meta.vary_fields,
                         key: combined.clone(),
                     });
-            }
-            if let Some(user_tag) = parsed.user_tag {
-                state.purge_index.insert_with_path_and_tags(
-                    combined,
-                    primary,
-                    user_tag,
-                    parsed.index_path,
-                    parsed.cache_tags,
-                );
             }
             valid_entries.push(entry);
         }

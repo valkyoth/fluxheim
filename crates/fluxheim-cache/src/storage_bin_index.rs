@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::storage_bin::{StorageBinLayoutPlan, StorageBinObjectLocation};
-use crate::storage_bin_fs::{
-    StorageBinSafePath, storage_bin_path_contains_symlink, storage_bin_temp_path,
-};
+#[cfg(windows)]
+use crate::storage_bin_fs::storage_bin_path_contains_symlink;
+use crate::storage_bin_fs::{StorageBinSafePath, storage_bin_temp_path};
 
 pub const STORAGE_BIN_INDEX_FILENAME: &str = ".fluxheim-storage-bin-index-v1";
 
@@ -91,6 +91,7 @@ pub fn read_storage_bin_index(
     layout: &StorageBinLayoutPlan,
 ) -> std::io::Result<Vec<StorageBinIndexEntry>> {
     let path = storage_bin_index_path(&layout.root);
+    #[cfg(windows)]
     if storage_bin_path_contains_symlink(&layout.root, &path)? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -100,19 +101,11 @@ pub fn read_storage_bin_index(
             ),
         ));
     }
-    let canonical = match path.canonicalize() {
-        Ok(path) => path,
+    let file = match StorageBinSafePath::checked(path).and_then(|path| path.open_existing_file()) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    if !canonical.starts_with(&layout.root) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("storage-bin index escaped root: {}", canonical.display()),
-        ));
-    }
-
-    let file = StorageBinSafePath::from_path(canonical).open_existing_file()?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_STORAGE_BIN_INDEX_BYTES {
         return Err(std::io::Error::new(
@@ -142,6 +135,7 @@ pub fn write_storage_bin_index(
         entry.location.validate(layout.bin_size_bytes)?;
     }
     let path = storage_bin_index_path(&layout.root);
+    #[cfg(windows)]
     if !path.starts_with(&layout.root) || storage_bin_path_contains_symlink(&layout.root, &path)? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -155,8 +149,8 @@ pub fn write_storage_bin_index(
         )
     })?;
     let temp_path = storage_bin_temp_path(parent, "index")?;
-    let path = StorageBinSafePath::from_path(path);
-    let temp_path = StorageBinSafePath::from_path(temp_path);
+    let path = StorageBinSafePath::checked(path)?;
+    let temp_path = path.sibling(temp_path)?;
     let write_result = (|| {
         let file = temp_path.create_new_file()?;
         let mut file = std::io::BufWriter::new(file);

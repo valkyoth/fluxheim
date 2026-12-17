@@ -6,80 +6,13 @@ use std::path::{Path, PathBuf};
 const NATIVE_DISK_CACHE_READ_OVERHEAD_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn prepare_native_disk_cache_root(root: &Path) -> std::io::Result<PathBuf> {
-    if native_configured_cache_path_contains_symlink(root)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "native disk cache root must not cross symlinks",
-        ));
-    }
-    create_native_cache_dir_all(root)?;
-    if native_configured_cache_path_contains_symlink(root)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "native disk cache root must not cross symlinks",
-        ));
-    }
-    root.canonicalize()
+    let root = std::path::absolute(root)?;
+    create_native_cache_dir_all(&root)?;
+    Ok(root)
 }
 
 pub(super) fn create_native_cache_dir_all(path: &Path) -> std::io::Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if matches!(
-            component,
-            std::path::Component::Prefix(_)
-                | std::path::Component::RootDir
-                | std::path::Component::CurDir
-        ) {
-            continue;
-        }
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "native disk cache directory must not contain parent traversal",
-            ));
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "native disk cache path component is not a real directory",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                rustix::fs::mkdir(
-                    &current,
-                    rustix::fs::Mode::RWXU | rustix::fs::Mode::RGRP | rustix::fs::Mode::XGRP,
-                )
-                .or_else(|error| {
-                    if error == rustix::io::Errno::EXIST {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(native_rustix_to_io_error)?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn native_configured_cache_path_contains_symlink(path: &Path) -> std::io::Result<bool> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(true),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(false)
+    fluxheim_cache::open_cache_directory(path, true).map(drop)
 }
 
 pub(super) fn native_cache_path_contains_symlink(
@@ -89,7 +22,7 @@ pub(super) fn native_cache_path_contains_symlink(
     let Ok(relative) = path.strip_prefix(root) else {
         return Ok(true);
     };
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, statat};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
     use std::path::Component;
 
     // Check the entire suffix before treating any missing component as harmless.
@@ -100,7 +33,7 @@ pub(super) fn native_cache_path_contains_symlink(
         return Ok(true);
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut parent = open(root, flags, Mode::empty())?;
+    let mut parent = rustix::fd::OwnedFd::from(fluxheim_cache::open_cache_directory(root, false)?);
     let mut parts = relative.iter().peekable();
     while let Some(name) = parts.next() {
         match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -171,16 +104,7 @@ impl NativeSafeDiskCachePath {
 
     fn open_parent_dir(&self) -> std::io::Result<std::fs::File> {
         let (parent, _) = self.parent_and_name()?;
-        let fd = rustix::fs::open(
-            parent,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(native_rustix_to_io_error)?;
-        Ok(fd.into())
+        fluxheim_cache::open_cache_directory(parent, false)
     }
 
     pub(super) fn create_new_file(&self) -> std::io::Result<std::fs::File> {
@@ -243,16 +167,7 @@ impl NativeSafeDiskCachePath {
     }
 
     fn open_existing_dir(&self) -> std::io::Result<std::fs::File> {
-        let fd = rustix::fs::open(
-            &self.path,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(native_rustix_to_io_error)?;
-        Ok(fd.into())
+        fluxheim_cache::open_cache_directory(&self.path, false)
     }
 
     pub(super) fn child_paths(&self) -> std::io::Result<Vec<PathBuf>> {

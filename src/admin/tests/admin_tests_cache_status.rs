@@ -93,20 +93,15 @@ fn cache_status_endpoint_reports_vhost_cache_tiers() {
     assert_eq!(totals["memory_average_weighted_size_bytes"], 0);
     assert_eq!(totals["memory_fill_ratio_per_mille"], 0);
     assert_eq!(totals["memory_purge_index_entries"], 0);
-    assert_eq!(
-        totals["memory_purge_index_max_entries"],
-        serde_json::json!(u64::MAX)
-    );
+    // This configuration-only fixture has no running purge indexes.
+    assert_eq!(totals["memory_purge_index_max_entries"], 0);
     assert_eq!(totals["memory_purge_index_fill_ratio_per_mille"], 0);
     assert_eq!(totals["disk_tiers"], 1);
     assert_eq!(totals["disk_entries"], 0);
     assert_eq!(totals["disk_average_object_size_bytes"], 0);
     assert_eq!(totals["disk_fill_ratio_per_mille"], 0);
     assert_eq!(totals["disk_purge_index_entries"], 0);
-    assert_eq!(
-        totals["disk_purge_index_max_entries"],
-        serde_json::json!(u64::MAX)
-    );
+    assert_eq!(totals["disk_purge_index_max_entries"], 0);
     assert_eq!(totals["disk_purge_index_fill_ratio_per_mille"], 0);
     assert_eq!(totals["activity"]["requests"], 0);
     assert_eq!(totals["activity"]["hit_ratio_per_mille"], 0);
@@ -135,10 +130,7 @@ fn cache_status_endpoint_reports_vhost_cache_tiers() {
     assert_eq!(vhost["memory"]["average_weighted_size_bytes"], 0);
     assert_eq!(vhost["memory"]["fill_ratio_per_mille"], 0);
     assert_eq!(vhost["memory"]["purge_index_entries"], 0);
-    assert_eq!(
-        vhost["memory"]["purge_index_max_entries"],
-        serde_json::json!(u64::MAX)
-    );
+    assert_eq!(vhost["memory"]["purge_index_max_entries"], 0);
     assert_eq!(vhost["memory"]["purge_index_fill_ratio_per_mille"], 0);
     assert_eq!(vhost["disk"]["backend"], "filesystem");
     assert_eq!(vhost["disk"]["entries"], 0);

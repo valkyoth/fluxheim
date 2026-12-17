@@ -796,8 +796,7 @@ max_age_refresh_headers="$TMP_DIR/max-age-refresh.headers"
 no_store_bypass_headers="$TMP_DIR/no-store-bypass.headers"
 header_bypass_headers="$TMP_DIR/header-bypass.headers"
 header_value_bypass_headers="$TMP_DIR/header-value-bypass.headers"
-cookie_name_bypass_headers="$TMP_DIR/cookie-name-bypass.headers"
-cookie_value_bypass_headers="$TMP_DIR/cookie-value-bypass.headers"
+cookie_bypass_headers="$TMP_DIR/cookie-bypass.headers"
 query_param_bypass_headers="$TMP_DIR/query-param-bypass.headers"
 query_value_bypass_headers="$TMP_DIR/query-value-bypass.headers"
 post_configured_bypass_get_headers="$TMP_DIR/post-configured-bypass-get.headers"
@@ -1044,35 +1043,18 @@ if ! grep -qi '^x-cache-reason: request-header-value' "$header_value_bypass_head
     exit 1
 fi
 
-curl -sS --max-time "$CURL_MAX_TIME" -D "$cookie_name_bypass_headers" -o "$body" \
-    -H "Host: cache.test" \
-    -H "Cookie: theme=dark; sessionid=abc" \
-    "http://127.0.0.1:$FLUXHEIM_PORT/asset.png"
-if ! grep -qi '^x-cache-status: BYPASS' "$cookie_name_bypass_headers"; then
-    echo "proxy cache smoke failed: configured cookie-name bypass did not expose BYPASS status" >&2
-    cat "$cookie_name_bypass_headers" >&2
-    exit 1
-fi
-if ! grep -qi '^x-cache-reason: request-cookie' "$cookie_name_bypass_headers"; then
-    echo "proxy cache smoke failed: configured cookie-name bypass did not expose bounded reason" >&2
-    cat "$cookie_name_bypass_headers" >&2
-    exit 1
-fi
-
-curl -sS --max-time "$CURL_MAX_TIME" -D "$cookie_value_bypass_headers" -o "$body" \
-    -H "Host: cache.test" \
-    -H "Cookie: theme=dark; preview=1" \
-    "http://127.0.0.1:$FLUXHEIM_PORT/asset.png"
-if ! grep -qi '^x-cache-status: BYPASS' "$cookie_value_bypass_headers"; then
-    echo "proxy cache smoke failed: configured cookie-value bypass did not expose BYPASS status" >&2
-    cat "$cookie_value_bypass_headers" >&2
-    exit 1
-fi
-if ! grep -qi '^x-cache-reason: request-cookie' "$cookie_value_bypass_headers"; then
-    echo "proxy cache smoke failed: configured cookie-value bypass did not expose bounded reason" >&2
-    cat "$cookie_value_bypass_headers" >&2
-    exit 1
-fi
+for cookie in "theme=dark; sessionid=abc" "theme=dark; preview=1" "unlisted=value"; do
+    curl -sS --max-time "$CURL_MAX_TIME" -D "$cookie_bypass_headers" -o "$body" \
+        -H "Host: cache.test" \
+        -H "Cookie: $cookie" \
+        "http://127.0.0.1:$FLUXHEIM_PORT/asset.png"
+    if ! grep -qi '^x-cache-status: BYPASS' "$cookie_bypass_headers" ||
+       ! grep -qi '^x-cache-reason: request-cookie' "$cookie_bypass_headers"; then
+        echo "proxy cache smoke failed: cookie request did not bypass the shared cache" >&2
+        cat "$cookie_bypass_headers" >&2
+        exit 1
+    fi
+done
 
 curl -sS --max-time "$CURL_MAX_TIME" -D "$query_param_bypass_headers" -o "$body" \
     -H "Host: cache.test" \
