@@ -163,14 +163,21 @@ fn bin_soft_purge_checkpoint_error_leaves_the_old_location_and_accounting() {
 #[test]
 fn full_bin_soft_purge_preserves_fresh_entry_until_a_retry_can_commit() {
     let _fixture = BIN_SOFT_FIXTURES.lock().unwrap();
-    let (_directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
+    let directory = crate::native_http1_cache::private_test_root();
+    let mut config = storage_bin_config(&directory.path().canonicalize().unwrap());
+    config.disk.max_size_bytes = config.disk.storage_bin.bin_size_bytes;
+    let cache = Arc::new(NativeDiskCache::from_config(&config).unwrap());
+    let scope = format!("full-bin-{}", directory.path().display());
+    register_native_disk_cache_purge_handle(Arc::from(scope.as_str()), None, &cache);
     cache.suspend_periodic_checkpoint_for_test();
-    store(&cache, &scope, "asset", &disk_cache_entry(b"original"));
-    let record = cache.with_state(|state| state.objects["asset"].clone());
-    let mut reserved = Vec::new();
-    while let Some(location) = cache.allocate_storage_bin_location(record.weight).unwrap() {
-        reserved.push(location);
-    }
+    let mut entry = disk_cache_entry(b"original");
+    entry.expires_at = Instant::now() + Duration::from_secs(600);
+    store(&cache, &scope, "asset", &entry);
+    // Fill the single bin with one extent. Thousands of individually synced
+    // writes and clears can outlive the fixture's TTL on Windows.
+    let free = cache.stats().free_size_bytes;
+    let reserved = cache.allocate_storage_bin_location(free).unwrap().unwrap();
+    assert_eq!(cache.stats().free_size_bytes, 0);
     let tag = fluxheim_cache::cache_user_tag(&scope, None);
     let failed = admitted_soft_purge(&scope, &tag, 4);
     assert_eq!(failed.purged, 0);
@@ -178,10 +185,11 @@ fn full_bin_soft_purge_preserves_fresh_entry_until_a_retry_can_commit() {
     let original = cache.get("asset", |_| None).unwrap();
     assert!(original.expires_at > Instant::now());
     assert_eq!(&*original.body, b"original");
-    for location in reserved {
-        cache.release_storage_bin_location(location).unwrap();
-    }
+    cache.release_storage_bin_location(reserved).unwrap();
+    assert_eq!(cache.stats().free_size_bytes, free);
+    assert!(original.expires_at > Instant::now());
     let retry = admitted_soft_purge(&scope, &tag, 4);
     assert_eq!(retry.purged, 1);
     assert!(!retry.truncated);
+    assert_eq!(cache.soft_checkpoints(), 1);
 }

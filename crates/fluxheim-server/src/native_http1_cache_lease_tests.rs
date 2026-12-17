@@ -82,16 +82,17 @@ fn storage_bin_lease_rejects_second_process() {
 
 #[test]
 fn storage_bin_loser_cannot_mutate_winner_layout() {
-    let directory = tempfile::tempdir().unwrap();
-    let configured_root = directory.path().join("cache");
-    let winner_config = storage_bin_config(&configured_root);
+    let directory = super::private_test_root();
+    let winner_config = storage_bin_config(&directory.path().canonicalize().unwrap());
     let root = super::prepare_native_storage_bin_root_for_lease(&winner_config).unwrap();
+    assert_eq!(root, directory.path().canonicalize().unwrap());
     let _lease = acquire_native_storage_bin_lease(&root).unwrap();
 
-    assert!(!root.join(".fluxheim-storage-bin-v1").exists());
-    assert!(!root.join("bins").exists());
+    // Inspect only the fixture we created, independently of the configured path.
+    let manifest_path = directory.path().join(".fluxheim-storage-bin-v1");
+    assert!(!manifest_path.try_exists().unwrap());
+    assert!(!directory.path().join("bins").try_exists().unwrap());
     prepare_native_storage_bin_layout_locked(&winner_config, &root).unwrap();
-    let manifest_path = root.join(".fluxheim-storage-bin-v1");
     let winning_manifest = std::fs::read(&manifest_path).unwrap();
 
     let output = self_command(TestBinary::NativeServer)
