@@ -145,6 +145,14 @@ the exchange, not work that the application already committed. For subscriptions
 longer than these bounds, design an explicit resume mechanism. Buffered mode
 only forwards the application deadline header.
 
+## Observe RPCs
+
+Use [the gRPC counters and duration histogram](metrics.md#websocket-and-grpc)
+to separate HTTP success from RPC success. For example, HTTP 200 with
+`grpc-status: 7` counts under status `7`, not `0`. A call cancelled before
+delivery completes counts as cancelled. Streaming mode identifies the route
+setting, not whether one or both peers sent several messages.
+
 ## Verify All Four Shapes
 
 From the repository root, with `grpcio-tools==1.86.0` installed in a Python

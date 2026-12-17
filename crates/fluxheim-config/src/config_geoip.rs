@@ -9,6 +9,79 @@ use crate::config::{ByteSize, ConfigError};
 #[cfg(feature = "geoip")]
 pub const MAX_GEOIP_DATABASES: usize = 8;
 
+/// Loading a database is never consent to export its results.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GeoIpObservabilityConfig {
+    pub metrics: bool,
+    pub access_log: bool,
+    pub traces: bool,
+    pub asn_allowlist: Vec<u32>,
+}
+
+impl GeoIpObservabilityConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn validate(&self, config: &crate::Config) -> Result<(), ConfigError> {
+        let invalid = |field, reason| ConfigError::InvalidGeoIpPolicy { field, reason };
+        if self.asn_allowlist.len() > 32
+            || self
+                .asn_allowlist
+                .iter()
+                .enumerate()
+                .any(|(i, n)| *n == 0 || self.asn_allowlist[..i].contains(n))
+        {
+            return Err(invalid(
+                "geoip.observability.asn_allowlist",
+                "use at most 32 distinct, nonzero AS numbers",
+            ));
+        }
+        if !self.metrics && !self.access_log && !self.traces {
+            return if self.asn_allowlist.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "geoip.observability.asn_allowlist",
+                    "enable a GeoIP output first",
+                ))
+            };
+        }
+        if !config.geoip.enabled || !cfg!(feature = "geoip") || cfg!(feature = "privacy-mode") {
+            return Err(invalid(
+                "geoip.observability",
+                "requires enabled GeoIP outside privacy mode",
+            ));
+        }
+        if self.metrics && !(cfg!(feature = "metrics") && config.metrics.enabled) {
+            return Err(invalid(
+                "geoip.observability.metrics",
+                "enable the metrics service first",
+            ));
+        }
+        if self.access_log
+            && !(config.logging.access.enabled && config.logging.access.include_context)
+        {
+            return Err(invalid(
+                "geoip.observability.access_log",
+                "enable access logging with include_context first",
+            ));
+        }
+        if self.traces
+            && !(cfg!(feature = "otel-otlp")
+                && config.tracing.enabled
+                && config.tracing.otlp.enabled)
+        {
+            return Err(invalid(
+                "geoip.observability.traces",
+                "enable tracing with OTLP export first",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeoIpConfig {
@@ -22,6 +95,8 @@ pub struct GeoIpConfig {
     pub max_resident_bytes: ByteSize,
     #[serde(default)]
     pub databases: Vec<GeoIpDatabaseConfig>,
+    #[serde(default, skip_serializing_if = "GeoIpObservabilityConfig::is_default")]
+    pub observability: GeoIpObservabilityConfig,
 }
 
 impl Default for GeoIpConfig {
@@ -32,6 +107,7 @@ impl Default for GeoIpConfig {
             max_database_bytes: default_database_limit(),
             max_resident_bytes: default_resident_limit(),
             databases: Vec::new(),
+            observability: GeoIpObservabilityConfig::default(),
         }
     }
 }

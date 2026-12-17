@@ -45,7 +45,9 @@ async fn send_response_inner(
         .send_response(head, end_on_headers)
         .map_err(NativeHttp2StackError::SendResponse)?;
     if let Some(stream) = response.grpc {
-        return stream.relay(send_stream).await;
+        return stream
+            .relay(send_stream, response.completion.as_ref())
+            .await;
     }
     if !response.body.is_empty() {
         send_data_bounded(&mut send_stream, response.body, response.trailers.is_none()).await?;

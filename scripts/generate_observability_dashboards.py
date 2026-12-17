@@ -3,6 +3,7 @@
 import argparse
 import json
 from collector_stack import ASSETS
+from observability_panels import GEOIP, MAPS, MODULES, companion_description, geomap, scoped, signoz_geomap
 
 # %s is a label selector. Missing measurements remain missing, never `or vector(0)`.
 PANELS = [
@@ -40,7 +41,7 @@ def description(id_):
 
 
 def selector_for(query, base):
-    if any(name in query for name in ("fluxheim_cache_", "fluxheim_php_", "fluxheim_load_balancer_")):
+    if scoped(query):
         base += ',vhost=~"$vhost"'
     return base
 
@@ -48,24 +49,33 @@ def selector_for(query, base):
 def signoz_query(query):
     # These are known dashboard templates, not a general PromQL rewriter.
     for metric in ("fluxheim_http_request_duration_seconds", "fluxheim_cache_operation_duration_seconds",
-                   "fluxheim_php_request_duration_seconds"):
+                   "fluxheim_php_request_duration_seconds", "fluxheim_geoip_lookup_duration_seconds",
+                   "fluxheim_grpc_call_duration_seconds", "fluxheim_websocket_tunnel_duration_seconds"):
         for component in ("bucket", "count", "sum"):
             query = query.replace(metric + "_" + component + "{", '{"' + metric + "." + component + '",')
     return query
 
 
-def grafana():
+def grafana(view="operations"):
+    primary = view == "operations"
+    recipes = {"operations": PANELS, "geoip": MAPS + GEOIP, "modules": MODULES}[view]
     panels = []
-    for i, (title, query, unit) in enumerate(PANELS):
-        labels = ('job="$direct_job",instance=~"$direct_instance"' if i + 1 == DIRECT_ONLY
+    for i, (title, query, unit) in enumerate(recipes):
+        labels = ('job="$direct_job",instance=~"$direct_instance"' if primary and i + 1 == DIRECT_ONLY
                   else selector_for(query, 'job="$job",instance=~"$instance"'))
         panels.append({"id": i + 1, "type": "timeseries", "title": title, "interval": "1s", "maxDataPoints": 1000,
-            "description": description(i + 1),
+            "description": description(i + 1) if primary else companion_description(query),
             "gridPos": {"x": i % 2 * 12, "y": i // 2 * 8, "w": 12, "h": 8},
             "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
             "targets": [{"refId": "A", "expr": query % labels, "legendFormat": "__auto"}],
             "fieldConfig": {"defaults": {"unit": unit}, "overrides": []}, "options": {"legend": {"displayMode": "list"}}})
-    return {"uid": "fluxheim-operations-v1", "title": "Fluxheim operations", "schemaVersion": 41,
+        if view == "geoip":
+            if i < len(MAPS):
+                geomap(panels[-1], blocked=i == 1)
+            else:
+                panels[-1]["gridPos"]["y"] += 4
+    title = "GeoIP" if view == "geoip" else view
+    dashboard = {"uid": f"fluxheim-{view}-v1", "title": f"Fluxheim {title}", "schemaVersion": 41,
             "version": 2, "tags": ["fluxheim"], "timezone": "browser", "refresh": "5s",
             "time": {"from": "now-15m", "to": "now"}, "panels": panels,
             "templating": {"list": [
@@ -86,33 +96,58 @@ def grafana():
                  "includeAll": True, "allValue": ".*", "multi": True}]}}
 
 
-def signoz():
+    if not primary:
+        variables = dashboard["templating"]["list"][:4]
+        variables[3]["label"] = "Configured vhost"
+        if view == "geoip":
+            variables[3] = {**variables[2], "name": "vhost", "label": "Configured vhost",
+                "query": 'label_values(fluxheim_geoip_requests_total{job="$job",instance=~"$instance",vhost!="overflow"}, vhost)'}
+        dashboard["templating"]["list"] = variables
+    dashboard["links"] = [{"type": "dashboards", "asDropdown": True, "title": "Fluxheim",
+                           "tags": ["fluxheim"], "includeVars": True, "keepTime": True}]
+    return dashboard
+
+
+def signoz(view="operations"):
+    primary = view == "operations"
+    recipes = {"operations": PANELS, "geoip": GEOIP, "modules": MODULES, "geomap": MAPS + GEOIP}[view]
     panels, items = {}, []
-    for i, (title, query, unit) in enumerate(PANELS):
-        if i + 1 == DIRECT_ONLY:
+    for i, (title, query, unit) in enumerate(recipes):
+        if primary and i + 1 == DIRECT_ONLY:
             continue
         id_ = f"panel-{i + 1}"
         panels[id_] = {"kind": "Panel", "spec": {"display": {"name": title,
-            "description": description(i + 1)}, "links": [],
+            "description": description(i + 1) if primary else companion_description(query)}, "links": [],
             "plugin": {"kind": "signoz/TimeSeriesPanel", "spec": {"formatting": {"unit": "s" if unit == "s" else "none"}}},
             "queries": [{"kind": "time_series", "spec": {"plugin": {"kind": "signoz/PromQLQuery",
                         "spec": {"name": "A", "query": signoz_query(query) % selector_for(query, '"service.name"=~"$service"')}}}}]}}
+        if view == "geomap" and i < len(MAPS):
+            panels[id_] = signoz_geomap(blocked=i == 1)
         items.append({"x": len(items) % 2 * 6, "y": len(items) // 2 * 8, "width": 6, "height": 8,
                       "content": {"$ref": "#/spec/panels/" + id_}})
-    return {"schemaVersion": "v6", "name": "fluxheim-operations-v1", "tags": [], "spec": {
-        "display": {"name": "Fluxheim operations", "description": "OTLP service totals only. Monitor exporter failures separately through a direct scrape. Application spans require application instrumentation."},
+    title = {"geoip": "GeoIP", "geomap": "GeoIP maps"}.get(view, view)
+    return {"schemaVersion": "v6", "name": f"fluxheim-{view}-v1", "tags": [], "spec": {
+        "display": {"name": f"Fluxheim {title}", "description": "OTLP service totals only. Monitor exporter failures separately through a direct scrape. Application spans require application instrumentation."},
         "duration": "15m", "refreshInterval": "5s", "variables": [{"kind": "TextVariable", "spec": {
             "name": "service", "value": "fluxheim-collector-proof"}}, {"kind": "TextVariable", "spec": {
             "name": "vhost", "value": ".*"}}], "links": [], "panels": panels,
         "layouts": [{"kind": "Grid", "spec": {"items": items}}]}}
 
 
+def dashboards():
+    for view in ("operations", "modules", "geoip"):
+        suffix = "dashboard" if view == "operations" else view
+        yield f"grafana-{suffix}.json", grafana(view)
+        yield f"signoz-{suffix}.json", signoz(view)
+    yield "signoz-geomap.json", signoz("geomap")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    for name, content in (("grafana", grafana()), ("signoz", signoz())):
-        path = ASSETS / f"{name}-dashboard.json"
+    for name, content in dashboards():
+        path = ASSETS / name
         encoded = json.dumps(content, indent=2) + "\n"
         if args.check:
             if path.read_text() != encoded:

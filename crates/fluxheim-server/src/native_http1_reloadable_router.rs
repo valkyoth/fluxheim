@@ -57,6 +57,8 @@ impl NativeHttp1ReloadableRouter {
         request_body_budget: NativeRequestBodyBudget,
     ) -> (Self, NativeHttp1RouterReloadHandle) {
         router.body_budget = request_body_budget.clone();
+        #[cfg(all(feature = "metrics", feature = "geoip"))]
+        router.telemetry.geoip.activate(router.geoip.as_deref());
         let state = Arc::new(NativeHttp1ReloadableRouterState {
             active: ArcSwap::from_pointee(router),
             policy,
@@ -92,10 +94,22 @@ impl NativeHttp1RouterReloadHandle {
         if self.state.background_load_balancer_services {
             return Err(NativeHttp1RouterReloadError::BackgroundLoadBalancerServices);
         }
-        let mut replacement =
-            NativeHttp1HostRouter::from_config(config, self.state.policy, self.state.pool_max_idle)
-                .map_err(NativeHttp1RouterReloadError::Build)?;
+        let candidate =
+            NativeHttp1HostRouter::from_config(config, self.state.policy, self.state.pool_max_idle);
+        #[cfg(all(feature = "metrics", feature = "geoip"))]
+        if matches!(
+            candidate,
+            Err(NativeHttp1HostRouterConfigError::GeoIp { .. })
+        ) {
+            self.state.active.load().telemetry.geoip.reload_failed();
+        }
+        let mut replacement = candidate.map_err(NativeHttp1RouterReloadError::Build)?;
         replacement.body_budget = self.state.request_body_budget.clone();
+        #[cfg(all(feature = "metrics", feature = "geoip"))]
+        replacement
+            .telemetry
+            .geoip
+            .activate(replacement.geoip.as_deref());
         self.state.active.store(Arc::new(replacement));
         Ok(())
     }

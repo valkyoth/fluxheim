@@ -85,13 +85,19 @@ separate exporter connection does not inherit vhost upstream TLS/auth policies.
 Tracing retains its existing trusted-parent sampling policy. Enabling OTLP does
 not sample all traffic; see [tracing](opentelemetry-tracing.md).
 
+Sampled server spans on WebSocket and gRPC routes can include
+`fluxheim.application_protocol` and, for RPCs, `fluxheim.grpc.status`.
+A nonzero, absent or invalid final gRPC status is an error even when HTTP
+reports 200. [GeoIP trace attributes](geoip-observability.md#optional-per-request-detail)
+require a separate opt-in. They are not added to upstream request headers.
+
 ## Limits And Admission
 
 | Resource | Limit / behavior |
 | --- | --- |
 | Trace batch | One completed span per export HTTP request; invalid spans are dropped before encoding. Nonzero hex IDs, fixed span names, method and outcome labels, configured identities up to 64 bytes, ordered timestamps and finite nonnegative durations are required where present. |
 | Metrics batch | One cumulative snapshot; preflight rejects oversized input before building a second JSON tree |
-| Metrics preflight | At most 1024 families; names 256 bytes, descriptions 1024; 16 labels per point, label names 128/value 256; 128 histogram buckets; aggregate weighted input budget 512 KiB |
+| Metrics preflight | At most 1024 families and 20,000 points; names 256 bytes, descriptions 1024; 16 labels per point, label names 128/value 256; 128 histogram buckets. Points stream directly into the bounded 4 MiB output buffer. |
 | Queued trace items | `queue_size`, 1..1,000,000; default 8192, subject also to the byte ceiling |
 | Queued metrics items | One pending snapshot; an active snapshot can also be in flight |
 | Payload storage | At most 8 MiB queued buffer capacity plus one active payload of at most 4 MiB per worker; queue-entry/JSON/transport overhead is additional |

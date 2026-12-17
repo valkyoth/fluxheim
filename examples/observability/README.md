@@ -18,6 +18,15 @@ the required real-container test are maintained together. Grafana's exporter
 diagnostic needs its own direct scrape job and instance. It is not part of
 the OTLP-only SigNoz dashboard.
 
+Optional [module dashboards](../../docs/guides/metrics.md#feature-dashboards)
+are [grafana-modules.json](grafana-modules.json) and
+[signoz-modules.json](signoz-modules.json). For country maps and trends,
+follow the [GeoIP setup guide](../../docs/guides/geoip-observability.md).
+Import [grafana-geoip.json](grafana-geoip.json), [signoz-geomap.json](signoz-geomap.json)
+with native Geo Map, or [signoz-geoip.json](signoz-geoip.json) for the
+older chart-only stack. Regenerate with
+`python3 scripts/generate_observability_dashboards.py` from the repository root.
+
 See [Collectors And Dashboards](../../docs/guides/collector-integrations.md) for
 commands, prerequisites, filters, security boundaries and supported signals.
 The Python origin/request files are disposable smoke fixtures, not production

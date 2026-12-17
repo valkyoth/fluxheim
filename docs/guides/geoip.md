@@ -143,6 +143,7 @@ route policy; the latter cannot relax a vhost denial.
 | Key | Type and default | Accepted values and behavior |
 | --- | --- | --- |
 | `geoip.enabled` | Boolean, `false` | Loads local databases when true; requires the compiled feature. |
+| `geoip.observability` | Table, all outputs off | [Country maps, selected ASNs, access events and sampled traces](geoip-observability.md). Separate from access policy. |
 | `geoip.fallback_enabled` | Boolean, `true` | True fills missing country/ASN fields from later databases. False uses only the first for lookup. |
 | `geoip.max_database_bytes` | 128 MiB | One file, from 1 byte to 512 MiB. |
 | `geoip.max_resident_bytes` | 256 MiB | Database buffers across overlapping generations in one process, from 1 byte to 1 GiB. |
@@ -312,13 +313,12 @@ cargo run --locked -p fluxheim-geoip --features runtime --example lookup -- \
 
 ## Observability
 
-Current structured access events do **not** export `geo_country` or `geo_asn`.
-There are no GeoIP-specific metric labels or trace attributes. Earlier guide
-wording promised fields that the current event model does not emit.
-
-Use controlled lookup checks and observed HTTP results to diagnose policy.
-Never assume an access-log field, city coordinate or raw MMDB field is available
-as a routing template. See [logging](logging.md) for the actual event contract.
+Loading a database does not enable reporting. To plot requests and GeoIP blocks
+by country, enable the metrics service and set `metrics = true` in
+`[geoip.observability]`. Access events and sampled server spans have separate
+opt-ins. All reuse the existing lookup. See [GeoIP traffic maps and telemetry](geoip-observability.md)
+for dashboard imports, the ASN allowlist and verification. These fields are
+not routing templates.
 
 ## Troubleshooting
 
@@ -331,7 +331,7 @@ as a routing template. See [logging](logging.md) for the actual event contract.
 | Country works but ASN does not | Use an ASN-capable file and correct provider; check fallback order and the ASN lookup result. |
 | Forged header unexpectedly works | Audit `server.trusted_proxies` and upstream header sanitization immediately. |
 | New file has no effect | The router keeps loaded data in memory; apply a changed configuration or restart. |
-| No GeoIP fields in dashboards | Those fields are not emitted by the current telemetry implementation. |
+| No GeoIP fields in dashboards | Verify [output settings](geoip-observability.md), the active database and the selected job, service and virtual host. |
 
 ## Verification And Coverage
 

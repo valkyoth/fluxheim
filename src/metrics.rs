@@ -41,10 +41,16 @@ use metrics_registry::*;
 #[path = "metrics_bounded.rs"]
 mod bounded;
 
+#[cfg(feature = "geoip")]
+#[path = "metrics_geoip.rs"]
+mod geoip;
 #[path = "metrics_health.rs"]
 mod health;
 #[path = "metrics_operational.rs"]
 mod operational;
+#[cfg(feature = "proxy")]
+#[path = "metrics_protocols.rs"]
+mod protocols;
 
 #[path = "metrics_cache.rs"]
 mod metrics_cache;
@@ -67,6 +73,10 @@ pub fn init() -> Result<(), prometheus::Error> {
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _init = INIT.lock().unwrap_or_else(|e| e.into_inner());
     operational::init()?;
+    #[cfg(feature = "proxy")]
+    protocols::init()?;
+    #[cfg(feature = "geoip")]
+    geoip::init()?;
     proxy_requests_total()?;
     host_routing_rejections_total()?;
     edge_policy_events_total()?;

@@ -1,148 +1,260 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use prometheus::proto::MetricType;
-use serde_json::json;
+use prometheus::proto::{MetricFamily, MetricType};
+use sanitization::SecretVec;
+use serde::{Serialize, Serializer, ser::SerializeSeq};
 
-pub fn build_metrics_payload(
-    families: Vec<prometheus::proto::MetricFamily>,
-    service_name: &str,
-) -> Option<String> {
-    if !bounded_input(&families, service_name) {
-        return None;
-    }
-    let time_unix_nanos = unix_time_nanos().to_string();
-    let mut metrics = Vec::new();
+const CUMULATIVE: &str = "AGGREGATION_TEMPORALITY_CUMULATIVE";
 
-    for family in families {
-        match family.get_field_type() {
-            MetricType::COUNTER => {
-                let mut data_points = Vec::new();
-                for metric in family.get_metric() {
-                    data_points.push(number_data_point(
-                        metric,
-                        metric.get_counter().get_or_default().value(),
-                        &time_unix_nanos,
-                    ));
-                }
-                metrics.push(json!({
-                    "name": family.name(),
-                    "description": family.help(),
-                    "unit": metric_unit(family.name()),
-                    "sum": {
-                        "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
-                        "isMonotonic": true,
-                        "dataPoints": data_points,
-                    }
-                }));
-            }
-            MetricType::GAUGE => {
-                let mut data_points = Vec::new();
-                for metric in family.get_metric() {
-                    data_points.push(number_data_point(
-                        metric,
-                        metric.get_gauge().get_or_default().value(),
-                        &time_unix_nanos,
-                    ));
-                }
-                metrics.push(json!({
-                    "name": family.name(),
-                    "description": family.help(),
-                    "unit": metric_unit(family.name()),
-                    "gauge": {
-                        "dataPoints": data_points,
-                    }
-                }));
-            }
-            MetricType::HISTOGRAM => {
-                let mut data_points = Vec::new();
-                for metric in family.get_metric() {
-                    data_points.push(histogram_data_point(metric, &time_unix_nanos));
-                }
-                metrics.push(json!({
-                    "name": family.name(),
-                    "description": family.help(),
-                    "unit": metric_unit(family.name()),
-                    "histogram": {
-                        "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
-                        "dataPoints": data_points,
-                    }
-                }));
-            }
-            _ => {}
-        }
-    }
-
-    Some(
-        json!({
-            "resourceMetrics": [{
-                "resource": {
-                    "attributes": [
-                        string_attr("service.name", service_name),
-                        string_attr("service.version", env!("CARGO_PKG_VERSION")),
-                    ]
-                },
-                "scopeMetrics": [{
-                    "scope": {
-                        "name": "fluxheim",
-                        "version": env!("CARGO_PKG_VERSION")
-                    },
-                    "metrics": metrics
-                }]
-            }]
-        })
-        .to_string(),
-    )
+/// Compatibility helper for callers that require JSON text. The delivery path
+/// retains the clearing buffer instead of materializing a second copy.
+pub fn build_metrics_payload(families: Vec<MetricFamily>, service_name: &str) -> Option<String> {
+    encode(&families, service_name)?
+        .with_secret(|bytes| std::str::from_utf8(bytes).ok().map(str::to_owned))
 }
 
-// Bound the intermediate JSON tree before copying labels, descriptions or buckets.
-// Six-fold escaping plus numeric overhead stays below the 4 MiB wire cap.
-fn bounded_input(families: &[prometheus::proto::MetricFamily], service: &str) -> bool {
+#[cfg(feature = "otlp-http")]
+impl crate::ExportWorker {
+    pub fn try_export_metrics(&self, families: Vec<MetricFamily>, service_name: &str) {
+        if let Some(payload) = encode(&families, service_name) {
+            self.try_export_bytes(payload);
+        } else {
+            self.record_drop();
+        }
+    }
+}
+
+fn encode(families: &[MetricFamily], service: &str) -> Option<SecretVec> {
+    if !bounded_input(families, service) {
+        return None;
+    }
+    let time = unix_time_nanos().to_string();
+    let version = env!("CARGO_PKG_VERSION");
+    let metrics = families
+        .iter()
+        .filter_map(|family| {
+            let data_points = Points {
+                family,
+                time: &time,
+            };
+            let kind = match family.get_field_type() {
+                MetricType::COUNTER => Kind::Sum {
+                    aggregation_temporality: CUMULATIVE,
+                    is_monotonic: true,
+                    data_points,
+                },
+                MetricType::GAUGE => Kind::Gauge { data_points },
+                MetricType::HISTOGRAM => Kind::Histogram {
+                    aggregation_temporality: CUMULATIVE,
+                    data_points,
+                },
+                _ => return None,
+            };
+            Some(Series {
+                name: family.name(),
+                description: family.help(),
+                unit: metric_unit(family.name()),
+                kind,
+            })
+        })
+        .collect();
+    let resource = Resource {
+        attributes: [
+            attribute("service.name", service),
+            attribute("service.version", version),
+        ],
+    };
+    let scope = Scope {
+        name: "fluxheim",
+        version,
+    };
+    let payload = Payload {
+        resource_metrics: [ResourceMetrics {
+            resource,
+            scope_metrics: [ScopeMetrics { scope, metrics }],
+        }],
+    };
+    crate::otlp_encode::encode(&payload).ok()
+}
+
+// Bound traversal independently from the encoded byte limit. We borrow labels
+// and serialize one data point at a time, never an intermediate snapshot tree.
+fn bounded_input(families: &[MetricFamily], service: &str) -> bool {
     if service.is_empty() || service.len() > 128 || families.len() > 1024 {
         return false;
     }
-    let mut budget: usize = 512 * 1024;
+    let mut remaining = 20_000usize;
     for family in families {
         if family.name().len() > 256 || family.help().len() > 1024 {
             return false;
         }
-        let Some(left) = budget.checked_sub(512 + family.name().len() + family.help().len()) else {
+        let Some(left) = remaining.checked_sub(family.get_metric().len()) else {
             return false;
         };
-        budget = left;
+        remaining = left;
         for metric in family.get_metric() {
             if metric.get_label().len() > 16 || metric.get_histogram().get_bucket().len() > 128 {
                 return false;
             }
-            let mut weight = 512 + metric.get_histogram().get_bucket().len() * 64;
-            for label in metric.get_label() {
-                if label.name().len() > 128 || label.value().len() > 256 {
-                    return false;
-                }
-                weight += 64 + label.name().len() + label.value().len();
-            }
-            let Some(left) = budget.checked_sub(weight) else {
+            if metric
+                .get_label()
+                .iter()
+                .any(|label| label.name().len() > 128 || label.value().len() > 256)
+            {
                 return false;
-            };
-            budget = left;
+            }
         }
     }
     true
 }
 
-fn number_data_point(
-    metric: &prometheus::proto::Metric,
-    value: f64,
-    time_unix_nanos: &str,
-) -> serde_json::Value {
-    json!({
-        "attributes": metric
-            .get_label()
-            .iter()
-            .map(|label| string_attr(label.name(), label.value()))
-            .collect::<Vec<_>>(),
-        "timeUnixNano": time_unix_nanos,
-        "asDouble": value,
-    })
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Payload<'a> {
+    resource_metrics: [ResourceMetrics<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceMetrics<'a> {
+    resource: Resource<'a>,
+    scope_metrics: [ScopeMetrics<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct Resource<'a> {
+    attributes: [Attribute<'a>; 2],
+}
+
+#[derive(Serialize)]
+struct ScopeMetrics<'a> {
+    scope: Scope,
+    metrics: Vec<Series<'a>>,
+}
+
+#[derive(Serialize)]
+struct Scope {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct Series<'a> {
+    name: &'a str,
+    description: &'a str,
+    unit: &'static str,
+    #[serde(flatten)]
+    kind: Kind<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum Kind<'a> {
+    Gauge {
+        data_points: Points<'a>,
+    },
+    Sum {
+        aggregation_temporality: &'static str,
+        is_monotonic: bool,
+        data_points: Points<'a>,
+    },
+    Histogram {
+        aggregation_temporality: &'static str,
+        data_points: Points<'a>,
+    },
+}
+
+struct Points<'a> {
+    family: &'a MetricFamily,
+    time: &'a str,
+}
+
+impl Serialize for Points<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let points = self.family.get_metric();
+        let mut seq = serializer.serialize_seq(Some(points.len()))?;
+        for metric in points {
+            let attributes = metric
+                .get_label()
+                .iter()
+                .map(|pair| attribute(pair.name(), pair.value()))
+                .collect::<Vec<_>>();
+            let time_unix_nano = self.time;
+            if self.family.get_field_type() == MetricType::HISTOGRAM {
+                let histogram = metric.get_histogram();
+                let mut previous = 0u64;
+                let mut bucket_counts = Vec::with_capacity(histogram.get_bucket().len() + 1);
+                let mut explicit_bounds = Vec::with_capacity(histogram.get_bucket().len());
+                for bucket in histogram.get_bucket() {
+                    let cumulative = bucket.cumulative_count();
+                    bucket_counts.push(cumulative.saturating_sub(previous));
+                    previous = cumulative;
+                    explicit_bounds.push(bucket.upper_bound());
+                }
+                bucket_counts.push(histogram.sample_count().saturating_sub(previous));
+                seq.serialize_element(&HistogramPoint {
+                    attributes,
+                    time_unix_nano,
+                    count: histogram.sample_count(),
+                    sum: histogram.sample_sum(),
+                    bucket_counts,
+                    explicit_bounds,
+                })?;
+            } else {
+                let as_double = if self.family.get_field_type() == MetricType::COUNTER {
+                    metric.get_counter().get_or_default().value()
+                } else {
+                    metric.get_gauge().get_or_default().value()
+                };
+                seq.serialize_element(&NumberPoint {
+                    attributes,
+                    time_unix_nano,
+                    as_double,
+                })?;
+            }
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NumberPoint<'a> {
+    attributes: Vec<Attribute<'a>>,
+    time_unix_nano: &'a str,
+    as_double: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistogramPoint<'a> {
+    attributes: Vec<Attribute<'a>>,
+    time_unix_nano: &'a str,
+    count: u64,
+    sum: f64,
+    bucket_counts: Vec<u64>,
+    explicit_bounds: Vec<f64>,
+}
+
+#[derive(Serialize)]
+struct Attribute<'a> {
+    key: &'a str,
+    value: Text<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Text<'a> {
+    string_value: &'a str,
+}
+
+fn attribute<'a>(key: &'a str, value: &'a str) -> Attribute<'a> {
+    Attribute {
+        key,
+        value: Text {
+            string_value: value,
+        },
+    }
 }
 
 fn metric_unit(name: &str) -> &'static str {
@@ -154,46 +266,6 @@ fn metric_unit(name: &str) -> &'static str {
     } else {
         "1"
     }
-}
-
-fn histogram_data_point(
-    metric: &prometheus::proto::Metric,
-    time_unix_nanos: &str,
-) -> serde_json::Value {
-    let histogram = metric.get_histogram();
-    let mut previous_count = 0_u64;
-    let mut bucket_counts = Vec::new();
-    let mut explicit_bounds = Vec::new();
-
-    for bucket in histogram.get_bucket() {
-        let cumulative_count = bucket.cumulative_count();
-        bucket_counts.push(cumulative_count.saturating_sub(previous_count));
-        previous_count = cumulative_count;
-        explicit_bounds.push(bucket.upper_bound());
-    }
-    bucket_counts.push(histogram.sample_count().saturating_sub(previous_count));
-
-    json!({
-        "attributes": metric
-            .get_label()
-            .iter()
-            .map(|label| string_attr(label.name(), label.value()))
-            .collect::<Vec<_>>(),
-        "timeUnixNano": time_unix_nanos,
-        "count": histogram.sample_count(),
-        "sum": histogram.sample_sum(),
-        "bucketCounts": bucket_counts,
-        "explicitBounds": explicit_bounds,
-    })
-}
-
-fn string_attr(key: &str, value: impl Into<String>) -> serde_json::Value {
-    json!({
-        "key": key,
-        "value": {
-            "stringValue": value.into()
-        }
-    })
 }
 
 fn unix_time_nanos() -> u128 {
@@ -208,6 +280,21 @@ mod tests {
     use prometheus::{CounterVec, Encoder, Gauge, HistogramOpts, HistogramVec, Opts};
 
     use super::build_metrics_payload;
+
+    #[test]
+    fn limits_apply_to_escaped_bytes_and_total_point_count() {
+        let registry = prometheus::Registry::new();
+        let counter = CounterVec::new(Opts::new("source_total", "test"), &["name"]).unwrap();
+        counter.with_label_values(&[&"\n".repeat(256)]).inc();
+        registry.register(Box::new(counter)).unwrap();
+        let mut families = registry.gather();
+        let point = families[0].get_metric()[0].clone();
+        families[0].set_metric(vec![point.clone(); 8_000]);
+        assert!(super::bounded_input(&families, "test"));
+        assert!(super::encode(&families, "test").is_none());
+        families[0].set_metric(vec![point; 20_001]);
+        assert!(!super::bounded_input(&families, "test"));
+    }
 
     #[test]
     fn oversized_metric_labels_and_snapshots_are_rejected_before_encoding() {

@@ -47,9 +47,25 @@ pub(super) fn request_span(
         compression_encoding: None,
         php_runtime: None,
         php_outcome: None,
+        geo_country: None,
+        geo_asn: None,
+        geo_policy: None,
+        application_protocol: None,
+        grpc_status: None,
         client: attempt.is_some(),
         attempt,
     };
+    if attempt.is_none()
+        && let Some(call) = context.call.get()
+    {
+        call.annotate(&mut span);
+    }
+    #[cfg(feature = "geoip")]
+    if attempt.is_none()
+        && let Some(geo) = &context.geo
+    {
+        geo.annotate(&mut span);
+    }
     if let Some(fields) = &context.fields
         && let Ok(fields) = fields.lock()
     {

@@ -123,6 +123,12 @@ plan for reconnects.
 
 ## Rejection And Troubleshooting
 
+Check [handshake and tunnel metrics](metrics.md#websocket-and-grpc) separately.
+A written 101 opens a tunnel, even if it later fails. Failed handshakes never
+increment active tunnels. The access event is produced at the end of the
+tunnel, so a busy server can have more successful handshakes than completed
+access events in a short time window.
+
 A valid non-101 reply stays HTTP. Fluxheim returns the status and body,
 adds `Cache-Control: no-store`, and closes the client connection. It preserves
 only end-to-end `WWW-Authenticate`, `Retry-After`, `Location`, `Content-Type`,

@@ -46,8 +46,12 @@ pub mod operational;
 #[cfg(feature = "test-support")]
 pub mod event_test_support;
 
+#[cfg(any(feature = "otlp-http", feature = "otlp-metrics"))]
+const MAX_EXPORT_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(feature = "otlp-http")]
 mod otlp_delivery;
+#[cfg(any(feature = "otlp-trace", feature = "otlp-metrics"))]
+mod otlp_encode;
 #[cfg(feature = "otlp-http")]
 mod otlp_http;
 #[cfg(feature = "otlp-http")]

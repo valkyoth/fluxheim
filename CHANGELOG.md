@@ -11,6 +11,13 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Add [optional GeoIP observability](docs/guides/geoip-observability.md):
+  request and denial maps, country trends, selected ASN groups, database
+  health and separate log and trace switches. No geographic export by default.
+  [Feature dashboards](docs/guides/metrics.md#feature-dashboards) distinguish
+  build support from activity and show WebSocket handshakes, tunnel lifetime
+  and gRPC calls by final status. Metrics snapshots now serialize directly
+  into the bounded OTLP output buffer.
 - Protected admin mutations wait up to 250 ms for the audit writer to confirm
   the outcome. [File logging](docs/guides/logging.md) syncs audit data before
   confirmation. Check state before retrying a 503 `audit_delivery_failed`.

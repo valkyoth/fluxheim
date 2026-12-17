@@ -16,6 +16,11 @@ pub(crate) mod access;
 #[cfg(feature = "otel-otlp")]
 #[path = "native_trace_fields.rs"]
 pub(crate) mod fields;
+#[cfg(feature = "geoip")]
+#[path = "native_request_geoip.rs"]
+pub(crate) mod geoip;
+#[path = "native_request_protocol.rs"]
+pub(crate) mod protocol;
 
 tokio::task_local! {
     static CURRENT: Arc<RequestContext>;
@@ -24,6 +29,8 @@ tokio::task_local! {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RequestTelemetry {
+    #[cfg(feature = "geoip")]
+    pub(crate) geoip: geoip::Options,
     access: Arc<fluxheim_config::AccessLoggingConfig>,
     trace: bool,
     log_trace: bool,
@@ -44,6 +51,8 @@ impl RequestTelemetry {
             )
         })?;
         Ok(Self {
+            #[cfg(feature = "geoip")]
+            geoip: geoip::Options::new(config)?,
             access: Arc::new(config.logging.access.clone()),
             trace: cfg!(feature = "otel-tracing")
                 && !cfg!(feature = "privacy-mode")
@@ -59,7 +68,16 @@ impl RequestTelemetry {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn begin(&self, request: &mut NativeHttp1Request) -> Completion {
+        self.begin_routed(request, None)
+    }
+
+    pub(crate) fn begin_routed(
+        &self,
+        request: &mut NativeHttp1Request,
+        _vhost: Option<&str>,
+    ) -> Completion {
         let trusted = !cfg!(feature = "privacy-mode")
             && request
                 .peer_addr
@@ -105,6 +123,9 @@ impl RequestTelemetry {
         record(Measurement::RequestStarted);
         Completion(Arc::new(CompletionState {
             context: Arc::new(RequestContext {
+                call: Default::default(),
+                #[cfg(feature = "geoip")]
+                geo: self.geoip.capture(_vhost, request.geo_context.as_ref()),
                 request_id_header: request_id.as_ref().map(|_| {
                     if self
                         .access
@@ -156,6 +177,9 @@ pub(crate) fn unique_header<'a>(request: &'a NativeHttp1Request, name: &str) -> 
 }
 
 struct RequestContext {
+    call: std::sync::OnceLock<Box<protocol::Call>>,
+    #[cfg(feature = "geoip")]
+    geo: Option<geoip::Geo>,
     request_id_header: Option<&'static str>,
     request_id: Option<String>,
     trace: Option<TraceContext>,
@@ -242,6 +266,9 @@ impl Completion {
     }
 
     pub(crate) fn attach(self, mut response: NativeHttp1Response) -> NativeHttp1Response {
+        if let Some(call) = self.0.context.call.get() {
+            call.response(&response);
+        }
         #[cfg(feature = "otel-otlp")]
         if let Some(fields) = &self.0.context.fields
             && let Ok(mut fields) = fields.lock()
@@ -266,6 +293,20 @@ impl CompletionState {
         let context = &self.context;
         let trace_id = context.trace.map(|trace| trace.trace_id_hex());
         let span_id = context.trace.map(|trace| trace.span_id_hex());
+        let mut access = context.access.as_ref().and_then(|log| log.snapshot());
+        let status = match context.call.get() {
+            Some(call) => call.finish(status, outcome, access.as_mut()),
+            None => status,
+        };
+        #[cfg(feature = "geoip")]
+        if let Some(geo) = &context.geo {
+            geo.finish(
+                access.as_mut(),
+                status,
+                bytes,
+                matches!(outcome, AccessOutcome::Completed),
+            );
+        }
         fluxheim_observability::operational::emit_with_context(
             EventData::Access {
                 outcome,
@@ -283,11 +324,7 @@ impl CompletionState {
                 span_id: span_id.as_deref(),
             },
             context.policy,
-            context
-                .access
-                .as_ref()
-                .and_then(|log| log.snapshot())
-                .as_ref(),
+            access.as_ref(),
         );
         #[cfg(feature = "otel-otlp")]
         if let Some(exporter) = &context.exporter

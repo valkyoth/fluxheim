@@ -2,7 +2,7 @@ use super::*;
 
 const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-fn request(headers: &[(&str, &str)]) -> NativeHttp1Request {
+pub(super) fn request(headers: &[(&str, &str)]) -> NativeHttp1Request {
     NativeHttp1Request {
         method: "GET".into(),
         peer_addr: Some("127.0.0.1:1234".parse().unwrap()),

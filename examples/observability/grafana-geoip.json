@@ -1,0 +1,786 @@
+{
+  "uid": "fluxheim-geoip-v1",
+  "title": "Fluxheim GeoIP",
+  "schemaVersion": 41,
+  "version": 2,
+  "tags": [
+    "fluxheim"
+  ],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "geomap",
+      "title": "Requests by country",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Estimated requests, not unique visitors. Counter increase during the selected range. Locations are approximate; unknowns are shown separately.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country) (increase(fluxheim_geoip_requests_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\"}[$__range])) > 0",
+          "legendFormat": "__auto",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "basemap": {
+          "type": "geojson",
+          "name": "Countries",
+          "tooltip": false,
+          "config": {
+            "src": "public/maps/countries.geojson",
+            "rules": [],
+            "style": {
+              "color": {
+                "fixed": "#758999"
+              },
+              "opacity": 0.45
+            }
+          }
+        },
+        "view": {
+          "id": "coords",
+          "lat": 25,
+          "lon": 5,
+          "zoom": 0.5,
+          "allLayers": true,
+          "shared": false,
+          "noRepeat": true
+        },
+        "controls": {
+          "mouseWheelZoom": false,
+          "showZoom": true,
+          "showAttribution": true,
+          "showMeasure": false,
+          "showScale": false,
+          "showDebug": false
+        },
+        "tooltip": {
+          "mode": "details"
+        },
+        "layers": [
+          {
+            "type": "markers",
+            "name": "Traffic",
+            "tooltip": true,
+            "location": {
+              "mode": "lookup",
+              "lookup": "country",
+              "gazetteer": "public/gazetteer/countries.json"
+            },
+            "config": {
+              "showLegend": true,
+              "style": {
+                "color": {
+                  "fixed": "#13BAA2"
+                },
+                "size": {
+                  "field": "Value",
+                  "min": 5,
+                  "max": 24,
+                  "fixed": 9,
+                  "mode": "sqrt"
+                },
+                "opacity": 0.88,
+                "symbol": {
+                  "mode": "fixed",
+                  "fixed": "img/icons/marker/circle.svg"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "geomap",
+      "title": "GeoIP blocks by country",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "GeoIP denials only, not all HTTP 403 responses. Counter increase during the selected range. Locations are approximate; unknowns are shown separately.",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country) (increase(fluxheim_geoip_policy_decisions_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\",outcome=\"deny\"}[$__range])) > 0",
+          "legendFormat": "__auto",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "basemap": {
+          "type": "geojson",
+          "name": "Countries",
+          "tooltip": false,
+          "config": {
+            "src": "public/maps/countries.geojson",
+            "rules": [],
+            "style": {
+              "color": {
+                "fixed": "#758999"
+              },
+              "opacity": 0.45
+            }
+          }
+        },
+        "view": {
+          "id": "coords",
+          "lat": 25,
+          "lon": 5,
+          "zoom": 0.5,
+          "allLayers": true,
+          "shared": false,
+          "noRepeat": true
+        },
+        "controls": {
+          "mouseWheelZoom": false,
+          "showZoom": true,
+          "showAttribution": true,
+          "showMeasure": false,
+          "showScale": false,
+          "showDebug": false
+        },
+        "tooltip": {
+          "mode": "details"
+        },
+        "layers": [
+          {
+            "type": "markers",
+            "name": "Blocks",
+            "tooltip": true,
+            "location": {
+              "mode": "lookup",
+              "lookup": "country",
+              "gazetteer": "public/gazetteer/countries.json"
+            },
+            "config": {
+              "showLegend": true,
+              "style": {
+                "color": {
+                  "fixed": "#FF7043"
+                },
+                "size": {
+                  "field": "Value",
+                  "min": 5,
+                  "max": 24,
+                  "fixed": 9,
+                  "mode": "sqrt"
+                },
+                "opacity": 0.88,
+                "symbol": {
+                  "mode": "fixed",
+                  "fixed": "img/icons/marker/circle.svg"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Top countries by request rate",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(10, sum by (country) (rate(fluxheim_geoip_requests_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\"}[5m])))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "GeoIP blocks / second",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country) (rate(fluxheim_geoip_policy_decisions_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\",outcome=\"deny\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Response bandwidth by country",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country) (rate(fluxheim_geoip_response_body_bytes_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP errors by country",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country, status_class) (rate(fluxheim_geoip_errors_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\",status_class=~\"4xx|5xx\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Country traffic over time",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (country) (rate(fluxheim_geoip_requests_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=~\"[A-Z]{2}\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Unknown location / second",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(fluxheim_geoip_requests_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",country=\"unknown\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "GeoIP decisions / second",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(fluxheim_geoip_policy_decisions_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",outcome!=\"overflow\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Selected networks / second",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Filtered by configured virtual host. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (asn) (rate(fluxheim_geoip_asn_requests_total{job=\"$job\",instance=~\"$instance\",vhost=~\"$vhost\",asn!=\"overflow\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Lookups / second",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(fluxheim_geoip_lookups_total{job=\"$job\",instance=~\"$instance\",result!=\"overflow\"}[5m]))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Lookup p95",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95,sum by (le) (rate(fluxheim_geoip_lookup_duration_seconds_bucket{job=\"$job\",instance=~\"$instance\",result!=\"overflow\"}[5m])))",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Oldest active database",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (database, provider) (fluxheim_geoip_database_age_seconds{job=\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Loaded database size",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (database, provider) (fluxheim_geoip_database_bytes{job=\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Failed database reloads",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 0,
+        "y": 60,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(fluxheim_geoip_reload_failures_total{job=\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Series budget overflow (all features)",
+      "interval": "1s",
+      "maxDataPoints": 1000,
+      "description": "Instance-wide; the virtual host filter does not apply. Missing data means the producer is unavailable, disabled or has not reported activity.",
+      "gridPos": {
+        "x": 12,
+        "y": 60,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(fluxheim_metric_series_overflow_total{job=\"$job\",instance=~\"$instance\"})",
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        }
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "type": "datasource",
+        "query": "prometheus"
+      },
+      {
+        "name": "job",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": "label_values(fluxheim_http_requests_active, job)",
+        "refresh": 1,
+        "multi": false
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": "label_values(fluxheim_http_requests_active{job=\"$job\"}, instance)",
+        "refresh": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true
+      },
+      {
+        "name": "vhost",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": "label_values(fluxheim_geoip_requests_total{job=\"$job\",instance=~\"$instance\",vhost!=\"overflow\"}, vhost)",
+        "refresh": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "label": "Configured vhost"
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "asDropdown": true,
+      "title": "Fluxheim",
+      "tags": [
+        "fluxheim"
+      ],
+      "includeVars": true,
+      "keepTime": true
+    }
+  ]
+}

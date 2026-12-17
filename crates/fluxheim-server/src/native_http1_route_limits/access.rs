@@ -120,6 +120,13 @@ impl NativeIpAccessPolicy {
         if !has_allow && !has_deny {
             return true;
         }
+        let allowed = self.matches_geo(geo_context);
+        #[cfg(feature = "geoip")]
+        crate::native_request_telemetry::geoip::decision(allowed);
+        allowed
+    }
+
+    fn matches_geo(&self, geo_context: Option<&crate::NativeHttp1GeoContext>) -> bool {
         let Some(geo_context) = geo_context else {
             return false;
         };

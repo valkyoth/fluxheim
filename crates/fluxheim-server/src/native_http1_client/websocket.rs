@@ -121,6 +121,7 @@ impl NativeHttp1Upstream {
                 )
                 .await
                 .map_err(write_timeout)??;
+                crate::native_request_telemetry::protocol::handshake_written(status);
                 return Ok(status);
             }
             Err(error) => {
@@ -151,6 +152,7 @@ impl NativeHttp1Upstream {
         })
         .await
         .map_err(write_timeout)??;
+        crate::native_request_telemetry::protocol::handshake_written(101);
         if !prebuffered.is_empty() {
             timeout(self.write_timeout, async {
                 upstream.write_all(&prebuffered).await?;

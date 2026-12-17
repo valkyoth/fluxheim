@@ -238,6 +238,7 @@ fn native_metrics_app_loads_bearer_token_from_config_file() {
     assert_eq!(authorized.status(), 200);
 }
 
+#[cfg(feature = "proxy")]
 #[test]
 fn native_metrics_background_service_binds_and_stops() {
     let _guard = metrics_test_lock();

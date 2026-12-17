@@ -1,6 +1,71 @@
 use super::*;
+use crate::GeoIpConfig;
 
 const GEOIP_GUIDE_BASE: &str = include_str!("../../../examples/geoip/local.toml");
+
+#[test]
+fn geoip_observability_requires_explicit_outputs_and_bounded_asns() {
+    let mut config = Config::default();
+    let mut options = config.geoip.observability.clone();
+    assert_eq!(options, Default::default());
+    options.validate(&config).unwrap();
+    options.metrics = true;
+    assert!(options.validate(&config).is_err());
+    config.geoip.enabled = true;
+    assert!(options.validate(&config).is_err());
+    config.metrics.enabled = true;
+    let supported = cfg!(all(feature = "geoip", not(feature = "privacy-mode")));
+    assert_eq!(
+        options.validate(&config).is_ok(),
+        supported && cfg!(feature = "metrics")
+    );
+    config.metrics.enabled = false;
+    config.metrics.otlp.enabled = true;
+    assert!(options.validate(&config).is_err());
+    options.metrics = false;
+    options.traces = true;
+    config.tracing.enabled = true;
+    assert!(options.validate(&config).is_err());
+    config.tracing.otlp.enabled = true;
+    assert_eq!(
+        options.validate(&config).is_ok(),
+        supported && cfg!(feature = "otel-otlp")
+    );
+    options.traces = false;
+    options.access_log = true;
+    config.logging.access.enabled = true;
+    assert!(options.validate(&config).is_err());
+    config.logging.access.include_context = true;
+    options.asn_allowlist = (1..=32).collect();
+    assert_eq!(options.validate(&config).is_ok(), supported);
+    for bad in [vec![0], vec![1, 1], (1..=33).collect()] {
+        options.asn_allowlist = bad;
+        assert!(options.validate(&config).is_err());
+    }
+    options.asn_allowlist = vec![64500];
+    options.access_log = false;
+    assert!(options.validate(&config).is_err());
+}
+
+#[test]
+fn geoip_outputs_compose_individually_and_round_trip() {
+    let mut config = GeoIpConfig::default();
+    assert!(!toml::to_string(&config).unwrap().contains("observability"));
+    for fragment in [
+        "[observability]\nmetrics = true\nasn_allowlist = [64500]",
+        "[observability]\ntraces = true\nasn_allowlist = []",
+    ] {
+        toml::from_str::<crate::config_policy_fragment::GeoIpFragment>(fragment)
+            .unwrap()
+            .apply(&mut config);
+    }
+    assert!(config.observability.metrics && config.observability.traces);
+    assert!(!config.observability.access_log);
+    assert!(config.observability.asn_allowlist.is_empty());
+    let saved = toml::to_string(&config).unwrap();
+    assert_eq!(toml::from_str::<GeoIpConfig>(&saved).unwrap(), config);
+    assert!(toml::from_str::<GeoIpConfig>("[observability]\nclient_ip = true").is_err());
+}
 
 fn guide_config(source: &str) -> (Config, TestDir) {
     let mut config: Config = toml::from_str(source).unwrap();

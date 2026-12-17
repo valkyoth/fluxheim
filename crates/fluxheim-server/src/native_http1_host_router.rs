@@ -41,13 +41,13 @@ pub type NativeLoadBalancerAdminPools = Vec<()>;
 #[derive(Clone, Debug)]
 pub struct NativeHttp1HostRouter {
     pub(crate) body_budget: crate::NativeRequestBodyBudget,
-    telemetry: crate::native_request_telemetry::RequestTelemetry,
+    pub(crate) telemetry: crate::native_request_telemetry::RequestTelemetry,
     exact_hosts: HashMap<String, Arc<NativeHttp1RouteProxy>>,
     wildcard_hosts: Vec<NativeHttp1WildcardHost>,
     default_proxy: Arc<NativeHttp1RouteProxy>,
     strict: bool,
     #[cfg(feature = "geoip")]
-    geoip: Option<Arc<GeoIpRuntime>>,
+    pub(crate) geoip: Option<Arc<GeoIpRuntime>>,
 }
 
 #[derive(Clone, Debug)]
@@ -442,7 +442,10 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
             // Keep the client's original exclusions across header rewrites,
             // codec-free profiles, route opt-outs and pre-encoded origins.
             let codings = request.encoding_preferences();
-            let completion = self.telemetry.begin(&mut request);
+            let completion = self.telemetry.begin_routed(
+                &mut request,
+                selected.as_ref().ok().map(|p| p.metrics_vhost.as_str()),
+            );
             let mut response = completion
                 .scope(async move {
                     match selected {
@@ -469,11 +472,7 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
                 request.geo_context = proxy
                     .resolve_client(request, None)
                     .ip()
-                    .and_then(|client_ip| geoip.lookup(client_ip))
-                    .map(|context| crate::NativeHttp1GeoContext {
-                        country_iso: context.country_iso().map(str::to_owned),
-                        asn: context.asn(),
-                    });
+                    .and_then(|client_ip| self.telemetry.geoip.lookup(geoip, client_ip));
             }
         }
     }
@@ -507,11 +506,17 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
     ) -> Pin<Box<dyn Future<Output = Result<(), NativeHttp1Error>> + Send + 'a>> {
         let selected = self.select_request(&request).cloned();
         Box::pin(async move {
-            let completion = self.telemetry.begin(&mut request);
+            let completion = self.telemetry.begin_routed(
+                &mut request,
+                selected.as_ref().ok().map(|p| p.metrics_vhost.as_str()),
+            );
             let result = completion
                 .scope(async move {
                     match selected {
                         Ok(proxy) => {
+                            crate::native_request_telemetry::protocol::websocket(
+                                &proxy.metrics_vhost,
+                            );
                             proxy
                                 .handle_connection_takeover(request, prebuffered, stream)
                                 .await

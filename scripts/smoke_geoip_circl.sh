@@ -229,7 +229,7 @@ python3 "$TMP_DIR/origin.py" "$ORIGIN_TWO_PORT" origin-two >"$TMP_DIR/origin-two
 ORIGIN_TWO_PID=$!
 
 (cd "$ROOT_DIR" && cargo build --quiet --locked --no-default-features \
-    --features proxy,web,load-balancer,geoip --bin fluxheim)
+    --features profile-observability,load-balancer,geoip --bin fluxheim)
 
 "$ROOT_DIR/target/debug/fluxheim" --config "$TMP_DIR/fluxheim.toml" \
     >"$TMP_DIR/fluxheim.log" 2>&1 &
@@ -308,3 +308,4 @@ fi
 echo "CIRCL GeoIP static/proxy/load-balancer smoke passed"
 
 python3 "$ROOT_DIR/scripts/smoke_geoip_examples.py" "$DATABASE" "$TMP_DIR"
+python3 "$ROOT_DIR/scripts/smoke_geoip_observability.py" "$DATABASE"

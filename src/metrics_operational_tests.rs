@@ -143,9 +143,29 @@ fn fixed_domains_fit_reserved_budget_including_histogram_buckets() {
     // 10 methods * 7 status classes * 3 outcomes, two 3-outcome histograms,
     // 22 failures, 9 security reasons, 10*3 admin outcomes, 2 connections,
     // 3 TLS results and 4 scalar measurements. Dispatch health < 100, old scalars <100.
-    let maximum =
-        10 * 7 * 3 + 2 * 3 * (BUCKETS.len() + 3) + 22 + 9 + 10 * 3 + 2 + 3 + 4 + 100 + 100;
+    // Two gauges per active MMDB (up to eight), one reload counter and build capabilities.
+    let maximum = 10 * 7 * 3
+        + 2 * 3 * (BUCKETS.len() + 3)
+        + 22
+        + 9
+        + 10 * 3
+        + 2
+        + 3
+        + 4
+        + 100
+        + 100
+        + 17
+        + FEATURES.len();
     assert!(maximum < 1000);
+    let metrics = Operational::new().unwrap();
+    assert_eq!(
+        metrics.features.collect()[0].get_metric().len(),
+        FEATURES.len()
+    );
+    assert_eq!(
+        metrics.features.with_label_values(&["geoip"]).get(),
+        i64::from(cfg!(feature = "geoip"))
+    );
     let registry = prometheus::Registry::new();
     registry
         .register(Box::new(Operational::new().unwrap()))

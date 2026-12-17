@@ -2,23 +2,6 @@
 use super::{TraceSpan, safe_low_cardinality_name};
 use sanitization::SecretVec;
 use serde::{Serialize, Serializer};
-use std::io;
-
-struct Buffer(SecretVec);
-
-impl io::Write for Buffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > crate::otlp_delivery::MAX_EXPORT_BYTES.saturating_sub(self.0.len()) {
-            return Err(io::Error::other("trace payload too large"));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,7 +80,7 @@ fn decimal<S: Serializer, T: std::fmt::Display>(n: &T, s: S) -> Result<S::Ok, S:
 
 fn attributes(span: &TraceSpan) -> Vec<Attribute<'_>> {
     use Value::*;
-    let mut fields = Vec::with_capacity(17);
+    let mut fields = Vec::with_capacity(22);
     let mut add = |key, value| fields.push(Attribute { key, value });
     add("http.request.method", Text(&span.method));
     if safe_low_cardinality_name(&span.vhost) {
@@ -151,6 +134,21 @@ fn attributes(span: &TraceSpan) -> Vec<Attribute<'_>> {
     if let Some(outcome) = &span.php_outcome {
         add("fluxheim.php.outcome", Text(outcome));
     }
+    if let Some(country) = &span.geo_country {
+        add("geo.country.iso_code", Text(country));
+    }
+    if let Some(asn) = span.geo_asn {
+        add("fluxheim.geoip.asn", Integer(asn.into()));
+    }
+    if let Some(decision) = &span.geo_policy {
+        add("fluxheim.geoip.policy", Text(decision));
+    }
+    if let Some(protocol) = &span.application_protocol {
+        add("fluxheim.application_protocol", Text(protocol));
+    }
+    if let Some(code) = span.grpc_status {
+        add("fluxheim.grpc.status", Integer(code.into()));
+    }
     fields
 }
 
@@ -202,7 +200,5 @@ pub(super) fn payload(span: &TraceSpan, service: &str) -> serde_json::Result<Sec
             }],
         }],
     };
-    let mut buffer = Buffer(SecretVec::with_capacity(2048));
-    serde_json::to_writer(&mut buffer, &payload)?;
-    Ok(buffer.0)
+    crate::otlp_encode::encode(&payload)
 }

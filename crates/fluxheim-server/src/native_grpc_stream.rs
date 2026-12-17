@@ -173,14 +173,18 @@ impl Reply {
         }
     }
 
-    pub(crate) async fn relay(self, send: h2::SendStream<Bytes>) -> Result<u64, Error> {
+    pub(crate) async fn relay(
+        self,
+        send: h2::SendStream<Bytes>,
+        completion: Option<&crate::native_request_telemetry::Completion>,
+    ) -> Result<u64, Error> {
         let mut live = self
             .0
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
             .ok_or(Error::ResponseCapacityClosed)?;
-        let download = download(live.recv, send, live.policy, live.remove);
+        let download = download(live.recv, send, live.policy, live.remove, completion);
         timeout_at(live.deadline, drive(&mut live.upload, download))
             .await
             .map_err(|_| Error::HandlerTimeout)?
@@ -329,6 +333,7 @@ async fn download(
     mut send: h2::SendStream<Bytes>,
     policy: Policy,
     remove: Vec<http::HeaderName>,
+    completion: Option<&crate::native_request_telemetry::Completion>,
 ) -> Result<u64, Error> {
     let total = pump(&mut recv, &mut send, policy.max_body_bytes()).await?;
     if let Some(mut trailers) = recv.trailers().await.map_err(Error::BodyTrailers)? {
@@ -337,6 +342,9 @@ async fn download(
         filter_trailers(&mut trailers);
         for name in remove {
             trailers.remove(name);
+        }
+        if let Some(completion) = completion {
+            completion.grpc_trailers(&trailers);
         }
         send.send_trailers(trailers).map_err(Error::SendResponse)?;
     } else {

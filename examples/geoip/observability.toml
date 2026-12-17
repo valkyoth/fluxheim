@@ -1,0 +1,7 @@
+# Add to local.toml after enabling a metrics listener, access logs with
+# include_context and OTLP tracing. Remove any outputs you do not use.
+[geoip.observability]
+metrics = true
+access_log = true
+traces = true
+asn_allowlist = [13335]

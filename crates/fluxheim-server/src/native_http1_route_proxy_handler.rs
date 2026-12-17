@@ -184,6 +184,9 @@ impl NativeHttp1RouteProxy {
                 return headers.rejection(crate::native_http1_cors::cors_rejection());
             }
             if let Some(route) = selected_route {
+                if route.grpc.enabled {
+                    crate::native_request_telemetry::protocol::grpc(&self.metrics_vhost, route.grpc.streaming);
+                }
                 if let Some(response) = native_grpc_rejection_response(&route.grpc, &request) {
                     return headers.rejection(response);
                 }

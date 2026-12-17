@@ -83,6 +83,7 @@ qualification are different checks; see each guide's limitations and evidence.
 - [Container runtime refresh](guides/container-runtime-refresh.md)
 - [FIPS and ISO-capable deployments](guides/fips.md)
 - [GeoIP](guides/geoip.md)
+- [GeoIP traffic maps, database health and per-request telemetry](guides/geoip-observability.md)
 - [Access control: IP rules, certificate pins and route scope](guides/access-control.md)
 - [Rate and concurrency limits: budgets, delay, queues and recovery](guides/rate-and-concurrency-limits.md)
 - [TCP streams: forwarding, failover, source policy, TLS and limits](guides/tcp-streams.md)

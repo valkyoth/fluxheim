@@ -64,6 +64,13 @@ Paths resolve relative to the file defining them; create trusted parents first.
 
 ### Choose Access Details
 
+With `include_context = true`, a recognized proxy protocol can add
+`application_protocol` (`websocket`, `grpc` or `grpc_streaming`) and a
+valid numeric `grpc_status` for an RPC. These describe the current call,
+not the request URI. Geographic context is separately opt-in: see
+[GeoIP access events](geoip-observability.md#optional-per-request-detail).
+Enabling context does not enable country, ASN or client address output.
+
 Upgrading does not add fields. To answer "which route served this request, and
 was it a cache hit?" edit the existing table, not a second copy:
 

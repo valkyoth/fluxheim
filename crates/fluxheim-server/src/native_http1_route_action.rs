@@ -185,10 +185,13 @@ pub(crate) async fn write_takeover_response<S: tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     response: NativeHttp1Response,
 ) -> Result<(), NativeHttp1Error> {
+    let status = response.status();
     tokio::time::timeout(
         Duration::from_secs(30),
         crate::native_http1::write_response(stream, response, true),
     )
     .await
-    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    crate::native_request_telemetry::protocol::handshake_written(status);
+    Ok(())
 }

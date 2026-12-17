@@ -165,6 +165,12 @@ struct NativeProxyPrometheusRecorder {
 
 #[cfg(feature = "proxy")]
 impl fluxheim_server::NativeProxyMetricsRecorder for NativeProxyPrometheusRecorder {
+    fn record_protocol(&self, vhost: &str, event: fluxheim_server::NativeProtocolEvent) {
+        if self.edge_enabled {
+            super::protocols::record(vhost, event);
+        }
+    }
+
     fn record_outcome(&self, vhost: &str, method: &str, status: u16) {
         record_proxy_outcome(vhost, method, Some(status), false);
     }

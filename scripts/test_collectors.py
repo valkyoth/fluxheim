@@ -445,12 +445,61 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual((root / "key.pem").stat().st_mode & 0o777, 0o600)
 
     def test_dashboard_drift_and_missing_data_semantics(self):
-        for name, content in (("grafana", dashboards.grafana()), ("signoz", dashboards.signoz())):
-            self.assertEqual(json.loads((stack.ASSETS / f"{name}-dashboard.json").read_text()), content)
+        for name, content in dashboards.dashboards():
+            self.assertEqual(json.loads((stack.ASSETS / name).read_text()), content)
             encoded = json.dumps(content)
             self.assertNotIn("vector(0)", encoded)
             self.assertNotIn("password", encoded.lower())
             self.assertIn("vhost", encoded)
+
+    def test_geoip_maps_use_local_country_shapes_and_only_real_denials(self):
+        grafana = dashboards.grafana("geoip")
+        maps = [p for p in grafana["panels"] if p["type"] == "geomap"]
+        self.assertEqual(len(maps), 2)
+        for panel, metric in zip(maps, ("requests", "policy_decisions")):
+            options = panel["options"]
+            self.assertEqual(options["basemap"]["config"]["src"], "public/maps/countries.geojson")
+            self.assertNotIn("://", json.dumps(options))
+            layer, = options["layers"]
+            self.assertEqual(layer["location"]["lookup"], "country")
+            target, = panel["targets"]
+            self.assertTrue(target["instant"])
+            for term in (f"fluxheim_geoip_{metric}_total", 'country=~"[A-Z]{2}"', 'vhost=~"$vhost"',
+                         'job="$job"', 'instance=~"$instance"', "increase(", "[$__range]"):
+                self.assertIn(term, target["expr"])
+            self.assertEqual('outcome="deny"' in target["expr"], metric == "policy_decisions")
+
+    def test_signoz_keeps_promql_and_native_maps_compatible(self):
+        charts = dashboards.signoz("geoip")["spec"]["panels"]
+        self.assertNotIn("GeoMapPanel", json.dumps(charts))
+        maps = dashboards.signoz("geomap")["spec"]["panels"]
+        for i, metric in enumerate(("requests", "policy_decisions"), 1):
+            panel = maps[f"panel-{i}"]["spec"]
+            self.assertEqual(panel["plugin"]["kind"], "signoz/GeoMapPanel")
+            query, = panel["queries"]
+            self.assertEqual(query["kind"], "scalar")
+            plugin = query["spec"]["plugin"]
+            self.assertEqual(plugin["kind"], "signoz/BuilderQuery")
+            spec = plugin["spec"]
+            self.assertEqual(spec["groupBy"][0]["name"], "country")
+            self.assertEqual(spec["aggregations"][0]["metricName"], f"fluxheim_geoip_{metric}_total")
+            self.assertEqual(spec["aggregations"][0]["timeAggregation"], "increase")
+            expression = spec["filter"]["expression"]
+            for term in ("$vhost", "$service", "^[A-Z]{2}$"):
+                self.assertIn(term, expression)
+            self.assertEqual("outcome = 'deny'" in expression, metric == "policy_decisions")
+
+    def test_optional_modules_use_correct_scope_and_histogram_names(self):
+        panels = dashboards.grafana("modules")["panels"]
+        for panel in panels:
+            query = panel["targets"][0]["expr"]
+            scoped = any(f"fluxheim_{name}_" in query for name in (
+                "cache", "php", "load_balancer", "edge_policy", "grpc", "websocket", "response_compressions"))
+            self.assertEqual('vhost=~"$vhost"' in query, scoped, panel["title"])
+        signoz = json.dumps(dashboards.signoz("modules"))
+        for name in ("grpc_call", "websocket_tunnel", "cache_operation"):
+            self.assertIn(f"fluxheim_{name}_duration_seconds.", signoz)
+        self.assertIn("fluxheim_geoip_lookup_duration_seconds.bucket", json.dumps(dashboards.signoz("geoip")))
 
     def test_signoz_uses_otlp_histogram_component_names(self):
         query = 'histogram_quantile(0.95,sum by(le)(rate(fluxheim_http_request_duration_seconds_bucket{%s}[1m])))'

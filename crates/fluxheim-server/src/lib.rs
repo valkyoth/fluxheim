@@ -118,6 +118,11 @@ mod native_http2_stack;
 #[cfg(feature = "php-fpm")]
 mod native_php_metrics;
 mod native_request_telemetry;
+#[cfg(all(feature = "metrics", feature = "geoip"))]
+pub use native_request_telemetry::geoip::delivery::{
+    GeoIpAsn, GeoIpDatabaseInfo, GeoIpMetrics, GeoIpMetricsFactory, GeoIpRequest,
+    install_native_geoip_metrics,
+};
 mod native_runtime_http1_proxy;
 mod native_runtime_launch_plan;
 mod native_runtime_manifest;
@@ -169,9 +174,9 @@ pub use native_http1_plan::{
 pub use native_http1_proxy::NativeLoadBalancerAdminPool;
 pub use native_http1_proxy::{NativeHttp1Proxy, NativeHttp1ProxyConfigError};
 pub use native_http1_proxy_metrics::{
-    NativeCacheMetricsRecorder, NativeProxyMetricsRecorder, NativeWasmMetricsRecorder,
-    install_native_cache_metrics_recorder, install_native_proxy_metrics_recorder,
-    install_native_wasm_metrics_recorder,
+    NativeCacheMetricsRecorder, NativeProtocolEvent, NativeProxyMetricsRecorder,
+    NativeWasmMetricsRecorder, install_native_cache_metrics_recorder,
+    install_native_proxy_metrics_recorder, install_native_wasm_metrics_recorder,
 };
 pub use native_http1_proxy_runtime::{
     NativeCacheRuntimeTotals, native_cache_runtime_totals, purge_native_memory_cache_path_exact,

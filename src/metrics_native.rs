@@ -1,3 +1,4 @@
+#[cfg(any(feature = "proxy", test))]
 use std::error::Error;
 use std::fmt;
 #[cfg(feature = "proxy")]
@@ -12,6 +13,7 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "proxy")]
 use tokio::net::TcpListener;
 
+#[cfg(any(feature = "proxy", test))]
 use fluxheim_observability::load_native_metrics_token;
 
 use crate::metrics::prometheus_text;
@@ -68,6 +70,7 @@ impl NativeMetricsApp {
     }
 }
 
+#[cfg(any(feature = "proxy", test))]
 pub(crate) fn native_metrics_app_from_config(
     config: &crate::config::MetricsConfig,
 ) -> Result<NativeMetricsApp, Box<dyn Error + Send + Sync>> {

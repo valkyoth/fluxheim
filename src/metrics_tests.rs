@@ -10,20 +10,22 @@ use crate::config::{
     VhostRedirectConfig, VhostTlsConfig, WebConfig,
 };
 
+#[cfg(feature = "proxy")]
+use super::metrics_background_service_from_config;
 #[cfg(all(feature = "proxy", feature = "cache"))]
 use super::record_cache_runtime_totals;
 use super::{
-    NativeMetricsApp, init, method_bucket, metrics_background_service_from_config,
-    native_metrics_app_from_config, native_prometheus_response, record_acme_event,
-    record_admin_auth_event, record_cache_activity, record_cache_activity_scope,
-    record_cache_operation_duration, record_cache_purge, record_cache_purger_duration,
-    record_cache_purger_entries, record_cache_purger_run, record_config, record_edge_policy_event,
-    record_host_routing_rejection, record_load_balancer_event, record_load_balancer_queue_wait,
-    record_metrics_otlp_export, record_php_fpm_pool_event, record_php_fpm_pool_idle,
-    record_php_fpm_retry, record_php_request, record_php_stderr, record_proxy_outcome,
-    record_response_compression, record_stream_bytes, record_stream_connection,
-    record_udp_datagram, record_udp_drop, record_wasm_plugin_admission_rejection,
-    record_wasm_plugin_execution, set_udp_active_sessions, status_class,
+    NativeMetricsApp, init, method_bucket, native_metrics_app_from_config,
+    native_prometheus_response, record_acme_event, record_admin_auth_event, record_cache_activity,
+    record_cache_activity_scope, record_cache_operation_duration, record_cache_purge,
+    record_cache_purger_duration, record_cache_purger_entries, record_cache_purger_run,
+    record_config, record_edge_policy_event, record_host_routing_rejection,
+    record_load_balancer_event, record_load_balancer_queue_wait, record_metrics_otlp_export,
+    record_php_fpm_pool_event, record_php_fpm_pool_idle, record_php_fpm_retry, record_php_request,
+    record_php_stderr, record_proxy_outcome, record_response_compression, record_stream_bytes,
+    record_stream_connection, record_udp_datagram, record_udp_drop,
+    record_wasm_plugin_admission_rejection, record_wasm_plugin_execution, set_udp_active_sessions,
+    status_class,
 };
 
 #[path = "metrics_tests_config_cache.rs"]

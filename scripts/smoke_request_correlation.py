@@ -416,11 +416,18 @@ allow_private_tcp_upstreams = true
                     assert any(event.get("correlation") == by_id["retry-h1"]["correlation"] for event in errors), errors
                     assert by_id["ws"]["data"]["outcome"] == "completed"
                     assert by_id["ws"]["data"]["attempts"] == 1
+                    assert by_id["ws"]["data"]["status"] == 101
+                    ws_span = next(span for span in trace_spans if span["spanId"] == by_id["ws"]["correlation"]["span_id"])
+                    assert any(attr["key"] == "fluxheim.application_protocol" and
+                               attr["value"]["stringValue"] == "websocket" for attr in ws_span["attributes"])
                     assert not any("access_context" in event for event in errors)
                     for key in ("ws", "retry-h1", "cancel-h2"):
-                        assert by_id[key]["access_context"] == {
+                        expected_context = {
                             "vhost": "proxy", "path_pattern": "fallback", "client_ip_family": "ipv4"
-                        }, by_id[key]
+                        }
+                        if key == "ws":
+                            expected_context["application_protocol"] = "websocket"
+                        assert by_id[key]["access_context"] == expected_context, by_id[key]
                     assert by_id["keep-0"]["correlation"]["trace_id"] != by_id["keep-1"]["correlation"]["trace_id"]
                     for protocol in ("h1", "h2"):
                         for i in range(12):
@@ -489,6 +496,11 @@ allow_private_tcp_upstreams = true
                     # Multiplexed traffic and the reset share one TLS connection.
                     assert total("fluxheim_downstream_tls_handshakes_total") == 1
                     assert total("fluxheim_metric_series_overflow_total") == 0
+                    assert 'fluxheim_websocket_handshakes_total{outcome="accepted",vhost="proxy"} 1' in exposition
+                    assert 'fluxheim_websocket_tunnels_total{outcome="completed",vhost="proxy"} 1' in exposition
+                    assert total("fluxheim_websocket_tunnels_active") == 0
+                    assert total("fluxheim_websocket_tunnel_duration_seconds_count") == 1
+                    assert "fluxheim_geoip_" not in exposition
                     assert len([line for line in exposition.splitlines() if line and not line.startswith("#")]) < 20000
                     assert CANARY not in exposition and PARENT not in exposition
                     assert 'fluxheim_log_dispatch_state{lane="ordinary",state="available"} 1' in exposition

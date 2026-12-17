@@ -153,6 +153,8 @@ choice; it is not syntax-compatible iRules, Lua or VCL execution.
 | Request IDs and distributed trace correlation | ✅ | [Correlation and tracing](docs/guides/opentelemetry-tracing.md) |
 | Per-vhost and module trace annotations | ✅ | [Current span fields](docs/guides/opentelemetry-tracing.md#current-span-fields) |
 | Prometheus metrics with bounded labels | ✅ | [Metrics](docs/guides/metrics.md) |
+| Compiled module inventory, WebSocket tunnels and gRPC outcomes | ✅ | [Feature dashboards](docs/guides/metrics.md#feature-dashboards) |
+| Opt-in GeoIP request and block maps, country trends and ASN reporting | ✅ | [Geographic observability](docs/guides/geoip-observability.md) |
 | Metrics bearer-token authentication | ✅ | [Credential permissions and rotation](docs/guides/metrics.md#scrape-authentication-and-lifecycle) |
 | OTLP metric and trace export, retry and recovery | ✅ | [OTLP export](docs/guides/otlp-export.md) |
 | Grafana/Prometheus/Jaeger and SigNoz integration examples and dashboards | ✅ | [Collector integrations](docs/guides/collector-integrations.md) |

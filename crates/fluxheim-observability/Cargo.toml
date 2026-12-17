@@ -14,7 +14,7 @@ test-support = ["structured-events"]
 privacy-mode = []
 metrics-secret = ["dep:fluxheim-config", "dep:sanitization"]
 otlp-http = ["dep:ureq", "dep:fluxheim-config", "dep:serde_json", "dep:sanitization"]
-otlp-metrics = ["dep:prometheus", "dep:serde_json"]
+otlp-metrics = ["dep:prometheus", "dep:serde", "dep:serde_json", "dep:sanitization"]
 otlp-trace = ["dep:fluxheim-config", "dep:serde", "dep:serde_json", "otlp-http"]
 
 [dependencies]

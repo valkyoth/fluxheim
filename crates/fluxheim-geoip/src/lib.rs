@@ -90,6 +90,14 @@ mod geoip_runtime {
         pub asn: bool,
     }
 
+    /// Metadata from the verified bytes held in this generation, never a path or a digest.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct GeoIpDatabaseInfo {
+        pub provider: GeoIpProvider,
+        pub bytes: u64,
+        pub build_epoch: u64,
+    }
+
     #[derive(Debug)]
     pub struct GeoIpRuntime {
         databases: Vec<GeoIpDatabase>,
@@ -157,6 +165,14 @@ mod geoip_runtime {
             }))
         }
 
+        pub fn database_info(&self) -> impl Iterator<Item = GeoIpDatabaseInfo> + '_ {
+            self.databases.iter().map(|db| GeoIpDatabaseInfo {
+                provider: db.provider,
+                bytes: db.bytes,
+                build_epoch: db.reader.metadata().build_epoch,
+            })
+        }
+
         pub fn lookup(&self, ip: IpAddr) -> Option<GeoContext> {
             let mut country = None;
             let mut asn = None;
@@ -185,6 +201,7 @@ mod geoip_runtime {
     #[derive(Debug)]
     struct GeoIpDatabase {
         provider: GeoIpProvider,
+        bytes: u64,
         reader: Reader<Vec<u8>>,
         capabilities: GeoIpPolicyUsage,
     }
@@ -195,6 +212,7 @@ mod geoip_runtime {
             verified: VerifiedMmdbFile,
         ) -> io::Result<Self> {
             let provider = config.provider;
+            let bytes = verified.byte_len;
             let contents = read_verified_mmdb(verified)?;
             coverage::verify_digest(&contents, &config.sha256)?;
             let reader = Reader::from_source(contents).map_err(|error| {
@@ -214,6 +232,7 @@ mod geoip_runtime {
             )?;
             Ok(Self {
                 provider,
+                bytes,
                 reader,
                 capabilities,
             })
@@ -559,7 +578,7 @@ mod geoip_runtime {
 }
 
 #[cfg(feature = "runtime")]
-pub use geoip_runtime::{GeoIpPolicyUsage, GeoIpRuntime};
+pub use geoip_runtime::{GeoIpDatabaseInfo, GeoIpPolicyUsage, GeoIpRuntime};
 
 #[cfg(test)]
 mod geo_context_tests {

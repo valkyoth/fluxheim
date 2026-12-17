@@ -6,6 +6,11 @@ Grafana and SigNoz are optional observers, not management interfaces.
 
 ## Choose The Signal
 
+For optional features, check the [compiled module inventory](metrics.md#feature-dashboards)
+before interpreting an empty chart. [GeoIP country maps](geoip-observability.md)
+need explicit reporting and a local database; a GeoIP-capable binary does not
+export location by default.
+
 | Question | Start with | Important limit |
 | --- | --- | --- |
 | Why did a request fail? | Structured error/access events and their request ID | One incident can produce several owner observations; not every parser rejection becomes an access event |

@@ -157,11 +157,18 @@ policy_fragment!(AccessLogFragment => AccessLoggingConfig {
     }
 });
 
+use crate::config_geoip::GeoIpObservabilityConfig;
+
+policy_fragment!(GeoIpObservabilityFragment => GeoIpObservabilityConfig {
+    values { metrics: bool, access_log: bool, traces: bool, asn_allowlist: Vec<u32>, }
+});
+
 policy_fragment!(GeoIpFragment => GeoIpConfig {
     values {
         enabled: bool, fallback_enabled: bool, max_database_bytes: ByteSize,
         max_resident_bytes: ByteSize, databases: Vec<GeoIpDatabaseConfig>,
     }
+    tables { observability: GeoIpObservabilityFragment, }
 });
 
 policy_fragment!(UdpFragment => UdpConfig {

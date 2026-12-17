@@ -208,7 +208,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("cargo test --workspace --locked", commands, name)
             self.assertIn(
                 "cargo test --locked -p fluxheim-geoip --features runtime\n"
-                "cargo test --locked -p fluxheim-config --features geoip geoip\n",
+                "cargo test --locked -p fluxheim-config --features geoip geoip\n"
+                "cargo test --locked -p fluxheim -p fluxheim-config -p fluxheim-server --no-default-features "
+                "--features fluxheim/profile-observability,fluxheim/geoip --lib -- geoip native_request_telemetry metrics::protocols\n",
                 commands, name,
             )
         linux = "\n".join(s.get("run", "") for s in self.jobs["checks"]["steps"] if "if" not in s)

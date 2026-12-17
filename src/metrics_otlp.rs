@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use fluxheim_observability::{
-    ExportOptions, ExportOutcome, ExportSignal, ExportWorker, build_metrics_payload,
-};
+use fluxheim_observability::{ExportOptions, ExportOutcome, ExportSignal, ExportWorker};
 
 use crate::config::MetricsOtlpExportConfig;
 
@@ -56,12 +54,8 @@ impl MetricsOtlpExporter {
     }
 
     pub fn export_once(&self) {
-        match build_metrics_payload(prometheus::gather(), &self.service_name) {
-            Some(payload) => {
-                self.worker.try_export(payload);
-            }
-            None => self.worker.record_drop(),
-        }
+        self.worker
+            .try_export_metrics(prometheus::gather(), &self.service_name);
     }
     pub fn shutdown(&self) {
         self.worker.shutdown();

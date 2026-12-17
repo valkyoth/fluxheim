@@ -91,6 +91,16 @@ pub struct AccessContext {
     client_ip: Option<ClientIp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_path: Option<Label<256>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geo_country: Option<Label<2>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geo_asn: Option<Label<10>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geo_policy: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    application_protocol: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grpc_status: Option<u8>,
     #[serde(skip)]
     pub(super) redacted: bool,
     #[serde(skip)]
@@ -104,6 +114,31 @@ impl std::fmt::Debug for AccessContext {
 }
 
 impl AccessContext {
+    pub fn set_protocol(&mut self, name: &str, grpc_status: Option<u8>) {
+        self.application_protocol = match name {
+            "grpc" => Some("grpc"),
+            "grpc_streaming" => Some("grpc_streaming"),
+            "websocket" => Some("websocket"),
+            _ => None,
+        };
+        self.grpc_status =
+            grpc_status.filter(|n| *n <= 16 && matches!(name, "grpc" | "grpc_streaming"));
+    }
+
+    pub fn set_geoip(&mut self, country: Option<&str>, asn: Option<u32>, decision: Option<&str>) {
+        self.geo_country = country
+            .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+            .and_then(|code| Label::new(code, false));
+        self.geo_asn = asn
+            .filter(|n| *n != 0)
+            .and_then(|n| Label::new(&n.to_string(), false));
+        self.geo_policy = match decision {
+            Some("allow") => Some("allow"),
+            Some("deny") => Some("deny"),
+            _ => None,
+        };
+    }
+
     fn checked<const N: usize>(&mut self, value: &str, path: bool) -> Option<Label<N>> {
         let label = Label::new(value, path);
         self.redacted |= label.is_none();
@@ -164,6 +199,10 @@ impl AccessContext {
             && self.path_pattern.is_none()
             && self.client_ip_family.is_none()
             && self.request_path.is_none()
+            && self.geo_country.is_none()
+            && self.geo_asn.is_none()
+            && self.geo_policy.is_none()
+            && self.application_protocol.is_none()
     }
 }
 

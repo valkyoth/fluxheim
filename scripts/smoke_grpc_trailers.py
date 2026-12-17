@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise all four generated RPC shapes through the real TLS listener."""
 
+import argparse
 from concurrent import futures
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ import threading
 import grpc
 
 from smoke_geoip_examples import replace_once
-from smoke_log_file_rotation import fixture_parent, private_fixture
+from smoke_log_file_rotation import fixture_parent, private_fixture, request, wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 messages, services = grpc.protos_and_services("grpc_greeter.proto")
@@ -101,7 +102,7 @@ def streaming(stub, service):
     assert stub.Hello(first, timeout=5).text == "hello first"
 
 
-def exercise(root, origin, service, *, process_limit=False):
+def exercise(root, origin, service, *, process_limit=False, metrics=False):
     with socket.socket() as public, socket.socket() as secure:
         public.bind(("127.0.0.1", 0))
         secure.bind(("127.0.0.1", 0))
@@ -112,6 +113,11 @@ def exercise(root, origin, service, *, process_limit=False):
                               f'tls_listen = ["127.0.0.1:{port}"]')
     source = replace_once(source, "127.0.0.1:9001", f"127.0.0.1:{origin}")
     source = replace_once(source, "app.example.test", "localhost")
+    if metrics:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            metrics_port = reservation.getsockname()[1]
+        source += f'\n[metrics]\nenabled = true\nlisten = "127.0.0.1:{metrics_port}"\n'
     if process_limit:
         source = replace_once(source, "[server.process]", "[server.process]\nmax_grpc_streams = 1")
     else:
@@ -158,6 +164,16 @@ key_path = "key.pem"
                 else:
                     raise AssertionError("denied RPC unexpectedly succeeded")
                 streaming(stub, service)
+                if metrics:
+                    def complete():
+                        status, data = request(metrics_port, "/metrics")
+                        assert status == 200
+                        # The unary denial is trailers-only; the duplex denial follows DATA.
+                        lines = data.splitlines()
+                        return (b'fluxheim_grpc_calls_active{mode="streaming",vhost="app"} 0' in lines
+                                and b'fluxheim_grpc_calls_total{mode="streaming",status="7",vhost="app"} 2' in lines
+                                and b'fluxheim_grpc_calls_total{mode="streaming",status="0",vhost="app"} 5' in lines)
+                    wait_for(complete)
         finally:
             if gateway.poll() is None:
                 gateway.terminate()
@@ -168,6 +184,9 @@ key_path = "key.pem"
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--metrics", action="store_true", help="also check a metrics-enabled build")
+    args = parser.parse_args()
     with private_fixture(fixture_parent(False)) as directory, futures.ThreadPoolExecutor(2) as pool:
         server = grpc.server(pool)
         service = Greeter()
@@ -175,10 +194,10 @@ def main():
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
-            exercise(Path(directory), port, service)
+            exercise(Path(directory), port, service, metrics=args.metrics)
             for event in (service.next_reply, service.got_first, service.cancelled):
                 event.clear()
-            exercise(Path(directory), port, service, process_limit=True)
+            exercise(Path(directory), port, service, process_limit=True, metrics=args.metrics)
         finally:
             server.stop(0).wait(timeout=5)
     print("Generated gRPC unary, server/client streaming, duplex, cancellation and trailers passed")

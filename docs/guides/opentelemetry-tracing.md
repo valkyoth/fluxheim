@@ -173,7 +173,8 @@ and rejects enabled tracing configuration.
   second outcome after completion. Failed partial writes report zero body
   bytes instead of claiming full delivery. Cancellation may have no status.
 - Streaming/upgrade takeover has one lifetime outcome on tunnel completion,
-  error or cancellation, without frame contents or guessed status/byte counts.
+  error or cancellation. A written upgrade retains status 101 without
+  recording frame contents or counting tunnel payload as HTTP body bytes.
 - Rejections before a complete request reaches the router, such as malformed
   HTTP heads or incomplete uploads, do not get fabricated correlated outcomes.
 
@@ -217,7 +218,9 @@ not populate spans. See [choose access details](logging.md#choose-access-details
 | Trace/span/parent IDs and kind | Server request and client attempt parentage; new span IDs for retries |
 | Name | Fixed `HTTP request` or `Upstream attempt`, never the URL |
 | Method and status | Finite method bucket and optional HTTP status; missing status is not guessed success |
-| Error/status | HTTP 5xx or transport failure marks error; HTTP 4xx is not automatically a span error |
+| Error/status | HTTP 5xx or transport failure marks error; HTTP 4xx is not automatically a span error. A gRPC server span also requires HTTP 200 and a single canonical gRPC status 0 for success. |
+| `fluxheim.application_protocol`, `fluxheim.grpc.status` | Server only: `websocket`, `grpc` or `grpc_streaming` and a valid gRPC result code when available. See [protocol metrics](metrics.md#websocket-and-grpc). |
+| `geo.country.iso_code`, `fluxheim.geoip.asn`, `fluxheim.geoip.policy` | Server only and [separately enabled](geoip-observability.md#optional-per-request-detail). Assigned country, selected numeric ASN and an evaluated geographic policy outcome. |
 | Timestamps | Unix nanoseconds, end clamped not to precede start. Metrics use separate monotonic durations. |
 | `http.request.body.size`, `http.response.body.size` | Server only, in bytes. Received request body when known (not streaming gRPC); response body on completed writes, excluding upgrades. Not wire bytes or a count of upstream traffic. |
 | Attempt number | Present on client attempts; incremented for request-scoped retries |

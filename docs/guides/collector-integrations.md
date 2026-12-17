@@ -242,6 +242,21 @@ reader with appropriate identity/access; do not change files to `0640` or `0644`
 to accommodate a collector. Fluxheim intentionally rejects those permissions.
 See [logging](logging.md) for lifecycle and platform details.
 
+## Optional Feature Dashboards
+
+Use the same data source or service as the operations dashboard. Import the
+[Grafana modules](../../examples/observability/grafana-modules.json) or
+[SigNoz modules](../../examples/observability/signoz-modules.json) file for
+the compiled feature inventory, policy outcomes, protocols and subsystems.
+See [feature dashboards](metrics.md#feature-dashboards) for scopes and
+missing-series behavior.
+
+For world maps, country trends, selected ASNs and database health, use the
+[GeoIP dashboards](geoip-observability.md#choose-a-dashboard). The native
+SigNoz map uses a newer panel than the pinned compatibility stack. The
+chart-only file works without that panel. These dashboards use aggregated
+metrics and do not require a query over client addresses or access logs.
+
 ## Read Each Dashboard Panel
 
 Grafana contains 17 panels. SigNoz shares 16 and deliberately omits the

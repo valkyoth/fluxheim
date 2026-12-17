@@ -95,6 +95,7 @@ impl Config {
         self.cache_purger.validate()?;
         self.web.validate()?;
         self.geoip.validate()?;
+        self.geoip.observability.validate(self)?;
         self.stream.validate()?;
         self.udp.validate()?;
         self.wasm.validate()?;

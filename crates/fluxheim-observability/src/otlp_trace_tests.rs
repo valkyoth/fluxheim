@@ -25,6 +25,28 @@ fn parses_https_otlp_endpoint() {
     assert_eq!(endpoint.path, "/v1/traces");
 }
 
+#[test]
+fn geographic_attributes_require_explicit_server_span_values() {
+    let mut span = sample();
+    let ordinary = build_trace_payload(span.clone(), "test");
+    assert!(!ordinary.contains("geo."));
+    span.geo_country = Some("SE".into());
+    span.geo_asn = Some(64500);
+    span.geo_policy = Some("deny".into());
+    assert!(bounded_span(&span));
+    let payload = build_trace_payload(span, "test");
+    for token in [
+        "geo.country.iso_code",
+        "SE",
+        "fluxheim.geoip.asn",
+        "64500",
+        "fluxheim.geoip.policy",
+        "deny",
+    ] {
+        assert!(payload.contains(token), "missing {token}");
+    }
+}
+
 fn sample() -> TraceSpan {
     TraceSpan {
         client: false,
@@ -50,6 +72,11 @@ fn sample() -> TraceSpan {
         compression_encoding: Some("gzip".to_owned()),
         php_runtime: Some("php-fpm".to_owned()),
         php_outcome: Some("response".to_owned()),
+        geo_country: None,
+        geo_asn: None,
+        geo_policy: None,
+        application_protocol: None,
+        grpc_status: None,
     }
 }
 
@@ -76,6 +103,20 @@ fn rejects_invalid_trace_fields_before_export() {
         |s| s.compression_encoding = Some("custom".into()),
         |s| s.php_runtime = Some("custom".into()),
         |s| s.php_outcome = Some("custom".into()),
+        |s| s.geo_country = Some("hostname".into()),
+        |s| s.geo_country = Some("12".into()),
+        |s| s.geo_asn = Some(0),
+        |s| s.application_protocol = Some("custom".into()),
+        |s| s.grpc_status = Some(1),
+        |s| {
+            s.application_protocol = Some("grpc".into());
+            s.grpc_status = Some(17);
+        },
+        |s| s.geo_policy = Some("unbounded".into()),
+        |s| {
+            s.client = true;
+            s.geo_country = Some("SE".into());
+        },
         |s| s.status_code = Some(600),
         |s| s.end_time_unix_nanos = 0,
         |s| s.end_time_unix_nanos = u128::MAX,
@@ -217,6 +258,11 @@ fn trace_payload_rejects_raw_load_balancer_upstream_attribute() {
             compression_encoding: None,
             php_runtime: None,
             php_outcome: None,
+            geo_country: None,
+            geo_asn: None,
+            geo_policy: None,
+            application_protocol: None,
+            grpc_status: None,
         },
         "fluxheim",
     );

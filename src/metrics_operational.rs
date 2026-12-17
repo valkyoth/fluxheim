@@ -6,12 +6,38 @@ use prometheus::{Error, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, 
 use std::sync::OnceLock;
 
 static METRICS: OnceLock<Operational> = OnceLock::new();
+const FEATURES: &[(&str, bool)] = &[
+    ("proxy", cfg!(feature = "proxy")),
+    ("web", cfg!(feature = "web")),
+    ("cache", cfg!(feature = "cache")),
+    ("load-balancer", cfg!(feature = "load-balancer")),
+    ("php-fpm", cfg!(feature = "php-fpm")),
+    ("geoip", cfg!(feature = "geoip")),
+    ("traffic-mirror", cfg!(feature = "traffic-mirror")),
+    ("stream-proxy", cfg!(feature = "stream-proxy")),
+    ("udp-proxy", cfg!(feature = "udp-proxy")),
+    ("wasm", cfg!(feature = "wasm")),
+    ("wasm-wasi", cfg!(feature = "wasm-wasi")),
+    ("wasm-proxy-abi", cfg!(feature = "wasm-proxy-abi")),
+    ("compression-brotli", cfg!(feature = "compression-brotli")),
+    ("compression-gzip", cfg!(feature = "compression-gzip")),
+    ("compression-zstd", cfg!(feature = "compression-zstd")),
+    ("tls-rustls-backend", cfg!(feature = "tls-rustls-backend")),
+    ("tls-openssl", cfg!(feature = "tls-openssl")),
+    ("acme", cfg!(feature = "acme")),
+    ("acme-client", cfg!(feature = "acme-client")),
+    ("metrics", cfg!(feature = "metrics")),
+    ("metrics-otlp", cfg!(feature = "metrics-otlp")),
+    ("otel-tracing", cfg!(feature = "otel-tracing")),
+    ("otel-otlp", cfg!(feature = "otel-otlp")),
+];
 const BUCKETS: &[f64] = &[
     0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
 ];
 
 #[derive(Clone)]
 struct Operational {
+    features: prometheus::IntGaugeVec,
     requests: IntCounterVec,
     duration: HistogramVec,
     bytes: IntCounter,
@@ -37,7 +63,18 @@ impl Operational {
                 &["outcome"],
             )
         };
+        let features = prometheus::IntGaugeVec::new(
+            Opts::new(
+                "fluxheim_build_feature_enabled",
+                "Compiled Cargo features, independent of runtime configuration or traffic.",
+            ),
+            &["feature"],
+        )?;
+        for &(name, compiled) in FEATURES {
+            features.with_label_values(&[name]).set(i64::from(compiled));
+        }
         Ok(Self {
+            features,
             requests: counter(
                 "fluxheim_http_requests_total",
                 "Logical routed HTTP requests completed, failed, or cancelled at the downstream boundary.",
@@ -178,8 +215,9 @@ impl Operational {
         }
     }
 
-    fn collectors(&self) -> [&dyn Collector; 13] {
+    fn collectors(&self) -> [&dyn Collector; 14] {
         [
+            &self.features,
             &self.requests,
             &self.duration,
             &self.bytes,

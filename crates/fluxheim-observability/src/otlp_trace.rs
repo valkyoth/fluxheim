@@ -102,6 +102,26 @@ fn bounded_span(span: &TraceSpan) -> bool {
             None | Some("gzip" | "br" | "zstd" | "identity")
         )
         && matches!(span.php_runtime.as_deref(), None | Some("php-fpm"))
+        && span
+            .geo_country
+            .as_deref()
+            .is_none_or(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        && span.geo_asn != Some(0)
+        && matches!(
+            span.application_protocol.as_deref(),
+            None | Some("grpc" | "grpc_streaming" | "websocket")
+        )
+        && (!span.client || span.application_protocol.is_none())
+        && span.grpc_status.is_none_or(|n| {
+            n <= 16
+                && matches!(
+                    span.application_protocol.as_deref(),
+                    Some("grpc" | "grpc_streaming")
+                )
+        })
+        && matches!(span.geo_policy.as_deref(), None | Some("allow" | "deny"))
+        && (!span.client
+            || (span.geo_country.is_none() && span.geo_asn.is_none() && span.geo_policy.is_none()))
         && matches!(
             span.php_outcome.as_deref(),
             None | Some(
@@ -136,6 +156,11 @@ sanitization::secure_drop_struct! {
         pub compression_encoding: Option<String>,
         pub php_runtime: Option<String>,
         pub php_outcome: Option<String>,
+        pub geo_country: Option<String>,
+        pub geo_asn: Option<u32>,
+        pub geo_policy: Option<String>,
+        pub application_protocol: Option<String>,
+        pub grpc_status: Option<u8>,
     }
 }
 

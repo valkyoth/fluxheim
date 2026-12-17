@@ -694,5 +694,17 @@
         "multi": true
       }
     ]
-  }
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "asDropdown": true,
+      "title": "Fluxheim",
+      "tags": [
+        "fluxheim"
+      ],
+      "includeVars": true,
+      "keepTime": true
+    }
+  ]
 }

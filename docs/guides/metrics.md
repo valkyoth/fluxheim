@@ -169,8 +169,9 @@ transport failure. Attempt HTTP 5xx counts as `failed`. A retry does not add a
 logical request. Cancellation uses `unknown` status when no final status is
 available. HTTP/2 streams complete individually; they do not each create a TLS
 handshake. Successful writes/EOS submission are not proof of remote receipt.
-WebSocket request/attempt duration includes the tunnel lifetime; successful
-tunnel completion currently has unknown status and zero HTTP body bytes.
+WebSocket request/attempt duration includes the tunnel lifetime. A written
+upgrade retains HTTP status 101 at completion; tunnel traffic is not HTTP body
+bytes. Use the separate handshake counter for immediate upgrade outcomes.
 
 Methods are GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE, CONNECT, OTHER.
 Status classes are 1xx through 5xx, other, unknown. Request and attempt histograms
@@ -219,6 +220,54 @@ encoded and written to get an event count. A missing dispatcher reports
 `state=available` as zero, rather than a healthy-looking set of zero failures.
 Snapshots use atomics; simultaneously sampled stages need not reconcile exactly.
 
+## Feature Dashboards
+
+Import [Grafana modules](../../examples/observability/grafana-modules.json)
+or [SigNoz modules](../../examples/observability/signoz-modules.json) alongside
+the [operations dashboard](collector-integrations.md). A separate
+[GeoIP dashboard](geoip-observability.md) adds country maps and trends.
+
+Start with `fluxheim_build_feature_enabled{feature="php-fpm"}`. A value of 1
+means the module was compiled, 0 means it was not. Neither proves a PHP pool is
+running. No series means there is no measurement for that build or selection.
+The inventory covers the principal server, TLS, compression, ACME and telemetry
+features, not every Cargo alias. WebSocket, gRPC and external authorization are
+part of the proxy build, not separate top-level feature switches.
+
+For example, to count instances with GeoIP support by job:
+
+```promql
+sum by (job) (fluxheim_build_feature_enabled{feature="geoip"})
+```
+
+The virtual host filter applies only to measurements with a configured
+`vhost` label. It does not scope instance-wide counters, stream routes or
+plugin identities. Panel descriptions identify the scope. Select a single
+collection path per instance, or the same activity can be counted twice.
+
+### WebSocket and gRPC
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `fluxheim_websocket_handshakes_total` | `vhost,outcome` | Takeover handshake: `accepted` on a written 101, `failed` on a written 5xx, `rejected` for another written status, `incomplete` when no response finished writing. |
+| `fluxheim_websocket_tunnels_active` | `vhost` | Open tunnels after a written 101. |
+| `fluxheim_websocket_tunnels_total` | `vhost,outcome` | Accepted tunnels that ended, by `completed`, `failed` or `cancelled`. |
+| `fluxheim_websocket_tunnel_duration_seconds` | `vhost` | Histogram from upgrade to tunnel end. |
+| `fluxheim_grpc_calls_active` | `vhost,mode` | Calls in progress on a selected gRPC route. |
+| `fluxheim_grpc_calls_total` | `vhost,mode,status` | Calls that ended, including error and cancellation outcomes. |
+| `fluxheim_grpc_call_duration_seconds` | `vhost,mode` | Histogram from gRPC route handling to downstream completion. |
+
+`mode` is `unary` or `streaming` according to the route, not a guess about
+the RPC method or message count. A successful HTTP/2 exchange can carry a
+failed RPC. With HTTP 200, look for a single canonical `grpc-status` from
+0 through 16; 0 means success. Missing, malformed and repeated results
+become `missing` or `invalid`. Other outcomes are `http_error`, `failed`
+or `cancelled`. No RPC path, message, subprotocol or peer address is a label.
+
+```promql
+sum by (mode, status) (rate(fluxheim_grpc_calls_total{status!="0",status!="overflow"}[5m]))
+```
+
 ## Subsystem Metrics And Known Gaps
 
 Registration of a metric family does not prove its producer runs. Variable-label
@@ -230,7 +279,9 @@ the event meanings and supported runtime; do not invent zeros for missing series
 | [Cache](cache.md) | Configuration, memory/disk occupancy, activity, latency and purge families. Configuration capacity is not measured resident memory. Cache activity reset does not reset Prometheus lifetime counters. |
 | [Load balancer](load-balancer.md) | Configured pools, selection/retry/ejection events and queue-wait histogram; not complete active-health status or every accepted latency policy. |
 | [PHP](php-runtime-support.md#diagnostics-and-metrics) | Requests, outcomes, durations, retries, keepalive pool activity and bounded FastCGI STDERR counts. |
-| [Access control](access-control.md) | Legacy scoped edge-policy producer remains unwired for auth/ACL/admission decisions. Operational security observations are a different signal. |
+| [Access control](access-control.md) | `fluxheim_edge_policy_events_total` separates policy and outcome, including external authorization, ACL, admission and mirror activity. Multiple checks can run on one request. |
+| [GeoIP](geoip-observability.md) | Optional country traffic, decisions, bytes, errors, selected ASNs, database age, lookup latency and reload failures. |
+| [WebSocket](websocket.md) and [gRPC](grpc.md) | [Handshake, tunnel and call metrics](#websocket-and-grpc) complement HTTP outcomes. |
 | [ACME](acme.md) | Bounded lifecycle event counter; not certificate-expiry inventory. A separate one-shot companion process does not share the server's registry. |
 | [Wasm](wasm-extensibility.md) | Execution count, duration and admission rejection by bounded plugin/phase/outcome identities; not application-internal spans. |
 | [TCP streams](tcp-streams.md) | Connection outcomes and directional copied bytes; separate from logical HTTP traffic. |

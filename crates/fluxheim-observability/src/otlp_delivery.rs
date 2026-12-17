@@ -25,7 +25,7 @@ impl Drop for DiagnosticScope {
     }
 }
 
-pub const MAX_EXPORT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) use crate::MAX_EXPORT_BYTES;
 pub const MAX_REPLY_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

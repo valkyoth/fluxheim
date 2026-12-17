@@ -23,7 +23,37 @@ pub trait NativeCacheMetricsRecorder: Send + Sync + 'static {
     );
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeProtocolEvent {
+    Handshake {
+        status: Option<u16>,
+    },
+    TunnelFinished {
+        result: &'static str,
+        elapsed: Duration,
+    },
+    GrpcStarted {
+        streaming: bool,
+    },
+    GrpcFinished {
+        streaming: bool,
+        result: &'static str,
+        code: Option<u8>,
+        elapsed: Duration,
+    },
+}
+
+pub(crate) fn record_protocol(vhost: &str, event: NativeProtocolEvent) {
+    if !cfg!(feature = "privacy-mode")
+        && let Some(recorder) = NATIVE_PROXY_METRICS_RECORDER.get()
+    {
+        recorder.record_protocol(vhost, event);
+    }
+}
+
 pub trait NativeProxyMetricsRecorder: Send + Sync + 'static {
+    fn record_protocol(&self, _vhost: &str, _event: NativeProtocolEvent) {}
+
     fn record_outcome(&self, vhost: &str, method: &str, status: u16);
 
     fn record_host_routing_rejection(&self, _reason: &str) {}
