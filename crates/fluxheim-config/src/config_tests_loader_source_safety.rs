@@ -1,6 +1,38 @@
 use super::*;
 use crate::config_loader::MAX_CONFIG_FILE_BYTES;
 
+#[test]
+fn aggregate_config_budget_precedes_snapshot_and_fragment_parsing() {
+    use crate::config_loader::MAX_CONFIG_TOTAL_BYTES;
+    let assert_limit = |result: Result<Config, ConfigLoadError>| {
+        assert!(matches!(result, Err(ConfigLoadError::Read(error))
+            if error.kind() == std::io::ErrorKind::InvalidData && error.to_string().contains("aggregate")));
+    };
+    let mut snapshot = vec![b'#'; MAX_CONFIG_TOTAL_BYTES as usize];
+    Config::load_snapshot_bytes(&snapshot).unwrap();
+    snapshot.push(0xff);
+    assert_limit(Config::load_snapshot_bytes(&snapshot));
+
+    let dir = TestDir::new("aggregate-config");
+    let main = dir.child("fluxheim.toml");
+    let includes = dir.child("conf.d");
+    fs::create_dir(&includes).unwrap();
+    let mut fragment = b"include_conf_d = true\n#".to_vec();
+    fragment.resize(MAX_CONFIG_FILE_BYTES as usize, b'#');
+    fs::write(&main, &fragment).unwrap();
+    fragment.fill(b'#');
+    for i in 1..MAX_CONFIG_TOTAL_BYTES / MAX_CONFIG_FILE_BYTES {
+        fs::write(dir.child(&format!("conf.d/{i}.toml")), &fragment).unwrap();
+    }
+    for source in [dir.path(), main.as_path()] {
+        Config::load(Some(source)).unwrap();
+    }
+    fs::write(dir.child("conf.d/last.toml"), b"[").unwrap();
+    for source in [dir.path(), main.as_path()] {
+        assert_limit(Config::load(Some(source)));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_runtime_path_below_symlinked_directory() {

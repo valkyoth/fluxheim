@@ -71,8 +71,17 @@ pub fn load_plugin_file(
     approved_roots: &[PathBuf],
     limits: WasmSandboxLimits,
 ) -> Result<WasmPluginFile, WasmPluginError> {
+    load_plugin_file_with_opener(path, approved_roots, limits, open_module)
+}
+
+pub(crate) fn load_plugin_file_with_opener(
+    path: &Path,
+    approved_roots: &[PathBuf],
+    limits: WasmSandboxLimits,
+    open: fn(&Path) -> io::Result<fs::File>,
+) -> Result<WasmPluginFile, WasmPluginError> {
     let limits = limits.validate()?;
-    let validated = validated_plugin_path(path, approved_roots)?;
+    let validated = validated_plugin_path(path, approved_roots, open)?;
     load_validated_plugin_file(validated, limits)
 }
 
@@ -115,6 +124,7 @@ fn open_plugin_file(
     canonical: &Path,
     requested: &Path,
     approved_root: &Path,
+    open: fn(&Path) -> io::Result<fs::File>,
 ) -> Result<(fs::File, fs::Metadata), WasmPluginError> {
     reject_non_normal_components(canonical)?;
     reject_non_normal_components(approved_root)?;
@@ -126,6 +136,24 @@ fn open_plugin_file(
             path: requested.to_path_buf(),
         });
     }
+    let file = open(requested).map_err(|source| WasmPluginError::Io {
+        path: requested.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| WasmPluginError::Io {
+        path: requested.to_path_buf(),
+        source,
+    })?;
+    if metadata_is_link(&metadata) || !metadata.is_file() {
+        return Err(WasmPluginError::UnsafePath {
+            path: requested.to_path_buf(),
+            message: "plugin handle must be a regular file",
+        });
+    }
+    Ok((file, metadata))
+}
+
+pub(crate) fn open_module(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -141,35 +169,20 @@ fn open_plugin_file(
         options.custom_flags(WASM_PLUGIN_OPEN_REPARSE_POINT);
     }
 
-    let file = options
-        .open(canonical)
-        .map_err(|source| WasmPluginError::Io {
-            path: requested.to_path_buf(),
-            source,
-        })?;
-    let metadata = file.metadata().map_err(|source| WasmPluginError::Io {
-        path: requested.to_path_buf(),
-        source,
-    })?;
-    if metadata_is_link(&metadata) || !metadata.is_file() {
-        return Err(WasmPluginError::UnsafePath {
-            path: requested.to_path_buf(),
-            message: "plugin handle must be a regular file",
-        });
-    }
-    Ok((file, metadata))
+    options.open(path)
 }
 
 pub fn validate_plugin_path(
     path: &Path,
     approved_roots: &[PathBuf],
 ) -> Result<(), WasmPluginError> {
-    validated_plugin_path(path, approved_roots).map(|_| ())
+    validated_plugin_path(path, approved_roots, open_module).map(|_| ())
 }
 
 fn validated_plugin_path(
     path: &Path,
     approved_roots: &[PathBuf],
+    open: fn(&Path) -> io::Result<fs::File>,
 ) -> Result<ValidatedPluginPath, WasmPluginError> {
     if !path.is_absolute() {
         return Err(WasmPluginError::RelativePath {
@@ -203,8 +216,9 @@ fn validated_plugin_path(
             path: root.clone(),
             source,
         })?;
-        if plugin_canonical.starts_with(&root_canonical) {
-            let (file, metadata) = open_plugin_file(&plugin_canonical, path, &root_canonical)?;
+        if path.starts_with(root) && plugin_canonical.starts_with(&root_canonical) {
+            let (file, metadata) =
+                open_plugin_file(&plugin_canonical, path, &root_canonical, open)?;
             return Ok(ValidatedPluginPath {
                 requested: path.to_path_buf(),
                 metadata,
@@ -325,7 +339,7 @@ mod tests {
         let plugin = sibling.join("plugin.wasm");
         fs::write(&plugin, b"\0asm\x01\0\0\0").unwrap();
         assert!(matches!(
-            open_plugin_file(&plugin, &plugin, &approved),
+            open_plugin_file(&plugin, &plugin, &approved, open_module),
             Err(WasmPluginError::OutsideApprovedRoots { .. })
         ));
         // PathBuf::push normalizes parent components in Windows verbatim paths.
@@ -336,7 +350,7 @@ mod tests {
         }
         let traversal = PathBuf::from(traversal);
         assert!(matches!(
-            open_plugin_file(&traversal, &traversal, &approved),
+            open_plugin_file(&traversal, &traversal, &approved, open_module),
             Err(WasmPluginError::NonNormalComponent { .. })
         ));
     }
@@ -362,22 +376,6 @@ mod tests {
             ),
             Err(WasmPluginError::RelativePath { .. })
         ));
-    }
-
-    #[test]
-    fn validated_plugin_load_reads_retained_handle_after_path_replacement() {
-        let directory = tempfile::tempdir().unwrap();
-        let plugin = directory.path().join("plugin.wasm");
-        let displaced = directory.path().join("plugin-original.wasm");
-        fs::write(&plugin, b"original plugin bytes").unwrap();
-        let validated = validated_plugin_path(&plugin, &[directory.path().to_path_buf()]).unwrap();
-
-        fs::rename(&plugin, &displaced).unwrap();
-        fs::write(&plugin, b"replacement plugin bytes").unwrap();
-        let loaded = load_validated_plugin_file(validated, WasmSandboxLimits::default()).unwrap();
-
-        assert_eq!(loaded.bytes(), b"original plugin bytes");
-        assert_eq!(fs::read(plugin).unwrap(), b"replacement plugin bytes");
     }
 
     #[test]

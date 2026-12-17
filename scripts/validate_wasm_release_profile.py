@@ -128,14 +128,14 @@ def main() -> int:
     require(
         contains(
             "docs/guides/build-and-podman.md",
-            "/srv/infra/fluxheim/plugins:/etc/fluxheim/plugins:ro,Z",
+            "/srv/infra/fluxheim/plugins:/fh-plugins:ro,Z",
         ),
         "container documentation must include the read-only plugin mount",
     )
     require(
         contains(
             "scripts/smoke_wasm_container.sh",
-            "$TMP_DIR/plugins:/etc/fluxheim/plugins:ro,Z",
+            "$TMP_DIR/plugins:/fh-plugins:ro,Z",
         )
         and contains(
             "scripts/smoke_wasm_container.sh",
@@ -154,7 +154,7 @@ def main() -> int:
         )
         and contains(
             "docs/guides/wasm-extensibility.md",
-            "derivative image. Pin the base image and deployed image by digest",
+            'wasm.plugin_roots = ["/fh-plugins/policy/live"]',
         )
         and contains(
             "docs/guides/wasm-extensibility.md",

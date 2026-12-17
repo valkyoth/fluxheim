@@ -167,7 +167,7 @@ a vhost fallback proxy policy protects every explicit route.
 | Field | Default | Meaning / limits |
 | --- | --- | --- |
 | `enabled` | false | Enable hook; requires URL |
-| `url` | absent | Absolute HTTP(S) endpoint with path; no userinfo/query/fragment |
+| `url` | absent | HTTPS endpoint with path, or HTTP on numeric loopback only; no userinfo/query/fragment |
 | `forward_headers` | empty | At most 32 distinct case-insensitive names sent to auth |
 | `allow_response_headers` | empty | At most 32 distinct names copied from successful replies to the origin request |
 | `required_response_headers` | empty | Distinct subset of the output allowlist that must be present in a successful reply |
@@ -202,8 +202,9 @@ permits until completion even if the waiting request task is cancelled.
 
 Auth HTTPS uses the separate outbound HTTP client. Main proxy CA, SNI and mTLS
 fields do not configure it; this block has no custom CA/client-key equivalents.
-Use verified HTTPS outside a trusted same-host sidecar. Configuration can accept
-remote HTTP; it does not enforce that recommendation. FIPS/ISO-required mode
+HTTPS is required except for HTTP endpoints on `127.0.0.1` or `[::1]`.
+Use an explicit loopback address instead of `http://localhost`; use HTTPS
+for DNS names and private networks. FIPS/ISO-required mode
 restricts the hook to numeric loopback HTTP sidecars; see [FIPS](fips.md).
 
 With metrics enabled outside privacy mode, query

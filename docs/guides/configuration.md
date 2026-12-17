@@ -108,6 +108,9 @@ Important details:
 - Each file is bounded to 1 MiB of UTF-8 TOML. Directory mode allows at most
   256 eligible files across the top level and `conf.d` combined. Named-file
   mode permits the main file plus up to 256 sibling fragments.
+- A complete load is limited to 8 MiB of source bytes, including the main
+  file, fragments, comments, whitespace and settings later overridden.
+  [Snapshots](config-snapshots.md) have the same 8 MiB limit on serialized TOML.
 
 Unknown fields, incorrect types, duplicate TOML keys/tables and invalid final
 policies fail validation. A valid TOML file is not necessarily a valid Fluxheim

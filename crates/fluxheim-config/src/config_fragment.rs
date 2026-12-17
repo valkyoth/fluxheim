@@ -7,7 +7,7 @@ use crate::config_admin::AdminConfigFragment;
 use crate::config_cache::CacheConfigFragment;
 use crate::config_cache_purger::CachePurgerConfigFragment;
 use crate::config_compression::CompressionConfigFragment;
-use crate::config_loader::{read_regular_config_file_to_string, regular_visible_toml_file};
+use crate::config_loader::{read_config_fragment, regular_visible_toml_file};
 use crate::config_policy_fragment::{
     GeoIpFragment, HeadersFragment, LoggingFragment, MetricsFragment, TracingFragment, UdpFragment,
 };
@@ -60,13 +60,13 @@ pub(crate) struct ConfigFragment {
 }
 
 impl ConfigFragment {
-    pub(crate) fn load(path: &Path) -> Result<Self, ConfigLoadError> {
+    pub(crate) fn load(path: &Path, remaining: &mut u64) -> Result<Self, ConfigLoadError> {
         if !regular_visible_toml_file(path)? {
             return Err(ConfigLoadError::InvalidPath {
                 path: path.to_path_buf(),
             });
         }
-        let raw = read_regular_config_file_to_string(path)?;
+        let raw = read_config_fragment(path, remaining)?;
         toml::from_str(&raw).map_err(|source| ConfigLoadError::Parse {
             path: path.to_path_buf(),
             source,

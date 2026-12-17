@@ -16,6 +16,7 @@ fn config(overrides: &str) -> Config {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
         {overrides}
         [[vhosts]]
@@ -29,6 +30,59 @@ fn config(overrides: &str) -> Config {
 
 fn parse(source: &str) -> Config {
     super::parse_fixture(source).unwrap()
+}
+
+#[test]
+fn all_plugin_phases_require_integrity() {
+    let mut config = config("");
+    config.wasm.plugins[0].sha256 = None;
+    for phase in [
+        WasmPluginPhase::RequestHeaders,
+        WasmPluginPhase::ResponseHeaders,
+        WasmPluginPhase::CacheLookup,
+        WasmPluginPhase::CacheStore,
+        WasmPluginPhase::AccessDecision,
+        WasmPluginPhase::RouteDecision,
+    ] {
+        config.wasm.plugins[0].phases = vec![phase];
+        assert!(matches!(
+            config.validate(),
+            Err(crate::ConfigError::InvalidWasmPolicy {
+                field: "sha256",
+                ..
+            })
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_trust_applies_to_installed_files_roots_and_snapshots() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = super::super::TestDir::new("plugin-trust");
+    let mut config = config("");
+    let root = dir.child("modules");
+    let path = dir.child("modules/policy.wasm");
+    fs::create_dir(&root).unwrap();
+    fs::write(&path, b"fixture").unwrap();
+    config.wasm.plugin_roots = vec![root.clone()];
+    config.wasm.plugins[0].path = path.clone();
+    let snapshot = toml::to_string(&config).unwrap();
+    Config::load_snapshot_bytes(snapshot.as_bytes()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(Config::load_snapshot_bytes(snapshot.as_bytes()).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(config.validate().is_err());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&root, dir.child("original")).unwrap();
+    symlink(dir.child("original"), &root).unwrap();
+    assert!(config.validate().is_err());
+    fs::remove_file(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    symlink(dir.child("original/policy.wasm"), &path).unwrap();
+    assert!(config.validate().is_err());
 }
 
 #[path = "config_tests_wasm_examples.rs"]

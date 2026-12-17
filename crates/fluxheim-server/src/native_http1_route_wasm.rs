@@ -7,7 +7,7 @@ use fluxheim_wasm::{
     FluxWasmAdmissionController, FluxWasmCompiledModule, FluxWasmCompiledModuleIdentity,
     FluxWasmRuntime, ValidatedWasmPluginManifest, WasmAccessDecision, WasmAccessDeny,
     WasmExecutionError, WasmHostCallNamespace, WasmI32HostFunction, WasmPluginLoadError,
-    load_plugin_from_manifest,
+    load_plugin_from_manifest_with_opener,
 };
 
 use crate::native_http1_proxy_memory_cache::{
@@ -246,10 +246,11 @@ impl NativeWasmHookRegistry {
             .map_err(|_| NativeWasmRegistryError::Config)?;
         let mut plugins = HashMap::with_capacity(manifests.len());
         for manifest in manifests {
-            let loaded = load_plugin_from_manifest(
+            let loaded = load_plugin_from_manifest_with_opener(
                 manifest,
                 &config.wasm.plugin_roots,
                 config.wasm.allow_preview_abi,
+                fluxheim_config::fs_trust::open_regular_file,
             )?;
             let runtime = FluxWasmRuntime::new(loaded.manifest().limits())
                 .map_err(|_| NativeWasmRegistryError::Runtime)?;

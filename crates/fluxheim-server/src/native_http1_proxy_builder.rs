@@ -466,6 +466,9 @@ impl NativeHttp1Proxy {
         #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
         {
             native.mirror = NativeTrafficMirror::from_config(&proxy.mirror);
+            if proxy.mirror.enabled && native.mirror.is_none() {
+                return Err(NativeHttp1ProxyConfigError::TrafficMirror);
+            }
         }
         #[cfg(feature = "auth-request")]
         {

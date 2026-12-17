@@ -37,8 +37,11 @@ Add `acme-client` if that source build should also obtain certificates.
 `privacy-mode` and `geoip` are incompatible. Enabling GeoIP in a binary built
 without it is a configuration error, not an ignored option.
 
-Database loading has Unix ownership/mode checks on Linux/macOS and native
-ACL/reparse-point checks on Windows. The live example evidence at the end of
+Install the databases before enabling GeoIP. Configuration and snapshot
+validation check each file and its parents. The runtime repeats the trust
+checks and reads from the verified file handle. In containers, use a direct
+read-only mount on a supported filesystem, not the image's OverlayFS layer.
+The live example evidence at the end of
 this page is Linux evidence, not a new native macOS/Windows qualification.
 
 ## First Working Configuration

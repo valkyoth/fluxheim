@@ -22,6 +22,14 @@ use config_loader_trust::{
 
 pub const MAX_CONFIG_DIRECTORY_FILES: usize = 256;
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_CONFIG_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn config_budget_exceeded() -> ConfigLoadError {
+    ConfigLoadError::Read(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "configuration exceeds the aggregate 8 MiB limit",
+    ))
+}
 
 #[derive(Debug)]
 pub enum ConfigLoadError {
@@ -180,6 +188,14 @@ pub fn regular_visible_toml_file(path: &Path) -> Result<bool, ConfigLoadError> {
 }
 
 pub fn read_regular_config_file_to_string(path: &Path) -> Result<String, ConfigLoadError> {
+    let mut remaining = MAX_CONFIG_FILE_BYTES;
+    read_config_fragment(path, &mut remaining)
+}
+
+pub(crate) fn read_config_fragment(
+    path: &Path,
+    remaining: &mut u64,
+) -> Result<String, ConfigLoadError> {
     ensure_trusted_config_path(path)?;
     let path_metadata = fs::symlink_metadata(path).map_err(ConfigLoadError::Read)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
@@ -209,9 +225,14 @@ pub fn read_regular_config_file_to_string(path: &Path) -> Result<String, ConfigL
         )));
     }
 
+    if opened_metadata.len() > *remaining {
+        return Err(config_budget_exceeded());
+    }
     let opened_state = ConfigFileState::from_metadata(&opened_metadata);
     let mut contents = String::new();
-    let mut limited = file.by_ref().take(MAX_CONFIG_FILE_BYTES.saturating_add(1));
+    let mut limited = file
+        .by_ref()
+        .take(MAX_CONFIG_FILE_BYTES.min(*remaining).saturating_add(1));
     limited
         .read_to_string(&mut contents)
         .map_err(ConfigLoadError::Read)?;
@@ -225,6 +246,9 @@ pub fn read_regular_config_file_to_string(path: &Path) -> Result<String, ConfigL
             ),
         )));
     }
+    *remaining = remaining
+        .checked_sub(contents.len() as u64)
+        .ok_or_else(config_budget_exceeded)?;
     let final_state =
         ConfigFileState::from_metadata(&file.metadata().map_err(ConfigLoadError::Read)?);
     if final_state != opened_state {

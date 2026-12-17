@@ -4,25 +4,30 @@ use super::{Config, ConfigError};
 #[path = "config_tests_wasm_contract.rs"]
 mod contract;
 
-// Validation fixtures use Unix absolute examples. Supply the native drive on
-// Windows without changing relative inputs, component depth or containment.
+// The documented deployment directories may belong to a real service account.
+// Keep the fixture tree independent of the host's installations.
 fn parse_fixture(source: &str) -> Result<Config, toml::de::Error> {
-    let config: Config = toml::from_str(source)?;
-    #[cfg(windows)]
-    let config = {
-        let mut config = config;
+    let mut config: Config = toml::from_str(source)?;
+    {
+        let root = super::portable_test_path(fluxheim_common::test_support::test_root());
         let wasm = &mut config.wasm;
         for path in wasm
             .plugin_roots
             .iter_mut()
             .chain(wasm.plugins.iter_mut().map(|p| &mut p.path))
         {
+            if let Ok(relative) = path
+                .strip_prefix("/srv/fluxheim")
+                .or_else(|_| path.strip_prefix("/etc/fluxheim"))
+            {
+                *path = root.join(relative);
+            }
+            #[cfg(windows)]
             if path.has_root() && !path.is_absolute() {
                 *path = std::path::Path::new("C:").join(&*path);
             }
         }
-        config
-    };
+    }
     Ok(config)
 }
 
@@ -41,6 +46,7 @@ fn base_wasm_config(extra: &str) -> Config {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers", "response-headers"]
 
         [[wasm.plugins]]
@@ -209,16 +215,19 @@ fn wasm_registry_orders_attachments_by_priority_then_declaration_order() {
         [[wasm.plugins]]
         name = "third"
         path = "/srv/fluxheim/plugins/third.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[wasm.plugins]]
         name = "first"
         path = "/srv/fluxheim/plugins/first.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[wasm.plugins]]
         name = "second"
         path = "/srv/fluxheim/plugins/second.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[wasm.attachments]]
@@ -274,7 +283,7 @@ fn wasm_registry_builds_loader_manifests_with_defaults() {
 
     assert_eq!(manifests.len(), 2);
     assert_eq!(manifests[0].name, "headers");
-    assert_eq!(manifests[0].expected_sha256, None);
+    assert_eq!(manifests[0].expected_sha256, Some("a".repeat(64)));
     assert_eq!(
         manifests[0].abi,
         fluxheim_wasm::WasmPluginAbi::FluxheimPolicyV1
@@ -694,6 +703,7 @@ fn wasm_registry_rejects_plugin_outside_roots() {
         [[wasm.plugins]]
         name = "headers"
         path = "/opt/other/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -725,6 +735,7 @@ fn wasm_registry_rejects_broad_plugin_roots() {
         [[wasm.plugins]]
         name = "headers"
         path = "/etc/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -796,6 +807,7 @@ fn wasm_registry_rejects_invalid_admission_budget() {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -831,6 +843,7 @@ fn wasm_registry_rejects_invalid_total_admission_budget() {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -896,6 +909,7 @@ fn wasm_registry_rejects_execution_budgets_above_runtime_ceiling() {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -929,6 +943,7 @@ fn wasm_registry_rejects_execution_budgets_above_runtime_ceiling() {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]
@@ -994,6 +1009,7 @@ fn wasm_registry_requires_enabled_flag_for_plugins() {
         [[wasm.plugins]]
         name = "headers"
         path = "/srv/fluxheim/plugins/headers.wasm"
+        sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         phases = ["request-headers"]
 
         [[vhosts]]

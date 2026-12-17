@@ -91,7 +91,7 @@ impl TrafficMirrorConfig {
         }
     }
 
-    pub(crate) fn validate(&self, scope: &'static str) -> Result<(), ConfigError> {
+    pub fn validate(&self, scope: &'static str) -> Result<(), ConfigError> {
         if !self.enabled {
             return Ok(());
         }
@@ -113,6 +113,14 @@ impl TrafficMirrorConfig {
                 reason: "enabled traffic mirroring requires base_url",
             });
         };
+        if !base_url.starts_with("https://")
+            && !crate::config_http::fips_allowed_local_mirror_endpoint(base_url)
+        {
+            return Err(ConfigError::InvalidProxyUpstreamPolicy {
+                field: scope,
+                reason: "traffic mirroring requires HTTPS except on numeric loopback",
+            });
+        }
         if !valid_http_base_url(base_url) {
             return Err(ConfigError::InvalidProxyUpstreamPolicy {
                 field: scope,

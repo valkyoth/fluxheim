@@ -45,7 +45,7 @@ impl std::fmt::Display for NativeHttp1ProxyConfigError {
                 formatter.write_str("native HTTP/1 proxy upstream receive buffer size is too large")
             }
             Self::TrafficMirror => formatter.write_str(
-                "native HTTP/1 proxy traffic mirroring requires the traffic-mirror feature and a non-privacy build",
+                "native HTTP/1 proxy traffic mirroring requires the traffic-mirror feature, a non-privacy build and a valid HTTPS or loopback endpoint",
             ),
             Self::AuthRequest => formatter.write_str(
                 "native HTTP/1 proxy auth subrequests require the auth-request feature and a configured endpoint",

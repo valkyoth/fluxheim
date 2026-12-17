@@ -235,7 +235,7 @@ fn conf_d_wasm_defaults_can_be_reset_to_stock_values() {
 
             [wasm]
             enabled = true
-            plugin_roots = ["/srv/fluxheim/plugins"]
+            plugin_roots = ["plugins"]
 
             [wasm.default_limits]
             max_module_bytes = "2MiB"

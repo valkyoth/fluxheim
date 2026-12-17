@@ -34,8 +34,8 @@ or trailing dots. See [loader behavior](wasm-policy-abi.md#loader-and-execution-
 | Field in `[[wasm.plugins]]` | Default | Meaning / constraints |
 | --- | --- | --- |
 | `name` | Required | Unique registry name, 1..64 bytes; ASCII letters, digits, `-`, `_`, `.` |
-| `path` | Required | Compiled module under an approved root, not a WAT source file |
-| `sha256` | Absent | Exactly 64 hexadecimal characters when supplied; required for access-decision, route-decision and cache-store; recommended for every module |
+| `path` | Required | Trusted regular file under an approved root, containing a compiled module, not WAT source |
+| `sha256` | Required | Exactly 64 hexadecimal characters matching the loaded module bytes, for every phase |
 | `abi` | `fluxheim-policy-v1` | Native policy, `proxy-wasm-preview` or `wasi-preview` |
 | `host_call_namespace` | `fluxheim-policy-v1` | Must match the selected ABI; this TOML value is not the native import module's underscore spelling |
 | `wasi` | Both grants false | Explicit preview capabilities below; grants rejected on other ABIs |

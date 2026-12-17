@@ -2057,7 +2057,7 @@ struct WasmRouteFixture {
 
 impl WasmRouteFixture {
     fn new(plugins: &[(&str, WasmPluginBody)]) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
         let root = directory.path().join("plugins");
         fs::create_dir(&root).unwrap();
         let plugins = plugins

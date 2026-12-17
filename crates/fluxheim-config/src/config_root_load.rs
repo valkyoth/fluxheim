@@ -4,7 +4,8 @@ use std::path::Path;
 use crate::config::{Config, ConfigError, ValidationScope};
 use crate::config_fragment::ConfigFragment;
 use crate::config_loader::{
-    ConfigLoadError, canonical_config_source, config_directory_files, toml_files,
+    ConfigLoadError, MAX_CONFIG_TOTAL_BYTES, canonical_config_source, config_budget_exceeded,
+    config_directory_files, toml_files,
 };
 
 impl Config {
@@ -24,6 +25,9 @@ impl Config {
     }
 
     pub fn load_snapshot_bytes(bytes: &[u8]) -> Result<Self, ConfigLoadError> {
+        if bytes.len() as u64 > MAX_CONFIG_TOTAL_BYTES {
+            return Err(config_budget_exceeded());
+        }
         let text = std::str::from_utf8(bytes).map_err(|error| {
             ConfigLoadError::Read(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
@@ -65,7 +69,8 @@ impl Config {
     }
 
     fn load_file(path: &Path) -> Result<Self, ConfigLoadError> {
-        let mut fragment = ConfigFragment::load(path)?;
+        let mut remaining = MAX_CONFIG_TOTAL_BYTES;
+        let mut fragment = ConfigFragment::load(path, &mut remaining)?;
         let include_conf_d = fragment.include_conf_d;
         let parent = path.parent().map(relative_resolution_base);
         if let Some(parent) = parent {
@@ -75,17 +80,18 @@ impl Config {
         let mut config = Self::default();
         config.merge(fragment)?;
         if include_conf_d && let Some(parent) = parent {
-            config.merge_conf_d(parent)?;
+            config.merge_conf_d(parent, &mut remaining)?;
         }
         Ok(config)
     }
 
     fn load_dir(path: &Path) -> Result<Self, ConfigLoadError> {
         let files = config_directory_files(path)?;
+        let mut remaining = MAX_CONFIG_TOTAL_BYTES;
 
         let mut config = Self::default();
         for file in files {
-            let mut fragment = ConfigFragment::load(&file)?;
+            let mut fragment = ConfigFragment::load(&file, &mut remaining)?;
             if let Some(parent) = file.parent() {
                 fragment.resolve_relative_paths(relative_resolution_base(parent));
             }
@@ -95,7 +101,11 @@ impl Config {
         Ok(config)
     }
 
-    fn merge_conf_d(&mut self, base_dir: &Path) -> Result<(), ConfigLoadError> {
+    fn merge_conf_d(
+        &mut self,
+        base_dir: &Path,
+        remaining: &mut u64,
+    ) -> Result<(), ConfigLoadError> {
         let conf_dir = base_dir.join("conf.d");
         if !conf_dir.try_exists().map_err(ConfigLoadError::Read)? {
             return Ok(());
@@ -109,7 +119,7 @@ impl Config {
         let mut files = toml_files(&conf_dir)?;
         files.sort();
         for file in files {
-            let mut fragment = ConfigFragment::load(&file)?;
+            let mut fragment = ConfigFragment::load(&file, remaining)?;
             if let Some(parent) = file.parent() {
                 fragment.resolve_relative_paths(relative_resolution_base(parent));
             }

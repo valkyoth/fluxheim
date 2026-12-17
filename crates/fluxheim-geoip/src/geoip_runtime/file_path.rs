@@ -2,9 +2,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-pub(super) const O_NOFOLLOW: i32 = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
-
 pub(super) fn path_contains_symlink(path: &Path) -> io::Result<bool> {
     let mut current = PathBuf::new();
     for component in path.components() {

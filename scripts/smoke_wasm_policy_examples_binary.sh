@@ -408,7 +408,7 @@ if os.name == "posix":
         if result.returncode == 0:
             raise RuntimeError("invalid plugin startup unexpectedly succeeded")
         with log.open("rb") as output:
-            if b"native route wasm hook configuration error" not in output.read(16384):
+            if b"invalid config: wasm.plugins.path" not in output.read(16384):
                 raise RuntimeError("startup did not report the expected plugin rejection")
     finally:
         plugin.unlink(missing_ok=True)

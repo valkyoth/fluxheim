@@ -19,7 +19,8 @@ pub use file_windows::windows_plugin_disk_path;
 pub use manifest::{
     LoadedWasmPlugin, ValidatedWasmPluginManifest, WasmHostCallNamespace, WasmManifestError,
     WasmPluginAbi, WasmPluginFailMode, WasmPluginLoadError, WasmPluginManifest, WasmPluginPhase,
-    WasmWasiCapabilities, load_plugin_from_manifest, validate_plugin_manifest,
+    WasmWasiCapabilities, load_plugin_from_manifest, load_plugin_from_manifest_with_opener,
+    validate_plugin_manifest,
 };
 pub use policy::{
     WasmAccessChainDecision, WasmAccessDecision, WasmAccessDeny, combine_access_decisions,

@@ -5,7 +5,7 @@ use std::future::Future;
 use std::task::Poll;
 
 fn fixture(source: &str) -> (tempfile::TempDir, Config) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let root = directory.path().canonicalize().unwrap();
     let bytes = wat::parse_str(source).unwrap();
     let path = root.join("policy.wasm");
@@ -52,6 +52,33 @@ fn fixture(source: &str) -> (tempfile::TempDir, Config) {
         }),
     }];
     (directory, config)
+}
+
+#[test]
+fn registry_rechecks_pins_and_file_trust_without_config_validation() {
+    let (_directory, mut config) =
+        fixture(r#"(module (func (export "fluxheim_request_headers") (result i32) i32.const 0))"#);
+    config.wasm.plugins[0].phases = vec![WasmPluginPhase::RequestHeaders];
+    config.wasm.attachments[0].phases = vec![WasmPluginPhase::RequestHeaders];
+    let pin = config.wasm.plugins[0].sha256.take();
+    assert!(NativeWasmHookRegistry::from_config(&config).is_err());
+    config.wasm.plugins[0].sha256 = pin;
+    assert!(
+        NativeWasmHookRegistry::from_config(&config)
+            .unwrap()
+            .is_some()
+    );
+
+    let path = &config.wasm.plugins[0].path;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)).unwrap();
+        assert!(NativeWasmHookRegistry::from_config(&config).is_err());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(path, wat::parse_str("(module)").unwrap()).unwrap();
+    assert!(NativeWasmHookRegistry::from_config(&config).is_err());
 }
 
 async fn decision(config: &Config) -> NativeWasmAccessOutcome {

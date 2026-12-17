@@ -329,16 +329,15 @@ impl WasmPluginConfig {
     fn validate(&self, allow_preview_abi: bool) -> Result<(), ConfigError> {
         validate_wasm_plugin_name("wasm.plugins.name", &self.name)?;
         validate_wasm_path("wasm.plugins.path", &self.path)?;
-        if let Some(sha256) = &self.sha256 {
-            validate_wasm_sha256(sha256)?;
-        }
-        if self.sha256.is_none() && wasm_phases_include_security_decision(&self.phases) {
-            return Err(ConfigError::InvalidWasmPolicy {
+        let sha256 = self
+            .sha256
+            .as_deref()
+            .ok_or_else(|| ConfigError::InvalidWasmPolicy {
                 scope: format!("wasm plugin {:?}", self.name),
                 field: "sha256",
-                reason: "security decision phases require a pinned sha256 digest",
-            });
-        }
+                reason: "every plugin requires a pinned sha256 digest",
+            })?;
+        validate_wasm_sha256(sha256)?;
         if self.abi.is_preview() && !allow_preview_abi {
             return Err(ConfigError::InvalidWasmPolicy {
                 scope: format!("wasm plugin {:?}", self.name),
@@ -920,7 +919,7 @@ fn validate_wasm_plugin_path_under_roots(
 ) -> Result<(), ConfigError> {
     if plugin_roots
         .iter()
-        .any(|root| plugin.path.starts_with(root.as_path()))
+        .any(|root| plugin.path != *root && plugin.path.starts_with(root.as_path()))
     {
         Ok(())
     } else {
@@ -951,6 +950,31 @@ fn validate_wasm_path(field: &'static str, path: &Path) -> Result<(), ConfigErro
             field,
             reason: "use a drive-based plugin path without devices or alternate streams",
         });
+    }
+    crate::config_path::validate_path(field, Some(path))?;
+    if crate::fs_trust::existing_path_or_parent_has_insecure_write_permissions(path)
+        .map_err(|error| crate::config_path::path_inspection_failed(field, path, error))?
+    {
+        return Err(ConfigError::UnsafePath {
+            field: field.to_owned(),
+            path: path.to_owned(),
+        });
+    }
+    // Allow configuration templates before deployment, but validate any
+    // installed file through the same trusted opener used on activation.
+    if path
+        .try_exists()
+        .map_err(|error| crate::config_path::path_inspection_failed(field, path, error))?
+    {
+        if field == "wasm.plugins.path" {
+            crate::fs_trust::open_regular_file(path)
+                .map_err(|error| crate::config_path::path_inspection_failed(field, path, error))?;
+        } else if !path.is_dir() {
+            return Err(ConfigError::UnsafePath {
+                field: field.to_owned(),
+                path: path.to_owned(),
+            });
+        }
     }
     Ok(())
 }
@@ -997,17 +1021,6 @@ fn validate_wasm_phases(phases: &[WasmPluginPhase], scope: &str) -> Result<(), C
         }
     }
     Ok(())
-}
-
-fn wasm_phases_include_security_decision(phases: &[WasmPluginPhase]) -> bool {
-    phases.iter().any(|phase| {
-        matches!(
-            phase,
-            WasmPluginPhase::AccessDecision
-                | WasmPluginPhase::RouteDecision
-                | WasmPluginPhase::CacheStore
-        )
-    })
 }
 
 fn validate_wasm_fail_mode(

@@ -121,8 +121,10 @@ not proof of every protocol or native platform.
 
 Do not use a broad plugin root such as `/` or `/etc`. Roots must be absolute,
 scoped directories with at least three normal path components. Paths cannot
-contain parent traversal components. Runtime loading checks path components
-for links/reparse points, opens a regular file and bounds the bytes read.
+contain parent traversal components. Configuration validation checks existing
+paths for unsafe ownership, writes and links. A template can name a module
+not yet installed. Runtime loading requires the file, checks the path again
+and verifies the SHA-256 of the exact bytes read from the trusted handle.
 Use real directories rather than symlink-based release pointers.
 
 These path checks are not a substitute for ownership and ACL controls.
@@ -357,15 +359,15 @@ Wasm is not a process boundary against a compromised engine or host callback.
 
 ## Failure Policy
 
-`access-decision`, `route-decision` and `cache-store` require both
-`sha256` and `fail_mode = "fail-closed"`. Header hooks and cache lookup
+Every plugin requires `sha256` regardless of phase or cache settings.
+`access-decision`, `route-decision` and `cache-store` also require
+`fail_mode = "fail-closed"`. Header hooks and cache lookup
 permit fail-open configuration; use it only when missing the policy is
 acceptable. If a lookup hook is used to deny access, fail-open is inappropriate
 even though configuration permits it.
 
-When caching and Wasm are both enabled, runtime router construction additionally
-requires a valid `sha256` pin for every configured plugin, including header and
-lookup hooks. These pins participate in the proxy cache representation identity:
+When caching and Wasm are both enabled, these pins participate in the proxy
+cache representation identity:
 changing code must not silently reuse entries produced under an older policy.
 Changing a pin on a live disk root requires a fresh root or controlled restart,
 as described in [cache recovery](cache-recovery.md).
@@ -427,8 +429,13 @@ too. For Podman on SELinux, a dedicated mount might be:
 
 ```yaml
 volumes:
-  - /srv/fluxheim/plugins:/etc/fluxheim/plugins:ro,Z
+  - /srv/fluxheim/plugins:/fh-plugins:ro,Z
 ```
+
+Place modules under `policy/live/` inside the host directory, set
+`wasm.plugin_roots = ["/fh-plugins/policy/live"]` and update each plugin path.
+Mount configuration separately at `/fh-control`. Avoid image-layer ancestors
+such as `/etc` on OverlayFS: Fluxheim requires trusted filesystem metadata.
 
 Do not relabel a directory shared by other unrelated containers without
 planning its SELinux policy. A read-only mount protects against container
@@ -436,8 +443,7 @@ writes, **not host-side replacement**. The host directory must remain trusted.
 An attacker able to edit both the module and its configured digest can replace
 the policy despite pinning.
 
-Alternatively, bake reviewed modules and non-secret configuration into a
-derivative image. Pin the base image and deployed image by digest, retain the
+Pin the deployed image by digest, retain the
 non-root service identity and use a read-only root filesystem where possible.
 Keep keys, tokens and ACME credentials outside the image. Image digests and
 module checksums complement deployment trust; they are not plugin correctness

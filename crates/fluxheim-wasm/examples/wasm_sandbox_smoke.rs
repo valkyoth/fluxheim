@@ -43,7 +43,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = WasmPluginManifest {
         name: "smoke-decision".to_owned(),
         path: plugin.clone(),
-        expected_sha256: None,
+        expected_sha256: Some(
+            load_plugin_file(&plugin, std::slice::from_ref(&root), limits)?
+                .sha256_hex()
+                .to_owned(),
+        ),
         abi: WasmPluginAbi::FluxheimPolicyV1,
         host_call_namespace: WasmHostCallNamespace::FluxheimPolicyV1,
         wasi_capabilities: Default::default(),

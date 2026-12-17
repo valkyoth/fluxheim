@@ -137,6 +137,14 @@ impl AuthRequestConfig {
                 reason: "url must be an absolute http:// or https:// URL without userinfo, query, fragment, control characters, or an empty path",
             });
         }
+        if !url.starts_with("https://")
+            && !crate::config_http::fips_allowed_local_auth_request_endpoint(url)
+        {
+            return Err(ConfigError::InvalidProxyUpstreamPolicy {
+                field: scope,
+                reason: "auth_request requires HTTPS except on numeric loopback",
+            });
+        }
         validate_config_list_len(
             format!("{scope}.forward_headers"),
             self.forward_headers.len(),

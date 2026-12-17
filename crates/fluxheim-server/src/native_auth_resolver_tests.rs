@@ -179,13 +179,16 @@ async fn auth_dns_agent_uses_bounded_resolver_and_preserves_hostname() {
     let port = listener.local_addr().unwrap().port();
     let mut auth = NativeAuthRequest::from_config(&fluxheim_config::AuthRequestConfig {
         enabled: true,
-        url: Some(format!("http://localhost:{port}/auth")),
+        url: Some(format!("https://localhost:{port}/auth")),
         connect_timeout_secs: 2,
         read_timeout_secs: 2,
         ..Default::default()
     })
     .unwrap();
     assert!(std::ptr::eq(auth.resolver.global, &AUTH_DNS_SLOTS));
+    // Exercise the HTTP agent against the plaintext fixture below config
+    // validation. Hostname-based HTTP is not an allowed deployment policy.
+    auth.url = format!("http://localhost:{port}/auth");
     auth.resolver.global = &SLOTS;
     let fetch = |auth: NativeAuthRequest| {
         tokio::task::spawn_blocking(move || {

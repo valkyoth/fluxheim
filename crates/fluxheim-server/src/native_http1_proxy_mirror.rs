@@ -40,6 +40,7 @@ impl NativeTrafficMirror {
         if !config.enabled {
             return None;
         }
+        config.validate("proxy.mirror").ok()?;
         Some(Self {
             base_url: config.base_url.clone()?,
             sample_per_mille: config.sample_per_mille,

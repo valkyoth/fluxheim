@@ -5,7 +5,15 @@ const GEOIP_GUIDE_BASE: &str = include_str!("../../../examples/geoip/local.toml"
 fn guide_config(source: &str) -> (Config, TestDir) {
     let mut config: Config = toml::from_str(source).unwrap();
     let root = prepare_guide_process_paths(&mut config);
+    stage_databases(&mut config, &root);
     (config, root)
+}
+
+fn stage_databases(config: &mut Config, root: &TestDir) {
+    for (index, db) in config.geoip.databases.iter_mut().enumerate() {
+        db.path = root.child(&format!("db-{index}.mmdb"));
+        fs::write(&db.path, b"config checks file trust, not the MMDB format").unwrap();
+    }
 }
 
 #[test]
@@ -37,6 +45,7 @@ fn geoip_guide_fragments_validate_with_the_complete_base() {
     let databases: toml::Value =
         toml::from_str(include_str!("../../../examples/geoip/two-databases.toml")).unwrap();
     config.geoip = databases["geoip"].clone().try_into().unwrap();
+    stage_databases(&mut config, &_root);
     config.validate().unwrap();
     config.geoip.fallback_enabled = false;
     config.validate().unwrap();
@@ -93,7 +102,7 @@ fn geoip_guide_rejects_invalid_policy_values_and_database_counts() {
 #[cfg(all(feature = "geoip", not(feature = "privacy-mode")))]
 #[test]
 fn geoip_config_accepts_local_mmdb_providers() {
-    let config: Config = toml::from_str(
+    let mut config: Config = toml::from_str(
         r#"
             [geoip]
             enabled = true
@@ -110,7 +119,39 @@ fn geoip_config_accepts_local_mmdb_providers() {
     )
     .unwrap();
 
+    let root = TestDir::new("geoip-providers");
+    stage_databases(&mut config, &root);
     config.validate().unwrap();
+}
+
+#[cfg(all(feature = "geoip", not(feature = "privacy-mode")))]
+#[test]
+fn geoip_requires_a_trusted_regular_database_on_load_and_reload() {
+    let (mut config, root) = guide_config(GEOIP_GUIDE_BASE);
+    let path = config.geoip.databases[0].path.clone();
+    let snapshot = toml::to_string(&config).unwrap();
+    Config::load_snapshot_bytes(snapshot.as_bytes()).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(Config::load_snapshot_bytes(snapshot.as_bytes()).is_err());
+    config.geoip.databases[0].path = root.path().to_owned();
+    assert!(config.validate().is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let parent = root.child("provider");
+        fs::create_dir(&parent).unwrap();
+        let db = root.child("provider/db.mmdb");
+        fs::write(&db, b"fixture").unwrap();
+        symlink(&db, &path).unwrap();
+        assert!(Config::load_snapshot_bytes(snapshot.as_bytes()).is_err());
+        config.geoip.databases[0].path = db.clone();
+        config.validate().unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(config.validate().is_err());
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(config.validate().is_err());
+    }
 }
 
 #[cfg(all(feature = "geoip", feature = "privacy-mode"))]

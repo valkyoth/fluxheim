@@ -3,9 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::{
-    FLUXHEIM_WASM_ABI_VERSION, WasmPluginError, WasmPluginFile, WasmSandboxLimits, load_plugin_file,
-};
+use crate::{FLUXHEIM_WASM_ABI_VERSION, WasmPluginError, WasmPluginFile, WasmSandboxLimits};
 
 pub const MAX_PLUGIN_NAME_BYTES: usize = 64;
 pub const MAX_PLUGIN_PHASES: usize = 16;
@@ -82,7 +80,7 @@ pub struct WasmPluginManifest {
 pub struct ValidatedWasmPluginManifest {
     name: String,
     path: PathBuf,
-    expected_sha256: Option<String>,
+    expected_sha256: String,
     abi: WasmPluginAbi,
     host_call_namespace: WasmHostCallNamespace,
     wasi_capabilities: WasmWasiCapabilities,
@@ -116,8 +114,8 @@ impl ValidatedWasmPluginManifest {
         &self.path
     }
 
-    pub fn expected_sha256(&self) -> Option<&str> {
-        self.expected_sha256.as_deref()
+    pub fn expected_sha256(&self) -> &str {
+        &self.expected_sha256
     }
 
     pub fn abi(&self) -> WasmPluginAbi {
@@ -159,7 +157,7 @@ pub enum WasmManifestError {
     NonNormalPath { path: PathBuf },
     #[error("wasm plugin expected SHA-256 digest must be 64 lowercase hex characters")]
     InvalidExpectedSha256,
-    #[error("wasm security decision phases require an expected SHA-256 digest")]
+    #[error("every wasm plugin requires an expected SHA-256 digest")]
     MissingExpectedSha256,
     #[error("wasm plugin must declare at least one phase")]
     EmptyPhases,
@@ -223,14 +221,14 @@ pub fn validate_plugin_manifest(
         return Err(WasmManifestError::WasiCapabilitiesWithoutWasiAbi { abi: manifest.abi });
     }
     validate_fail_mode(manifest.fail_mode, &manifest.phases)?;
-    if manifest.expected_sha256.is_none() && phases_require_digest(&manifest.phases) {
-        return Err(WasmManifestError::MissingExpectedSha256);
-    }
+    let expected_sha256 = manifest
+        .expected_sha256
+        .ok_or(WasmManifestError::MissingExpectedSha256)?;
 
     Ok(ValidatedWasmPluginManifest {
         name: manifest.name,
         path: manifest.path,
-        expected_sha256: manifest.expected_sha256,
+        expected_sha256,
         abi: manifest.abi,
         host_call_namespace: manifest.host_call_namespace,
         wasi_capabilities: manifest.wasi_capabilities,
@@ -280,11 +278,31 @@ pub fn load_plugin_from_manifest(
     approved_roots: &[PathBuf],
     allow_preview_abi: bool,
 ) -> Result<LoadedWasmPlugin, WasmPluginLoadError> {
+    load_plugin_from_manifest_with_opener(
+        manifest,
+        approved_roots,
+        allow_preview_abi,
+        crate::file::open_module,
+    )
+}
+
+/// Use the host's trusted file opener. The checked descriptor supplies both
+/// the digest and the bytes retained for compilation; no pathname is reopened.
+pub fn load_plugin_from_manifest_with_opener(
+    manifest: WasmPluginManifest,
+    approved_roots: &[PathBuf],
+    allow_preview_abi: bool,
+    open: fn(&Path) -> std::io::Result<std::fs::File>,
+) -> Result<LoadedWasmPlugin, WasmPluginLoadError> {
     let manifest = validate_plugin_manifest(manifest, allow_preview_abi)?;
-    let file = load_plugin_file(manifest.path(), approved_roots, manifest.limits())?;
-    if let Some(expected) = manifest.expected_sha256()
-        && !file.sha256_hex().eq_ignore_ascii_case(expected)
-    {
+    let file = crate::file::load_plugin_file_with_opener(
+        manifest.path(),
+        approved_roots,
+        manifest.limits(),
+        open,
+    )?;
+    let expected = manifest.expected_sha256();
+    if !file.sha256_hex().eq_ignore_ascii_case(expected) {
         return Err(WasmPluginLoadError::DigestMismatch {
             path: manifest.path().to_path_buf(),
             expected: expected.to_owned(),
@@ -394,17 +412,6 @@ fn validate_fail_mode(
     Ok(())
 }
 
-fn phases_require_digest(phases: &[WasmPluginPhase]) -> bool {
-    phases.iter().any(|phase| {
-        matches!(
-            phase,
-            WasmPluginPhase::AccessDecision
-                | WasmPluginPhase::RouteDecision
-                | WasmPluginPhase::CacheStore
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,7 +433,9 @@ mod tests {
         WasmPluginManifest {
             name: "security-headers".to_owned(),
             path: absolute_plugin_path(),
-            expected_sha256: None,
+            expected_sha256: Some(
+                "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476".into(),
+            ),
             abi: WasmPluginAbi::FluxheimPolicyV1,
             host_call_namespace: WasmHostCallNamespace::FluxheimPolicyV1,
             wasi_capabilities: WasmWasiCapabilities::default(),
@@ -642,13 +651,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_digest_for_security_decision_phases() {
+    fn rejects_missing_digest_for_every_phase() {
         for phase in [
+            WasmPluginPhase::RequestHeaders,
+            WasmPluginPhase::ResponseHeaders,
+            WasmPluginPhase::CacheLookup,
             WasmPluginPhase::AccessDecision,
             WasmPluginPhase::RouteDecision,
             WasmPluginPhase::CacheStore,
         ] {
             let mut manifest = valid_manifest();
+            manifest.expected_sha256 = None;
             manifest.phases = vec![phase];
 
             let error = validate_plugin_manifest(manifest, false).unwrap_err();
@@ -661,6 +674,7 @@ mod tests {
     fn loader_rejects_missing_digest_for_security_decision_phase() {
         let directory = tempfile::tempdir().unwrap();
         let mut manifest = valid_manifest();
+        manifest.expected_sha256 = None;
         manifest.path = write_plugin(&directory);
         manifest.phases = vec![WasmPluginPhase::AccessDecision];
 

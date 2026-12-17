@@ -291,7 +291,9 @@ Symlinked store roots, pointer, config, metadata, or `configs` paths are
 rejected so a rollback cannot be redirected to an operator-unapproved file.
 Atomic writes also require an already validated real parent directory and will
 not replace a symlinked destination. Snapshot reads are bounded: `current` is
-limited to 4 KiB and snapshot TOML/metadata reads are limited to 16 MiB.
+limited to 4 KiB. Snapshot TOML is limited to 8 MiB and metadata to 16 KiB.
+Before upgrading, regenerate any larger snapshots from a reduced configuration,
+including any snapshots you intend to use for rollback.
 Snapshot stores are limited to 1024 snapshots. Listing and doctor report corrupt
 entries individually instead of hiding healthy snapshots behind one malformed
 metadata file.
@@ -308,7 +310,7 @@ restrictive umask such as `0077` or `0027` as defense in depth for any future
 state files. Non-Unix deployments should additionally use platform ACLs to
 grant access only to the Fluxheim service identity.
 
-Snapshot configuration writes are capped at the same 16 MiB limit enforced by
+Snapshot configuration writes are capped at the same 8 MiB limit enforced by
 all readers before a generation is allocated or any transaction file is
 published. Persisted self-healing state has a separate 64 KiB envelope; its
 operator-facing impact and rollback diagnostics are individually limited to

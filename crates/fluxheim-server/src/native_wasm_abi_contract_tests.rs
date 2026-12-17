@@ -39,7 +39,7 @@ impl NativeWasmHooks {
 #[tokio::test]
 async fn access_union_preserves_attachment_order_and_deduplicates_shared_hooks() {
     use sha2::{Digest, Sha256};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let root = directory.path().canonicalize().unwrap();
     let bytes = wat::parse_str(
         "(module (func (export \"fluxheim_access_decision\") (result i32) i32.const 1))",

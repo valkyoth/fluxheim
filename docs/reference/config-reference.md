@@ -2406,6 +2406,7 @@ accidentally.
 proxy requests, including HTTP/1 WebSocket handshakes. See the
 [authorization guide](../guides/external-authorization.md) for identity-header
 handling and pre-auth identity removal.
+Use HTTPS for `url` unless the host is exactly `127.0.0.1` or `[::1]`.
 When enabled, Fluxheim sends a bounded `GET` subrequest to `url`
 before forwarding the real request. Only headers listed in `forward_headers`
 are forwarded to the auth endpoint. For common request-context headers,
@@ -2467,6 +2468,7 @@ unusable pages fall back to the built-in error. See the
 
 `[proxy.mirror]` is an opt-in traffic shadowing hook available in binaries
 built with the `traffic-mirror` feature. See the [mirroring guide](../guides/traffic-mirroring.md).
+Use HTTPS for `base_url` unless the host is exactly `127.0.0.1` or `[::1]`.
 The selector accepts GET, HEAD, OPTIONS or TRACE and appends the current proxy
 target to `base_url` only for bodyless requests. Nonempty bodies, transfer
 coding or trailers skip the shadow; a single `Content-Length: 0` is eligible.

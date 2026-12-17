@@ -38,6 +38,36 @@ use super::downstream_get;
 ))]
 use super::{proxy_listener_for, upstream};
 
+#[cfg(feature = "auth-request")]
+#[test]
+fn auth_rejects_remote_plaintext_without_config_validation() {
+    let mut proxy = fluxheim_config::ProxyConfig {
+        upstream: Some("127.0.0.1:8080".into()),
+        ..Default::default()
+    };
+    proxy.auth_request.enabled = true;
+    proxy.auth_request.url = Some("http://auth.example.test/check".into());
+    assert!(matches!(
+        NativeHttp1Proxy::from_proxy_config(&proxy, DownstreamHttp1Policy::default()),
+        Err(crate::NativeHttp1ProxyConfigError::AuthRequest)
+    ));
+}
+
+#[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
+#[test]
+fn mirror_rejects_remote_plaintext_without_config_validation() {
+    let mut proxy = fluxheim_config::ProxyConfig {
+        upstream: Some("127.0.0.1:8080".into()),
+        ..Default::default()
+    };
+    proxy.mirror.enabled = true;
+    proxy.mirror.base_url = Some("http://shadow.example.test".into());
+    assert!(matches!(
+        NativeHttp1Proxy::from_proxy_config(&proxy, DownstreamHttp1Policy::default()),
+        Err(crate::NativeHttp1ProxyConfigError::TrafficMirror)
+    ));
+}
+
 #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]
 async fn mirror_endpoint() -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

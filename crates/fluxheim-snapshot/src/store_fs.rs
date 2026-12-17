@@ -24,7 +24,8 @@ use crate::store_fs_unix::{
 use std::os::unix::fs::PermissionsExt;
 
 pub(crate) const MAX_CURRENT_SNAPSHOT_POINTER_BYTES: u64 = 4096;
-pub(crate) const MAX_SNAPSHOT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_FILE_BYTES: u64 =
+    fluxheim_config::config_loader::MAX_CONFIG_TOTAL_BYTES;
 #[cfg(unix)]
 pub(crate) const SNAPSHOT_DIR_MODE: u32 = 0o700;
 #[cfg(unix)]

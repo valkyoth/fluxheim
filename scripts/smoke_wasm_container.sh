@@ -54,15 +54,16 @@ set -- $ports
 FLUXHEIM_PORT=$1
 ORIGIN_PORT=$2
 
-mkdir -p "$TMP_DIR/plugins"
-chmod 755 "$TMP_DIR" "$TMP_DIR/plugins"
+PLUGIN_DIR="$TMP_DIR/plugins/policy/live"
+mkdir -p "$PLUGIN_DIR"
+chmod 755 "$TMP_DIR" "$TMP_DIR/plugins" "$TMP_DIR/plugins/policy" "$PLUGIN_DIR"
 
 (cd "$ROOT_DIR" && scripts/build_wasm_policy_examples.sh)
 cp "$ROOT_DIR/target/wasm-policy-examples/irules-access-policy.wasm" \
-    "$TMP_DIR/plugins/irules-access-policy.wasm"
-chmod 644 "$TMP_DIR/plugins/irules-access-policy.wasm"
+    "$PLUGIN_DIR/irules-access-policy.wasm"
+chmod 644 "$PLUGIN_DIR/irules-access-policy.wasm"
 PLUGIN_SHA=$(
-    sha256sum "$TMP_DIR/plugins/irules-access-policy.wasm" | awk '{print $1}'
+    sha256sum "$PLUGIN_DIR/irules-access-policy.wasm" | awk '{print $1}'
 )
 
 cat > "$TMP_DIR/origin.py" <<'PY'
@@ -114,12 +115,12 @@ backend = "rustls"
 
 [wasm]
 enabled = true
-plugin_roots = ["/etc/fluxheim/plugins"]
+plugin_roots = ["/fh-plugins/policy/live"]
 max_total_concurrent_executions = 8
 
 [[wasm.plugins]]
 name = "container-access"
-path = "/etc/fluxheim/plugins/irules-access-policy.wasm"
+path = "/fh-plugins/policy/live/irules-access-policy.wasm"
 sha256 = "$PLUGIN_SHA"
 phases = ["access-decision"]
 fail_mode = "fail-closed"
@@ -168,7 +169,7 @@ podman run -d \
     --name "$CONTAINER_NAME" \
     --network host \
     --volume "$TMP_DIR/fluxheim.toml:/fh-config.toml:ro,Z" \
-    --volume "$TMP_DIR/plugins:/etc/fluxheim/plugins:ro,Z" \
+    --volume "$TMP_DIR/plugins:/fh-plugins:ro,Z" \
     "$IMAGE" \
     --config /fh-config.toml \
     >"$TMP_DIR/container.id"
@@ -201,7 +202,7 @@ fi
 grep -q '^container origin path=/public$' "$TMP_DIR/wait.body"
 
 if podman exec "$CONTAINER_NAME" sh -c \
-    'printf x > /etc/fluxheim/plugins/write-probe' >/dev/null 2>&1; then
+    'printf x > /fh-plugins/policy/live/write-probe' >/dev/null 2>&1; then
     echo "Wasm container plugin mount was writable" >&2
     exit 1
 fi

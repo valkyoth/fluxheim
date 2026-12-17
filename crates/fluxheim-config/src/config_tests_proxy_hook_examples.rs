@@ -1,6 +1,46 @@
 use crate::Config;
 
 #[test]
+fn hook_transport_requires_https_or_numeric_loopback() {
+    for (base, allowed) in [
+        ("https://service.test", true),
+        ("http://127.0.0.1:8080", true),
+        ("http://127.0.0.2:8080", false),
+        ("http://[::1]:8080", true),
+        ("http://localhost", false),
+        ("http://127.0.0.1.example.test", false),
+        ("http://[::ffff:127.0.0.1]", false),
+        ("http://10.1.2.3", false),
+        ("http://service.test", false),
+    ] {
+        let auth = crate::AuthRequestConfig {
+            enabled: true,
+            url: Some(format!("{base}/check")),
+            ..Default::default()
+        };
+        assert_eq!(
+            auth.validate("proxy.auth_request").is_ok(),
+            allowed,
+            "{base}"
+        );
+        let mirror = crate::TrafficMirrorConfig {
+            enabled: true,
+            base_url: Some(base.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            mirror.validate("proxy.mirror").is_ok(),
+            allowed
+                && cfg!(all(
+                    feature = "traffic-mirror",
+                    not(feature = "privacy-mode")
+                )),
+            "{base}"
+        );
+    }
+}
+
+#[test]
 fn auth_guide_validates_and_rejects_invalid_policies() {
     let mut config: Config =
         toml::from_str(include_str!("../../../examples/proxy/auth.toml")).unwrap();

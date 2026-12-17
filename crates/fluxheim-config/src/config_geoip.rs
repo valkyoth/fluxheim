@@ -94,7 +94,11 @@ impl GeoIpDatabaseConfig {
                 reason: "database path cannot be empty",
             });
         }
-        Ok(())
+        let field = "geoip.databases.path";
+        crate::config_path::validate_path(field, Some(&self.path))?;
+        crate::fs_trust::open_regular_file(&self.path)
+            .map(drop)
+            .map_err(|error| crate::config_path::path_inspection_failed(field, &self.path, error))
     }
 }
 

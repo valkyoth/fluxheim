@@ -71,7 +71,8 @@ def run_case(parent, database, label, source, requests, invalid=False):
                     raise AssertionError(f"{label}: invalid database was accepted")
                 error_log.seek(0)
                 diagnostic = error_log.read(8192)
-                if b"GeoIP runtime:" not in diagnostic or b"os error 2" not in diagnostic:
+                if (b"invalid config: geoip.databases.path" not in diagnostic
+                        or b"missing.mmdb" not in diagnostic or b"os error 2" not in diagnostic):
                     raise AssertionError(f"{label}: unexpected diagnostic: {diagnostic!r}")
                 print(f"GeoIP guide: {label}: rejected as expected")
                 return

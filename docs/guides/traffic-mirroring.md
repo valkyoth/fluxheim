@@ -38,8 +38,10 @@ the shadow service. The token is in the URL, not a header. Leave mirroring
 disabled on password-reset routes unless the shadow is authorized to receive
 reset tokens, including in its access logs.
 
-Main proxy TLS settings do not configure this separate HTTP client. Use HTTPS
-for remote mirrors. FIPS/ISO-required mode permits only numeric loopback HTTP
+Main proxy TLS settings do not configure this separate HTTP client. HTTPS
+is required except for HTTP on `127.0.0.1` or `[::1]`. DNS names (including
+`localhost`) and private network addresses require HTTPS.
+FIPS/ISO-required mode permits only numeric loopback HTTP
 sidecars. See [authorization transport](external-authorization.md#options-and-transport)
 for the same separate-client boundary.
 
@@ -86,7 +88,7 @@ the shadow is authorized to receive them.
 | Field | Default | Meaning / limits |
 | --- | --- | --- |
 | `enabled` | false | Opt in |
-| `base_url` | absent | Required when enabled; HTTP(S), no userinfo/query/fragment; optional path prefix |
+| `base_url` | absent | Required when enabled; HTTPS or numeric loopback HTTP, no userinfo/query/fragment; optional path prefix |
 | `sample_per_mille` | 1000 | 1 through 1000; use `enabled = false` to disable |
 | `methods` | GET, HEAD, OPTIONS | Only GET/HEAD/OPTIONS/TRACE accepted; distinct uppercase entries, at most 16; empty selects nothing |
 | `forward_headers` | empty | At most 32 distinct input header names |

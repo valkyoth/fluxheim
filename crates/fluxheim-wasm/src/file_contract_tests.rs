@@ -9,6 +9,23 @@ const CHILD_ENV: &str = "FLUXHEIM_WASM_FIFO_TEST_CHILD";
 
 struct ChildGuard(Child);
 
+#[test]
+fn validated_plugin_load_reads_retained_handle_after_path_replacement() {
+    let directory = tempfile::tempdir().unwrap();
+    let plugin = directory.path().join("plugin.wasm");
+    let displaced = directory.path().join("plugin-original.wasm");
+    fs::write(&plugin, b"original plugin bytes").unwrap();
+    let validated =
+        validated_plugin_path(&plugin, &[directory.path().to_path_buf()], open_module).unwrap();
+
+    fs::rename(&plugin, &displaced).unwrap();
+    fs::write(&plugin, b"replacement plugin bytes").unwrap();
+    let loaded = load_validated_plugin_file(validated, WasmSandboxLimits::default()).unwrap();
+
+    assert_eq!(loaded.bytes(), b"original plugin bytes");
+    assert_eq!(fs::read(plugin).unwrap(), b"replacement plugin bytes");
+}
+
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -57,7 +74,7 @@ fn wasm_fifo_loader_child() {
     make_fifo(&root);
     let open = Instant::now();
     assert!(matches!(
-        open_plugin_file(&canonical, &plugin, &root),
+        open_plugin_file(&canonical, &plugin, &root, crate::file::open_module),
         Err(WasmPluginError::UnsafePath { .. })
     ));
     assert!(
@@ -68,7 +85,7 @@ fn wasm_fifo_loader_child() {
     let target = root.join("other.wasm");
     fs::write(&target, bytes).unwrap();
     std::os::unix::fs::symlink(&target, &plugin).unwrap();
-    assert!(open_plugin_file(&canonical, &plugin, &root).is_err());
+    assert!(open_plugin_file(&canonical, &plugin, &root, crate::file::open_module).is_err());
 
     fs::remove_file(&plugin).unwrap();
     fs::write(&plugin, bytes).unwrap();

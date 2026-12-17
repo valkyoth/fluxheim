@@ -196,21 +196,21 @@ root = "site"
     config = root / "fluxheim.toml"
     config.write_text(source)
 
-    def rejected():
+    def rejected(expected):
         # run() kills and waits for the child if startup does not terminate.
         result = subprocess.run(
             [str(BINARY), "--config", str(config)], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=8,
         )
         assert result.returncode > 0
-        assert b"native route wasm hook configuration error" in result.stderr, result.stderr[:512]
+        assert expected in result.stderr, result.stderr[:512]
 
     plugin.mkdir()
-    rejected()
+    rejected(b"invalid config: wasm.plugins.path")
     plugin.rmdir()
     if os.name == "posix":
         os.mkfifo(plugin, 0o600)
-        rejected()
+        rejected(b"invalid config: wasm.plugins.path")
         plugin.unlink()
     if os.name == "nt":
         config.write_text(source.replace("proof.wasm", "proof.wasm:alternate"))
@@ -222,7 +222,7 @@ root = "site"
         assert result.returncode > 0 and b"drive-based plugin path" in result.stderr
         config.write_text(source)
     plugin.write_bytes((MODULES / "limit-proof.wasm").read_bytes())
-    rejected()
+    rejected(b"native route wasm hook configuration error")
     plugin.write_bytes(module)
     with gateway(root, source, listen):
         status, _, body = request(listen, "/asset.txt")

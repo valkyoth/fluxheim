@@ -61,7 +61,7 @@ impl GeoContext {
 
 #[cfg(feature = "runtime")]
 mod geoip_runtime {
-    use std::fs::{self, File, Metadata, OpenOptions};
+    use std::fs::{self, File, Metadata};
     use std::io::{self, Read};
     use std::net::IpAddr;
     use std::path::{Path, PathBuf};
@@ -77,8 +77,6 @@ mod geoip_runtime {
     mod tests;
     mod value;
 
-    #[cfg(unix)]
-    use file_path::O_NOFOLLOW;
     use file_path::path_contains_symlink;
     use value::{admitted_geoip_total, normalized_asn, normalized_country};
 
@@ -324,35 +322,6 @@ mod geoip_runtime {
         state: MmdbFileState,
     }
 
-    #[cfg(unix)]
-    fn open_regular_mmdb(path: &Path) -> io::Result<File> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut options = OpenOptions::new();
-        options.read(true).custom_flags(O_NOFOLLOW);
-        options.open(path)
-    }
-
-    #[cfg(windows)]
-    fn open_regular_mmdb(path: &Path) -> io::Result<File> {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-        };
-
-        let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION);
-        options.open(path)
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    fn open_regular_mmdb(path: &Path) -> io::Result<File> {
-        OpenOptions::new().read(true).open(path)
-    }
-
     fn open_verified_mmdb(path: &Path, max_bytes: u64) -> io::Result<VerifiedMmdbFile> {
         if !path.is_absolute() {
             return Err(io::Error::new(
@@ -376,7 +345,7 @@ mod geoip_runtime {
                 format!("GeoIP database must be a regular file: {}", path.display()),
             ));
         }
-        let file = open_regular_mmdb(path)?;
+        let file = fluxheim_config::fs_trust::open_regular_file(path)?;
         let opened_metadata = file.metadata()?;
         if !opened_metadata.is_file()
             || !same_mmdb_file(path, &file, &path_metadata, &opened_metadata)?
