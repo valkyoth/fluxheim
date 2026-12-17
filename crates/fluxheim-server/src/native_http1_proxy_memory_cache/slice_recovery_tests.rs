@@ -6,7 +6,7 @@ async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
         for encrypted in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let config = config(root.path(), backend, false, encrypted);
-            let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+            let cache = open_slice_cache(&config, "native");
             let req = request("en");
             let (primary, key) = keys(&cache, &req);
             cache
@@ -19,7 +19,7 @@ async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
                 )
                 .await
                 .unwrap();
-            drop(cache);
+            close_slice_cache(cache).await;
             let mut objects = Vec::new();
             for directory in std::fs::read_dir(root.path().join("objects")).unwrap() {
                 let directory = directory.unwrap().path();
@@ -45,7 +45,7 @@ async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
             // Break object framing/authentication without deleting the index.
             bytes[0] ^= 0xff;
             std::fs::write(file, bytes).unwrap();
-            let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+            let cache = open_slice_cache(&config, "native");
             assert!(
                 cache
                     .lookup_cached_slice(&key, bounds())
@@ -62,7 +62,7 @@ async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
 async fn slice_storage_bin_missing_index_is_cold_not_unverified_salvage() {
     let root = tempfile::tempdir().unwrap();
     let config = config(root.path(), CacheDiskBackend::StorageBin, false, false);
-    let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+    let cache = open_slice_cache(&config, "native");
     let req = request("en");
     let (primary, key) = keys(&cache, &req);
     cache
@@ -75,9 +75,18 @@ async fn slice_storage_bin_missing_index_is_cold_not_unverified_salvage() {
         )
         .await
         .unwrap();
-    drop(cache);
-    std::fs::remove_file(root.path().join("objects/.fluxheim-storage-bin-index-v1")).unwrap();
-    let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
+    assert_eq!(cache.disk.as_ref().unwrap().stats().entries, 1);
+    // Model a registry scan holding a reference on the first shutdown poll.
+    let held = cache.disk.as_ref().unwrap().clone();
+    let (cache, ()) = tokio::join!(biased;
+        async {
+            close_slice_cache(cache).await;
+            let index = fluxheim_cache::storage_bin_index_path(&root.path().join("objects"));
+            std::fs::remove_file(index).unwrap();
+            open_slice_cache(&config, "native")
+        },
+        async move { drop(held) }
+    );
     assert!(
         cache
             .lookup_cached_slice(&key, bounds())

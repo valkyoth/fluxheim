@@ -9,6 +9,31 @@ mod recovery;
 #[path = "slice_validator_tests.rs"]
 mod validators;
 
+async fn close_slice_cache(mut cache: NativeProxyMemoryCache) {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    // Parallel registry scans can briefly pin the disk cache. Take the last
+    // reference atomically so the final checkpoint and lease release finish
+    // before an offline file change or a reopen of the same root.
+    let mut disk = cache.disk.take().expect("disk cache enabled");
+    drop(cache);
+    tokio::time::timeout(Duration::from_secs(5), async move {
+        while let Err(shared) = Arc::try_unwrap(disk) {
+            disk = shared;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("disk cache still referenced during slice restart");
+}
+
+fn open_slice_cache(config: &CacheConfig, scope: &str) -> NativeProxyMemoryCache {
+    NativeProxyMemoryCache::try_from_config_with_metrics(config, scope, None)
+        .expect("open slice cache")
+        .expect("disk cache enabled")
+}
+
 fn config(
     root: &std::path::Path,
     backend: CacheDiskBackend,
@@ -183,9 +208,8 @@ async fn slice_scoped_purge_preserves_other_paths_and_complete_object_variants()
                 .body,
             b"fullbody"
         );
-        drop(cache);
-        let cache =
-            NativeProxyMemoryCache::from_config_with_metrics(&config, &scope, None).unwrap();
+        close_slice_cache(cache).await;
+        let cache = open_slice_cache(&config, &scope);
         assert_eq!(
             &*cache
                 .get(&primary, &full_request)
@@ -343,9 +367,8 @@ async fn slices_recover_all_tiers_encryption_variants_and_exact_purge() {
                         assert_eq!(state.bytes, 0);
                     }
                 }
-                drop(cache);
-                let cache = NativeProxyMemoryCache::from_config_with_metrics(&config, &scope, None)
-                    .unwrap();
+                close_slice_cache(cache).await;
+                let cache = open_slice_cache(&config, &scope);
                 for (lang, body) in [("en", b"abcd"), ("sv", b"wxyz")] {
                     let (_, key) = keys(&cache, &request(lang));
                     assert_eq!(
