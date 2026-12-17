@@ -107,7 +107,8 @@ fn delayed_publication(stall_cleanup: bool, cancel: bool) {
             blocked.await.unwrap().unwrap();
             tokio::task::spawn_blocking(|| ()).await.unwrap();
             assert!(
-                crate::certificate_reload_generation(&target.certificate)
+                crate::certificate_reload_generation_async(&target.certificate)
+                    .await
                     .unwrap()
                     .is_some()
             );
@@ -147,7 +148,9 @@ fn only_automatic_publications_request_a_new_generation() {
             renew_with_preparation(&storage, &target, reload, async |_| Ok(prepared()))
                 .await
                 .unwrap();
-            let current = crate::certificate_reload_generation(&target.certificate).unwrap();
+            let current = crate::certificate_reload_generation_async(&target.certificate)
+                .await
+                .unwrap();
             assert_eq!(current.is_some(), reload);
             assert_ne!(current, previous);
             previous = current;
@@ -175,7 +178,7 @@ fn installation_failure_remains_a_failure_and_cleans_up() {
         Err(AcmeRenewalError::CertificateInstall(_))
     ));
     assert_eq!(
-        crate::certificate_reload_generation(&target.certificate).unwrap(),
+        crate::certificate_reload_generation_blocking(&target.certificate).unwrap(),
         None
     );
     assert!(!target.certificate.cert_path.exists());

@@ -13,6 +13,47 @@ async fn assert_offloaded<F: std::future::Future>(operation: F) -> F::Output {
 }
 
 #[test]
+fn contended_generation_read_keeps_current_thread_responsive() {
+    let storage = fluxheim_common::test_support::unique_temp_path("async-activation");
+    let paths = crate::managed_certificate_paths(&storage, "example");
+    let directory = paths.cert_path.parent().unwrap();
+    std::fs::create_dir_all(directory).unwrap();
+    let marker = directory.join(".reload-generation");
+    std::fs::write(&marker, [b'a'; 32]).unwrap();
+    let writer = crate::AcmeMutationLock::acquire(directory).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut read = Box::pin(crate::certificate_reload_generation_async(&paths));
+        assert!(futures::poll!(&mut read).is_pending());
+        // Only this runtime thread can release the writer. An inline lock
+        // wait would time out before the timer could make progress.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(futures::poll!(&mut read).is_pending());
+        drop(writer);
+        assert_eq!(read.await.unwrap(), Some([b'a'; 32]));
+        assert_eq!(
+            assert_offloaded(crate::certificate_reload_generation_async(&paths))
+                .await
+                .unwrap(),
+            Some([b'a'; 32])
+        );
+    });
+    std::fs::write(&marker, [b'a'; 33]).unwrap();
+    assert_eq!(
+        runtime
+            .block_on(crate::certificate_reload_generation_async(&paths))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData,
+    );
+    std::fs::remove_dir_all(storage).unwrap();
+}
+
+#[test]
 fn async_challenge_and_certificate_transactions_yield_and_finish() {
     use crate::acme_storage_async::{finish, install, publish_http};
     let storage = fluxheim_common::test_support::unique_temp_path("async-issuance");

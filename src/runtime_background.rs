@@ -109,7 +109,7 @@ fn handle_certificate_reload_control_request(
         return Ok(());
     };
 
-    match reloader.reload(true) {
+    match reloader.reload_blocking(true) {
         Ok(_) => {
             stream.write_all(b"ok\n")?;
             log::info!("downstream TLS certificates reloaded by local control socket");

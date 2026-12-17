@@ -270,7 +270,8 @@ pub use acme_account_store::{
 use acme_account_store::{begin_account_bootstrap, begin_account_deactivation};
 #[cfg(feature = "acme-client")]
 pub use acme_certificate_install::activation::{
-    certificate_install_notification, certificate_reload_generation,
+    certificate_install_notification, certificate_reload_generation_async,
+    certificate_reload_generation_blocking,
 };
 #[cfg(feature = "acme-client")]
 use acme_certificate_install::begin_managed_certificate_quarantine;

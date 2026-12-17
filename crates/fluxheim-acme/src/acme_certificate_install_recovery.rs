@@ -98,6 +98,7 @@ pub(super) fn complete_certificate_install(
 }
 
 pub(super) fn recover_interrupted_install(
+    lock: &mut InstallLock,
     directory: &Path,
     paths: &AcmeCertificatePaths,
     owner: ManagedCertificateOwner,
@@ -139,7 +140,7 @@ pub(super) fn recover_interrupted_install(
             ));
         }
         if journal.phase.published() {
-            activation::record(
+            lock.record(
                 directory,
                 &journal.transaction,
                 journal.phase,
@@ -442,7 +443,14 @@ mod tests {
         fs::write(&replacement, b"new certificate").unwrap();
         fs::rename(replacement, &paths.cert_path).unwrap();
 
-        recover_interrupted_install(&directory, &paths, owner, directory_fd).unwrap();
+        recover_interrupted_install(
+            &mut InstallLock::acquire(&directory).unwrap(),
+            &directory,
+            &paths,
+            owner,
+            directory_fd,
+        )
+        .unwrap();
 
         assert_eq!(fs::read(&paths.cert_path).unwrap(), b"old certificate");
         assert_eq!(fs::read(&paths.key_path).unwrap(), b"old key");

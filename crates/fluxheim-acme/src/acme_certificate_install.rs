@@ -13,6 +13,7 @@ mod revocation;
 #[path = "acme_certificate_revocation_fs.rs"]
 mod revocation_fs;
 
+use activation::InstallLock;
 use backup::{backup_existing_file, cleanup_backup};
 #[cfg(not(unix))]
 use fs_ops::CertificateDirectoryFd;
@@ -77,11 +78,7 @@ pub fn recover_managed_certificate_transaction(
     let ownership = managed_certificate_ownership(storage)?;
     let directory = certificate_directory(&paths)?;
     ensure_safe_directory(&directory, &ownership)?;
-    let _mutation_lock =
-        AcmeMutationLock::acquire(&directory).map_err(|error| AcmeCertificateInstallError::Io {
-            path: directory.join(".fluxheim-acme.lock"),
-            error,
-        })?;
+    let mut lock = InstallLock::acquire(&directory)?;
     #[cfg(unix)]
     let directory_fd = open_safe_certificate_directory(&directory)?;
     #[cfg(unix)]
@@ -89,7 +86,13 @@ pub fn recover_managed_certificate_transaction(
     #[cfg(not(unix))]
     let directory_fd: Option<&CertificateDirectoryFd> = None;
     recover_interrupted_revocation(&directory, &paths, directory_fd)?;
-    recover_interrupted_install(&directory, &paths, ownership.file_owner(), directory_fd)
+    recover_interrupted_install(
+        &mut lock,
+        &directory,
+        &paths,
+        ownership.file_owner(),
+        directory_fd,
+    )
 }
 
 pub(super) fn install_certificate_files(
@@ -102,11 +105,7 @@ pub(super) fn install_certificate_files(
     let directory = certificate_directory(paths)?;
     ensure_safe_directory(&directory, &ownership)?;
     let owner = ownership.file_owner();
-    let _mutation_lock =
-        AcmeMutationLock::acquire(&directory).map_err(|error| AcmeCertificateInstallError::Io {
-            path: directory.join(".fluxheim-acme.lock"),
-            error,
-        })?;
+    let mut lock = InstallLock::acquire(&directory)?;
     #[cfg(unix)]
     let directory_fd = open_safe_certificate_directory(&directory)?;
     #[cfg(unix)]
@@ -114,7 +113,7 @@ pub(super) fn install_certificate_files(
     #[cfg(not(unix))]
     let directory_fd: Option<&CertificateDirectoryFd> = None;
     recover_interrupted_revocation(&directory, paths, directory_fd)?;
-    recover_interrupted_install(&directory, paths, owner, directory_fd)?;
+    recover_interrupted_install(&mut lock, &directory, paths, owner, directory_fd)?;
 
     let transaction = unique_transaction_id().map_err(|error| AcmeCertificateInstallError::Io {
         path: directory.clone(),
@@ -180,7 +179,7 @@ pub(super) fn install_certificate_files(
             owner,
             directory_fd,
         )?;
-        activation::record(&directory, &transaction, published, owner, directory_fd)
+        lock.record(&directory, &transaction, published, owner, directory_fd)
             .and_then(|()| cleanup_backup(&directory, &cert_backup, directory_fd))
             .and_then(|()| cleanup_backup(&directory, &key_backup, directory_fd))
             .and_then(|()| complete_certificate_install(&directory, directory_fd))
@@ -190,7 +189,7 @@ pub(super) fn install_certificate_files(
 
     if result.is_err() {
         let recovery = if journal_started {
-            recover_interrupted_install(&directory, paths, owner, directory_fd)
+            recover_interrupted_install(&mut lock, &directory, paths, owner, directory_fd)
         } else {
             cleanup_backup(&directory, &cert_tmp, directory_fd)
                 .and_then(|()| cleanup_backup(&directory, &key_tmp, directory_fd))

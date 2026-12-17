@@ -552,6 +552,14 @@ intended SNI. Install-only commands do not request automatic activation;
 as with any certificate file change, a later listener-wide reload or restart
 can load those files.
 
+For `fluxheim-acme` crate users, the former `certificate_reload_generation`
+reader now has two explicit entry points. After an install notification,
+use `certificate_reload_generation_async(&paths).await?` in Tokio. The
+installer releases its lock before notifying, but another writer may already
+hold it. Reserve `certificate_reload_generation_blocking(&paths)?` for
+synchronous code or a batch already running on a blocking worker, as in the
+gateway. A notification can cover several installs, so check all managed pairs.
+
 ### Reload migration
 
 Before upgrading to 1.9, delete `zero_downtime_reload` from the main TOML and

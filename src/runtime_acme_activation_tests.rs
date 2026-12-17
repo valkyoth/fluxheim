@@ -144,5 +144,10 @@ async fn check_activation() {
         initial.cert.der()
     );
     assert!(!monitor.reconcile().await.unwrap());
-    assert!(monitor.reload(true).unwrap());
+    assert!(
+        tokio::task::spawn_blocking(move || monitor.reload_blocking(true))
+            .await
+            .unwrap()
+            .unwrap()
+    );
 }

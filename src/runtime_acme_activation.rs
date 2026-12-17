@@ -36,7 +36,7 @@ impl ActivationMonitor {
 
     // Called only on blocking workers. Explicit socket reloads must also
     // work for manually installed certificates with no generation file.
-    pub(super) fn reload(&self, explicit: bool) -> ReloadResult {
+    pub(super) fn reload_blocking(&self, explicit: bool) -> ReloadResult {
         let mut loaded = self
             .loaded
             .try_lock()
@@ -44,7 +44,7 @@ impl ActivationMonitor {
         let observed = self
             .paths
             .iter()
-            .map(fluxheim_acme::certificate_reload_generation)
+            .map(fluxheim_acme::certificate_reload_generation_blocking)
             .collect::<std::io::Result<Vec<_>>>()?;
         let changed = observed
             .iter()
@@ -61,7 +61,8 @@ impl ActivationMonitor {
 
     pub(super) async fn reconcile(&self) -> ReloadResult {
         let monitor = self.clone();
-        tokio::task::spawn_blocking(move || monitor.reload(false)).await?
+        // Offload the entire scan and TLS reload together, not a task per pair.
+        tokio::task::spawn_blocking(move || monitor.reload_blocking(false)).await?
     }
 }
 

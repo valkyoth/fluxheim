@@ -22,7 +22,7 @@ fn published_reload_survives_exit_before_generation_write() {
     };
     let paths = install_only();
     let directory = paths.cert_path.parent().unwrap();
-    let generation = || crate::certificate_reload_generation(&paths).unwrap();
+    let generation = || crate::certificate_reload_generation_blocking(&paths).unwrap();
     assert_eq!(generation(), None);
     let transaction = "0123456789abcdef0123456789abcdef";
     let ownership = managed_certificate_ownership(&storage).unwrap();
@@ -193,8 +193,17 @@ fn recovery_checks_both_identities_before_modifying_either_active_file() {
             }
             for _ in 0..2 {
                 #[cfg(feature = "acme-client")]
-                assert!(crate::certificate_reload_generation(&paths).is_err());
-                assert!(recover_interrupted_install(dir, &paths, owner, directory_fd).is_err());
+                assert!(crate::certificate_reload_generation_blocking(&paths).is_err());
+                assert!(
+                    recover_interrupted_install(
+                        &mut InstallLock::acquire(dir).unwrap(),
+                        dir,
+                        &paths,
+                        owner,
+                        directory_fd
+                    )
+                    .is_err()
+                );
                 assert_eq!(fs::read(&paths.cert_path).unwrap(), b"active certificate");
                 assert!(dir.join(INSTALL_JOURNAL_FILE).is_file());
                 assert!(dir.join(".fullchain.pem.previous").is_file());
@@ -273,7 +282,14 @@ fn publishing_recovery_replays_both_restores_without_consuming_backups() {
         }
 
         for _ in 0..2 {
-            recover_interrupted_install(&directory, &paths, owner, directory_fd).unwrap();
+            recover_interrupted_install(
+                &mut InstallLock::acquire(&directory).unwrap(),
+                &directory,
+                &paths,
+                owner,
+                directory_fd,
+            )
+            .unwrap();
             let cert = fs::read(&paths.cert_path).unwrap();
             let key = fs::read(&paths.key_path).unwrap();
             assert_eq!(cert, old_cert.as_bytes());
