@@ -250,8 +250,8 @@ impl NativeDiskCache {
             ..NativeDiskCacheStats::default()
         };
         if let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend {
-            let free_map = match storage_bin.free_map.lock() {
-                Ok(free_map) => free_map,
+            let allocation = match storage_bin.files.allocation_stats() {
+                Ok(allocation) => allocation,
                 Err(error) => {
                     log::error!(
                         target: "fluxheim::security",
@@ -262,11 +262,11 @@ impl NativeDiskCache {
                     );
                 }
             };
-            stats.allocated_size_bytes = free_map.allocated_size_bytes();
-            stats.free_size_bytes = free_map.free_size_bytes();
-            stats.free_range_count = free_map.free_range_count();
-            stats.largest_free_range_bytes = free_map.largest_free_range_bytes();
-            stats.bin_files = free_map.bin_files();
+            stats.allocated_size_bytes = allocation.allocated_size_bytes;
+            stats.free_size_bytes = allocation.free_size_bytes;
+            stats.free_range_count = allocation.free_range_count;
+            stats.largest_free_range_bytes = allocation.largest_free_range_bytes;
+            stats.bin_files = allocation.bin_files;
         }
         stats
     }
@@ -523,24 +523,10 @@ impl NativeDiskCache {
             NativeDiskCacheBackend::Filesystem => self
                 .write_filesystem_encoded_object(combined_key, encoded)
                 .map(Some),
-            NativeDiskCacheBackend::StorageBin(storage_bin) => {
-                let encoded_len = encoded.len() as u64;
-                let Some(location) = self.allocate_storage_bin_location(encoded_len)? else {
-                    return Ok(None);
-                };
-                use fluxheim_cache::storage_bin::StorageBinWriteError;
-                match storage_bin.files.write_reserved_object(location, encoded) {
-                    Ok(()) => Ok(Some(NativeDiskCacheLocation::StorageBin(location))),
-                    Err(StorageBinWriteError::Unwritten(error)) => {
-                        self.return_unused_bin_range(location)?;
-                        Err(error)
-                    }
-                    Err(StorageBinWriteError::PossiblyPartial(error)) => {
-                        self.release_storage_bin_location(location)?;
-                        Err(error)
-                    }
-                }
-            }
+            NativeDiskCacheBackend::StorageBin(storage_bin) => storage_bin
+                .files
+                .store_object(encoded)
+                .map(|location| location.map(NativeDiskCacheLocation::StorageBin)),
         }
     }
 

@@ -1,6 +1,6 @@
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::storage_bin_admission::{BinAdmission, BinPermit};
 
@@ -24,6 +24,10 @@ pub use crate::storage_bin_manifest::{
 
 const MAX_STORAGE_BIN_MANIFEST_BYTES: u64 = 4096;
 
+#[path = "storage_bin_lifecycle.rs"]
+mod lifecycle;
+pub use lifecycle::StorageBinAllocationStats;
+
 #[cfg(test)]
 #[path = "storage_bin_handles_tests.rs"]
 mod handles_tests;
@@ -32,6 +36,7 @@ mod handles_tests;
 pub struct StorageBinFileSet {
     layout: StorageBinLayoutPlan,
     admission: Arc<BinAdmission>,
+    allocator: Arc<Mutex<lifecycle::Allocator>>,
 }
 
 // Fields drop in declaration order: close the file before returning capacity.
@@ -42,18 +47,14 @@ struct BinHandle {
 }
 
 #[derive(Debug)]
-pub enum StorageBinWriteError {
+enum StorageBinWriteError {
     Unwritten(std::io::Error),
     PossiblyPartial(std::io::Error),
 }
 
 impl StorageBinFileSet {
-    pub fn new(layout: StorageBinLayoutPlan) -> Self {
-        let admission = BinAdmission::new(layout.max_open_bins);
-        Self { layout, admission }
-    }
-
-    pub fn write_object(
+    #[cfg(test)]
+    pub(crate) fn write_object(
         &self,
         location: StorageBinObjectLocation,
         bytes: &[u8],
@@ -65,7 +66,7 @@ impl StorageBinFileSet {
     }
 
     /// Distinguish an untouched reservation from one that may contain data.
-    pub fn write_reserved_object(
+    fn write_reserved_object(
         &self,
         location: StorageBinObjectLocation,
         bytes: &[u8],
@@ -92,11 +93,8 @@ impl StorageBinFileSet {
         read_storage_bin_range(&mut file.file, location.offset, location.len)
     }
 
-    /// Retire an exclusively owned extent before returning it to the allocator.
     /// Never create or extend a bin when unwinding a failed or partial write.
-    pub fn clear_object(&self, location: StorageBinObjectLocation) -> std::io::Result<()> {
-        let location = location.validate(self.layout.bin_size_bytes)?;
-        let _permit = self.admission.reserve(location.bin_id, false)?;
+    fn overwrite_range(&self, location: StorageBinObjectLocation) -> std::io::Result<()> {
         let path = self.safe_bin_path(location.bin_id)?;
         let path = StorageBinSafePath::bin(&self.layout.root, path, false)?;
         let mut file = match path.open_read_write_file() {
@@ -118,7 +116,7 @@ impl StorageBinFileSet {
 
     /// Reclaim a fully free tail bin. Live extents must be cleared individually
     /// before release; unlinking a file is not a substitute for clearing them.
-    pub fn remove_bin(&self, bin_id: u64) -> std::io::Result<()> {
+    fn remove_bin(&self, bin_id: u64) -> std::io::Result<()> {
         let _permit = self.admission.reserve(bin_id, true)?;
         let path = self.safe_bin_path(bin_id)?;
         match StorageBinSafePath::bin(&self.layout.root, path, false)

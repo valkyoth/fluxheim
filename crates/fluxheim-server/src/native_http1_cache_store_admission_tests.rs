@@ -79,7 +79,7 @@ fn recovery_never_exposes_an_object_without_a_purge_row() {
                 .unwrap();
         }
         drop(cache);
-        let cache = NativeDiskCache::from_config(&config).unwrap();
+        let mut cache = NativeDiskCache::from_config(&config).unwrap();
         assert_eq!(cache.stats().entries, 2);
         // Replay the real on-disk fixture under a tighter recovery budget.
         let mut state = NativeDiskCacheState {

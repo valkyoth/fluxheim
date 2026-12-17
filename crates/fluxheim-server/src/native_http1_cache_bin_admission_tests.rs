@@ -99,7 +99,7 @@ fn invalid_bin_snapshot_cannot_restore_hard_purged_record_from_shared_extent_fil
 #[test]
 fn recovery_retains_only_rows_with_future_checkpoint_headroom() {
     let dir = tempfile::tempdir().unwrap();
-    let cache =
+    let mut cache =
         NativeDiskCache::from_config(&storage_bin_config(&dir.path().join("cache"))).unwrap();
     for key in ["A", "B"] {
         cache

@@ -28,7 +28,7 @@ impl BinAdmission {
         })
     }
 
-    pub(crate) fn reserve(self: &Arc<Self>, bin_id: u64, removing: bool) -> io::Result<BinPermit> {
+    pub(crate) fn reserve(self: &Arc<Self>, bin_id: u64, exclusive: bool) -> io::Result<BinPermit> {
         if self.limit == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -39,17 +39,17 @@ impl BinAdmission {
             .state
             .lock()
             .map_err(|_| io::Error::other("storage-bin admission poisoned"))?;
-        // A zero per-bin count denotes exclusive deletion, not an idle handle.
+        // Zero marks an exclusive clear or deletion, not an idle handle.
         if state.active >= self.limit
             || state
                 .bins
                 .get(&bin_id)
-                .is_some_and(|count| removing || *count == 0)
+                .is_some_and(|count| exclusive || *count == 0)
         {
             return Err(busy());
         }
         let active = state.active.checked_add(1).ok_or_else(busy)?;
-        let count = if removing {
+        let count = if exclusive {
             0
         } else {
             state

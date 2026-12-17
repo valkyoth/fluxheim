@@ -94,7 +94,10 @@ impl StorageBinFreeMap {
         Ok(map)
     }
 
-    pub fn allocate(&mut self, len: u64) -> std::io::Result<Option<StorageBinObjectLocation>> {
+    pub(crate) fn allocate(
+        &mut self,
+        len: u64,
+    ) -> std::io::Result<Option<StorageBinObjectLocation>> {
         if len == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -135,9 +138,7 @@ impl StorageBinFreeMap {
         }))
     }
 
-    /// Accounting only. Callers must clear any stored object successfully
-    /// before releasing its range for reuse.
-    pub fn release(&mut self, location: StorageBinObjectLocation) -> std::io::Result<()> {
+    pub(crate) fn release(&mut self, location: StorageBinObjectLocation) -> std::io::Result<()> {
         location.validate(ByteSize::from_bytes(self.bin_size_bytes))?;
         let Some(capacity) = self.bin_capacity(location.bin_id) else {
             return Err(std::io::Error::new(
@@ -199,7 +200,7 @@ impl StorageBinFreeMap {
         self.next_bin_id
     }
 
-    pub fn reclaim_free_tail_bins(&mut self) -> Vec<u64> {
+    pub(crate) fn reclaim_free_tail_bins(&mut self) -> Vec<u64> {
         let mut reclaimed = Vec::new();
         while self.next_bin_id > 0 {
             let bin_id = self.next_bin_id - 1;

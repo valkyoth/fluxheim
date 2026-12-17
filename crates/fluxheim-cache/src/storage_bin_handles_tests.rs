@@ -2,7 +2,7 @@ use super::*;
 use fluxheim_config::ByteSize;
 use std::io::ErrorKind;
 
-fn fixture(limit: usize) -> (tempfile::TempDir, StorageBinFileSet) {
+pub(super) fn fixture(limit: usize) -> (tempfile::TempDir, StorageBinFileSet) {
     let root = tempfile::tempdir().unwrap();
     let root_path = root.path().canonicalize().unwrap().join("cache");
     let layout = StorageBinLayoutPlan {

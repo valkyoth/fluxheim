@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fluxheim_cache::{
-    StorageBinFreeMap, StorageBinIndexEntry, StorageBinLayoutPlan, StorageBinObjectLocation,
+    StorageBinFileSet, StorageBinIndexEntry, StorageBinLayoutPlan, StorageBinObjectLocation,
     parse_disk_cache_object, read_storage_bin_index, write_storage_bin_index,
 };
 use sanitization::SecretBytes;
@@ -311,25 +311,21 @@ fn native_storage_bin_index_entries_with(
 mod checkpoints;
 
 impl NativeDiskCache {
+    #[cfg(test)]
     pub(super) fn allocate_storage_bin_location(
         &self,
         len: u64,
     ) -> std::io::Result<Option<StorageBinObjectLocation>> {
-        // The caller may own a key stripe. Allocation must never acquire a
-        // second stripe through eviction (including a colliding stripe).
         match &self.backend {
-            NativeDiskCacheBackend::StorageBin(storage_bin) => {
-                let mut free_map = storage_bin.free_map.lock().map_err(|_| {
-                    std::io::Error::other("native storage-bin free map mutex poisoned")
-                })?;
-                free_map.allocate(len)
-            }
+            NativeDiskCacheBackend::StorageBin(storage_bin) => storage_bin
+                .files
+                .store_object(&vec![0; usize::try_from(len).unwrap()]),
             NativeDiskCacheBackend::Filesystem => Ok(None),
         }
     }
 
     pub(super) fn rebuild_storage_bin_backend(
-        &self,
+        &mut self,
         state: &mut NativeDiskCacheState,
     ) -> std::io::Result<()> {
         let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
@@ -419,12 +415,10 @@ impl NativeDiskCache {
             }
             valid_entries.push(entry);
         }
-        let rebuilt = StorageBinFreeMap::from_occupied(&storage_bin.layout, &valid_entries)?;
-        let mut free_map = storage_bin
-            .free_map
-            .lock()
-            .map_err(|_| std::io::Error::other("native storage-bin free map mutex poisoned"))?;
-        *free_map = rebuilt;
+        let files = StorageBinFileSet::from_occupied(storage_bin.layout.clone(), &valid_entries)?;
+        if let NativeDiskCacheBackend::StorageBin(bin) = &mut self.backend {
+            bin.files = files;
+        }
         Ok(())
     }
 
@@ -435,36 +429,7 @@ impl NativeDiskCache {
         let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
             return Ok(());
         };
-        // The range is still allocated. Keep the overwrite and sync outside
-        // the allocator lock; a failed clear must never publish free space.
-        storage_bin.files.clear_object(location)?;
-        self.return_unused_bin_range(location)
-    }
-
-    /// Only for an untouched reservation or a successfully cleared extent.
-    pub(super) fn return_unused_bin_range(
-        &self,
-        location: StorageBinObjectLocation,
-    ) -> std::io::Result<()> {
-        let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
-            return Ok(());
-        };
-        {
-            let mut free_map = storage_bin
-                .free_map
-                .lock()
-                .map_err(|_| std::io::Error::other("native storage-bin free map mutex poisoned"))?;
-            free_map.release(location)?;
-            for bin_id in free_map.reclaim_free_tail_bins() {
-                if let Err(error) = storage_bin.files.remove_bin(bin_id) {
-                    log::debug!(
-                        target: "fluxheim::native_http1",
-                        "native storage-bin tail reclaim failed for bin {bin_id}: {error}"
-                    );
-                }
-            }
-        }
-        Ok(())
+        storage_bin.files.clear_and_release(location)
     }
 
     pub(super) fn persist_storage_bin_index(&self) {

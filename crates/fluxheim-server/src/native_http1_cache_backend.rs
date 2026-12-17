@@ -1,10 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::SystemTime;
 
 use fluxheim_cache::{
-    CachePurgeIndex, DiskTierPlan, StorageBinFileSet, StorageBinFreeMap, StorageBinLayoutPlan,
+    CachePurgeIndex, DiskTierPlan, StorageBinFileSet, StorageBinLayoutPlan,
     StorageBinObjectLocation, prepare_storage_bin_layout,
 };
 use fluxheim_config::{CacheConfig, CacheDiskBackend};
@@ -24,7 +23,6 @@ pub(super) enum NativeDiskCacheBackend {
 pub(super) struct NativeStorageBinBackend {
     pub(super) layout: StorageBinLayoutPlan,
     pub(super) files: StorageBinFileSet,
-    pub(super) free_map: Mutex<StorageBinFreeMap>,
     _lease: NativeStorageBinLease,
 }
 
@@ -169,14 +167,12 @@ impl NativeDiskCacheBackend {
                     prepare_native_storage_bin_layout_locked(config, &root).map_err(|error| {
                         native_storage_bin_backend_error("prepare storage-bin layout", error)
                     })?;
-                let free_map = StorageBinFreeMap::new(&layout);
                 let files = StorageBinFileSet::new(layout.clone());
                 Ok((
                     root,
                     Self::StorageBin(Box::new(NativeStorageBinBackend {
                         layout,
                         files,
-                        free_map: Mutex::new(free_map),
                         _lease: lease,
                     })),
                 ))

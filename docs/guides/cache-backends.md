@@ -179,7 +179,11 @@ free range too.
 
 Before returning an object range to the allocator, Fluxheim overwrites its
 stored bytes with zeros and syncs the file. This adds disk writes and latency
-to eviction, replacement and purge. A failed clear does not free the range.
+to eviction, replacement and purge. Clearing needs exclusive access to that
+bin even when `max_open_bins` allows more handles. If another reader or
+writer holds the bin, the clear fails immediately without freeing the range.
+Other bins remain available within the usual handle limit. Only a reservation
+that never reached the write step can be returned without clearing.
 This is logical clearing, not physical erasure: old snapshots, backups,
 copy-on-write blocks, SSD remapping and previously freed space may retain
 data. For sensitive content, enable [disk encryption](#encryption-and-network-boundaries)
