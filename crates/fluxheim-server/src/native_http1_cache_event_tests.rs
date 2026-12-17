@@ -46,7 +46,7 @@ fn operational_cache_read_corruption_is_a_miss_and_write_failure_is_reported() {
 #[test]
 fn operational_cache_encryption_setup_failure_does_not_emit_key_path() {
     let capture = fluxheim_observability::event_test_support::Capture::start();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::native_http1_cache::private_test_root();
     let mut config = storage_bin_config(directory.path());
     config.disk.encryption.enabled = true;
     config.disk.encryption.key_file = Some(directory.path().join("SECRET-CANARY"));

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn invalid_background_snapshot_stays_cold_until_restart() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let mut config = fluxheim_config::CacheConfig::default();
     config.disk.enabled = true;
     config.disk.backend = fluxheim_config::CacheDiskBackend::StorageBin;
@@ -53,7 +53,7 @@ fn invalid_background_snapshot_stays_cold_until_restart() {
 
 #[test]
 fn final_index_flush_finishes_before_lease_release_and_closes_retained_tasks() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let mut config = fluxheim_config::CacheConfig::default();
     config.disk.enabled = true;
     config.disk.backend = fluxheim_config::CacheDiskBackend::StorageBin;

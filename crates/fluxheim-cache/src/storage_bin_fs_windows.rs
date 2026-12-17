@@ -176,6 +176,16 @@ pub(crate) struct StorageBinSafePath {
 }
 
 impl StorageBinSafePath {
+    pub(crate) fn bin(root: &Path, path: PathBuf, create: bool) -> std::io::Result<Self> {
+        if create {
+            prepare_storage_bin_data_dir(
+                root,
+                path.parent().ok_or(std::io::ErrorKind::InvalidInput)?,
+            )?;
+        }
+        Self::checked(path)
+    }
+
     pub(crate) fn checked(path: PathBuf) -> std::io::Result<Self> {
         reject_existing_reparse_point_if_present(&path)?;
         Ok(Self::from_path(path))

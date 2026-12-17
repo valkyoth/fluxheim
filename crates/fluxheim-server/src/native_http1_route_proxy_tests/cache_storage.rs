@@ -149,7 +149,7 @@ async fn native_route_proxy_caches_proxy_response_on_encrypted_disk() {
 
 #[tokio::test]
 async fn native_route_proxy_caches_proxy_response_on_storage_bin_disk() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let upstream = upstream_cacheable_once("storage-bin-origin").await;
     let cache = native_proxy_storage_bin_cache_config(root.path().to_path_buf());
     let first_proxy = proxy_for(upstream).with_proxy_cache_config(&cache).unwrap();
@@ -192,7 +192,7 @@ async fn native_route_proxy_caches_proxy_response_on_storage_bin_disk() {
 
 #[tokio::test]
 async fn native_route_proxy_caches_proxy_response_on_encrypted_storage_bin_disk() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let key_file = root.path().join("cache.key");
     write_native_proxy_cache_secret(
         &key_file,
@@ -246,7 +246,7 @@ async fn native_route_proxy_caches_proxy_response_on_encrypted_storage_bin_disk(
 #[cfg(feature = "openbao-cache-encryption")]
 #[tokio::test]
 async fn native_route_proxy_caches_proxy_response_on_openbao_storage_bin_disk() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let token_file = root.path().join("openbao.token");
     write_native_proxy_cache_secret(&token_file, b"test-token\n");
     let openbao = native_openbao_transit_mock();

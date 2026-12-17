@@ -37,7 +37,7 @@ async fn changed_security_policy_cannot_recover_an_old_disk_hit() {
             for policy in [
                 "hide", "bypass", "ttl", "no-store", "stale", "peer", "epoch",
             ] {
-                let directory = tempfile::tempdir().unwrap();
+                let directory = crate::native_http1_cache::private_test_root();
                 let origin = upstream_raw_response_sequence(&[
                     ("/asset.png", OLD),
                     ("/asset.png", NEW),

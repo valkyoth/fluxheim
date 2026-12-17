@@ -35,7 +35,7 @@ async fn slice_disk_concurrent_fills_child() {
         return;
     }
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let (origin, calls) = upstream_counted_delayed_slice(Duration::from_millis(100)).await;
         let proxy = proxy_for(origin)
             .with_proxy_cache_config(&policy(root.path(), backend))
@@ -68,7 +68,7 @@ async fn slice_disk_concurrent_fills_child() {
 #[tokio::test]
 async fn slice_disk_cancelled_fill_releases_lock_and_stores_only_complete_response() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = origin.local_addr().unwrap();
         let (started, observed) = tokio::sync::oneshot::channel();
@@ -160,7 +160,7 @@ async fn slice_disk_cancelled_fill_releases_lock_and_stores_only_complete_respon
 #[tokio::test]
 async fn slice_disk_validator_change_never_composes_mixed_representations() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let origin = upstream_slice_response_sequence(&[
             ("/asset.png", "bytes=0-3", "HTTP/1.1 206 Partial Content\r\nContent-Type: image/png\r\nCache-Control: max-age=120\r\nETag: \"old\"\r\nContent-Range: bytes 0-3/8\r\nContent-Length: 4\r\n\r\n0123"),
             ("/asset.png", "bytes=4-7", "HTTP/1.1 206 Partial Content\r\nContent-Type: image/png\r\nCache-Control: max-age=120\r\nETag: \"new\"\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\n\r\nefgh"),

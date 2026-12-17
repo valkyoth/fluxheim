@@ -115,7 +115,7 @@ def run_case(parent, backend, memory, encrypted):
         root = Path(directory)
         for name in ("state", "state/cache"):
             path = root / name
-            path.mkdir()
+            path.mkdir(mode=0o700)
             protect_directory(path)
         token = secrets.token_hex(32)
         for name, value in (("control-token", token), ("observer-token", secrets.token_hex(32)),

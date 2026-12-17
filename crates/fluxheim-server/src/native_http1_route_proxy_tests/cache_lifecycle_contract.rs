@@ -223,7 +223,7 @@ async fn named_scope_reload_and_late_failure_preserve_disk_and_release_cancelled
             fluxheim_config::CacheDiskBackend::Filesystem,
             fluxheim_config::CacheDiskBackend::StorageBin,
         ] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let origin = upstream_raw_response_sequence(&[("/asset.png", ORIGIN_RESPONSE)]).await;
             let mut baseline = config(&root.path().canonicalize().unwrap(), origin);
             baseline.cache.disk.backend = backend;
@@ -311,7 +311,7 @@ async fn disk_reload_reuses_allocator_preserves_pins_and_rejects_incompatible_ca
         fluxheim_config::CacheDiskBackend::StorageBin,
     ] {
         for memory in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let upstream = upstream_raw_response_sequence(&[("/asset.png", ORIGIN_RESPONSE)]).await;
             let mut baseline = config(&root.path().canonicalize().unwrap(), upstream);
             baseline.cache.disk.backend = backend;
@@ -352,7 +352,7 @@ async fn disk_reload_reuses_allocator_preserves_pins_and_rejects_incompatible_ca
 #[tokio::test]
 async fn manifest_mismatch_rejects_disk_only_and_tiered_router_without_rewriting_layout() {
     for memory in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let upstream = upstream_raw_response_sequence(&[("/asset.png", ORIGIN_RESPONSE)]).await;
         let mut baseline = config(&root.path().canonicalize().unwrap(), upstream);
         baseline.cache.memory.enabled = memory;
@@ -379,7 +379,7 @@ fn missing_encryption_key_and_unusable_roots_reject_all_required_disk_tiers() {
         fluxheim_config::CacheDiskBackend::StorageBin,
     ] {
         for memory in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let root = root.path().canonicalize().unwrap();
             let mut candidate = config(&root.join("cache"), "127.0.0.1:9".parse().unwrap());
             candidate.cache.disk.backend = backend;
@@ -406,7 +406,7 @@ fn missing_encryption_key_and_unusable_roots_reject_all_required_disk_tiers() {
 #[test]
 fn corrupt_bin_index_and_external_allocator_reject_router_initialization() {
     for memory in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let mut candidate = config(
             &root.path().canonicalize().unwrap(),
             "127.0.0.1:9".parse().unwrap(),
@@ -441,7 +441,7 @@ async fn encrypted_reload_requires_restart_and_preserves_active_cache_and_key_st
         fluxheim_config::CacheDiskBackend::StorageBin,
     ] {
         for memory in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let path = root.path().canonicalize().unwrap();
             let key = path.join("key");
             super::write_native_proxy_cache_secret(

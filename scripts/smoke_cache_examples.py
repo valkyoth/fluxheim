@@ -270,7 +270,7 @@ def run_case(parent, backend=None, disk_only=False, static=False, operations=Fal
         root = Path(directory)
         for relative in ("state", "state/cache", "site"):
             directory = root / relative
-            directory.mkdir()
+            directory.mkdir(mode=0o700)
             protect_directory(directory)
         (root / "site/asset.css").write_bytes(BODY)
         if encrypted:
@@ -344,7 +344,7 @@ def run_migration(parent):
         )
         for expected_fills, (backend, relative, resize) in enumerate(generations, start=1):
             cache_root = root / relative
-            cache_root.mkdir()
+            cache_root.mkdir(mode=0o700)
             protect_directory(cache_root)
             source = replace_once(prepare(public, origin, backend, disk_only=True),
                                   'path = "state/cache"', f'path = "{relative}"')
@@ -380,7 +380,7 @@ def run_selection_case(parent):
         root = Path(directory)
         for relative in ("state", "state/cache"):
             path = root / relative
-            path.mkdir()
+            path.mkdir(mode=0o700)
             protect_directory(path)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -417,7 +417,7 @@ path = "state/{name}"
 max_size_bytes = "32MiB"
 '''
                 path = root / "state" / name
-                path.mkdir()
+                path.mkdir(mode=0o700)
                 protect_directory(path)
         source += '\n[server.host_routing]\nstrict = true\n'
         config = root / "fluxheim.toml"

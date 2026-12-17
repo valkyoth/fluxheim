@@ -338,13 +338,17 @@ impl NativeDiskCache {
         let mut valid_entries = Vec::new();
         for entry in read_storage_bin_index(&storage_bin.layout)? {
             let bytes = match storage_bin.files.read_object(entry.location) {
-                Ok(bytes) => bytes,
+                Ok(bytes) => sanitization::SecretVec::from_vec(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(error);
+                }
                 Err(_) => continue,
             };
-            if bytes.starts_with(super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1) {
+            if bytes.with_secret(|raw| raw.starts_with(super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1))
+            {
                 continue;
             }
-            let bytes = match self.decrypt_if_needed(&bytes) {
+            let bytes = match bytes.with_secret(|raw| self.decrypt_if_needed(raw)) {
                 Ok(bytes) => bytes,
                 Err(_) => continue,
             };
@@ -425,6 +429,20 @@ impl NativeDiskCache {
     }
 
     pub(super) fn release_storage_bin_location(
+        &self,
+        location: StorageBinObjectLocation,
+    ) -> std::io::Result<()> {
+        let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
+            return Ok(());
+        };
+        // The range is still allocated. Keep the overwrite and sync outside
+        // the allocator lock; a failed clear must never publish free space.
+        storage_bin.files.clear_object(location)?;
+        self.return_unused_bin_range(location)
+    }
+
+    /// Only for an untouched reservation or a successfully cleared extent.
+    pub(super) fn return_unused_bin_range(
         &self,
         location: StorageBinObjectLocation,
     ) -> std::io::Result<()> {

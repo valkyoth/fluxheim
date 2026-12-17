@@ -33,9 +33,12 @@ variant selection and version-2 compatibility rules in that guide.
 On Unix, use a real directory owned by the service account (prefer mode
 `0700`). Do not use symlinks or group/world-writable directories. Ancestors
 must belong to root or the service account; a root-owned sticky directory
-such as `/tmp` is allowed as an ancestor only. Bin files, the manifest and
-the index must be regular service-owned files with a single link and no
-group or other write access.
+such as `/tmp` is allowed as an ancestor only. For storage-bin caches,
+the root and its `bins/` directory must be private (use `0700`). Bin files,
+the manifest, lease and index must be regular service-owned files with one
+link and no group or other permissions (use `0600`). Before upgrading or
+restoring a backup, stop the service and check these modes. Fluxheim
+rejects non-private state rather than changing permissions on existing files.
 
 Each proxy tier reserves purge-index space before publishing objects. Its
 row and metadata budgets scale with the tier size, with ceilings of 1,000,000
@@ -173,6 +176,16 @@ free-range reuse, merges freed adjacent ranges and can reclaim fully free
 highest-numbered bins. It does not compact live objects between bins. Total
 free bytes alone do not prove that the next object fits; inspect the largest
 free range too.
+
+Before returning an object range to the allocator, Fluxheim overwrites its
+stored bytes with zeros and syncs the file. This adds disk writes and latency
+to eviction, replacement and purge. A failed clear does not free the range.
+This is logical clearing, not physical erasure: old snapshots, backups,
+copy-on-write blocks, SSD remapping and previously freed space may retain
+data. For sensitive content, enable [disk encryption](#encryption-and-network-boundaries)
+from the start and manage key retirement and backup retention separately.
+Upgrading does not scrub old unindexed bytes; use a fresh encrypted root and
+retire the old storage according to your media policy.
 
 `preallocate = true` extends newly created bins to their configured size.
 Physical block allocation depends on the filesystem; this is not a device-space

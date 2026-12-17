@@ -111,7 +111,7 @@ async fn disk_cache_key_contention_child_process() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     for bins in [false, true] {
         for sliced in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let mut config = if bins {
                 super::native_proxy_storage_bin_cache_config(root.path().to_path_buf())
             } else {

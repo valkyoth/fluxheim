@@ -42,7 +42,7 @@ async fn slice_failed_discovery_is_suppressed_until_exact_or_scoped_purge() {
         Some(CacheDiskBackend::Filesystem),
         Some(CacheDiskBackend::StorageBin),
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let mut config = policy(root.path(), backend.unwrap_or(CacheDiskBackend::Filesystem));
         config.disk.enabled = backend.is_some();
         config.memory.enabled = backend.is_none();
@@ -129,7 +129,7 @@ async fn slice_unproven_representation_falls_back_without_composing_after_restar
             "Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
             "ETag: \"old\"\r\nETag: \"old\"\r\n",
         ] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let mut config = policy(root.path(), backend.unwrap_or(CacheDiskBackend::Filesystem));
             config.disk.enabled = backend.is_some();
             config.memory.enabled = backend.is_none();

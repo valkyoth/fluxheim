@@ -238,7 +238,7 @@ fn colliding_keys(key: &str) -> Vec<String> {
 
 fn rejected_read_validation_does_not_wait_or_remove_a_new_generation() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(directory.path());
         config.disk.backend = backend;
         let cache = NativeDiskCache::from_config(&config).unwrap();
@@ -273,7 +273,7 @@ fn contended_store_child() {
     }
     rejected_read_validation_does_not_wait_or_remove_a_new_generation();
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(directory.path());
         config.disk.backend = backend;
         let cache = NativeDiskCache::from_config(&config).unwrap();

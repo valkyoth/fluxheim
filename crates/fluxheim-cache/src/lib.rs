@@ -27,7 +27,7 @@ mod storage_bin_alloc;
 #[cfg(not(windows))]
 mod storage_bin_fs;
 #[cfg(unix)]
-pub use storage_bin_fs::open_cache_directory;
+pub use storage_bin_fs::{open_cache_directory, open_storage_bin_root};
 #[cfg(windows)]
 #[path = "storage_bin_fs_windows.rs"]
 mod storage_bin_fs;

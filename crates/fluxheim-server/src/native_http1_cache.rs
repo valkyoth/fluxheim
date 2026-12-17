@@ -528,9 +528,14 @@ impl NativeDiskCache {
                 let Some(location) = self.allocate_storage_bin_location(encoded_len)? else {
                     return Ok(None);
                 };
-                match storage_bin.files.write_object(location, encoded) {
+                use fluxheim_cache::storage_bin::StorageBinWriteError;
+                match storage_bin.files.write_reserved_object(location, encoded) {
                     Ok(()) => Ok(Some(NativeDiskCacheLocation::StorageBin(location))),
-                    Err(error) => {
+                    Err(StorageBinWriteError::Unwritten(error)) => {
+                        self.return_unused_bin_range(location)?;
+                        Err(error)
+                    }
+                    Err(StorageBinWriteError::PossiblyPartial(error)) => {
                         self.release_storage_bin_location(location)?;
                         Err(error)
                     }
@@ -691,7 +696,8 @@ impl NativeDiskCache {
                 ));
             }
         };
-        let bytes = self.decrypt_if_needed(&bytes)?;
+        let bytes = sanitization::SecretVec::from_vec(bytes)
+            .with_secret(|raw| self.decrypt_if_needed(raw))?;
         parse_disk_cache_object(&bytes, self.max_object_bytes)
     }
 
@@ -763,6 +769,17 @@ fn native_disk_cache_encryption_supported(cache: &CacheConfig) -> bool {
 #[cfg(test)]
 #[path = "native_http1_cache_lease_tests.rs"]
 mod lease_tests;
+#[cfg(test)]
+pub(crate) fn private_test_root() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.prefix("cache-").tempdir().unwrap()
+}
+
 #[cfg(test)]
 #[path = "native_http1_cache_tests.rs"]
 mod tests;

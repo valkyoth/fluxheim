@@ -102,7 +102,7 @@ fn acknowledged_purge_survives_exit_without_destructors() {
 
 #[test]
 fn failed_publication_cannot_be_acknowledged_by_retrying_a_missing_key() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let config = storage_bin_config(root.path());
     let scope = format!("failed-checkpoint-{}", root.path().display());
     let cache = Arc::new(NativeDiskCache::from_config(&config).unwrap());
@@ -141,7 +141,7 @@ fn failed_publication_cannot_be_acknowledged_by_retrying_a_missing_key() {
 
 #[test]
 fn unpublishable_hard_snapshot_fails_closed_even_if_empty_checkpoint_succeeds() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let cache = NativeDiskCache::from_config(&storage_bin_config(root.path())).unwrap();
     cache
         .store(disk_cache_store_key("a"), &disk_cache_entry(b"value"))

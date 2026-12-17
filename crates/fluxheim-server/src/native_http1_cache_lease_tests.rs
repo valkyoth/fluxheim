@@ -46,6 +46,22 @@ fn storage_bin_lease_child_process() {
 }
 
 #[test]
+#[cfg(unix)]
+fn storage_bin_lease_rejects_non_private_root_or_lock_before_startup() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::native_http1_cache::private_test_root();
+    let root = dir.path();
+    let lock = root.join(".fluxheim-storage-bin.lock");
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(acquire_native_storage_bin_lease(root).is_err());
+    assert!(!lock.exists());
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    drop(acquire_native_storage_bin_lease(root).unwrap());
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(acquire_native_storage_bin_lease(root).is_err());
+}
+
+#[test]
 fn storage_bin_lease_rejects_second_process() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("cache");

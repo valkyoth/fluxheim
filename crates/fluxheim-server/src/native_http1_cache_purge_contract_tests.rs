@@ -57,7 +57,7 @@ fn background_ticks_advance_and_report_final_batch_completion() {
 }
 
 fn fixture(backend: CacheDiskBackend) -> (tempfile::TempDir, Arc<NativeDiskCache>, String) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::native_http1_cache::private_test_root();
     let mut config = storage_bin_config(&directory.path().canonicalize().unwrap());
     config.disk.backend = backend;
     let cache = Arc::new(NativeDiskCache::from_config(&config).unwrap());
@@ -179,6 +179,99 @@ fn failed_filesystem_unlink_preserves_accounting_and_requires_retry() {
     let recovered = purge_native_disk_cache_user_tag(&scope, None, &tag, 1, false).unwrap();
     assert_eq!(recovered.purged, 1);
     assert!(!recovered.truncated);
+}
+
+#[test]
+#[cfg(unix)]
+fn bin_permission_drift_rejects_recovery_without_losing_the_index() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = crate::native_http1_cache::private_test_root();
+    let config = storage_bin_config(directory.path());
+    let cache = NativeDiskCache::from_config(&config).unwrap();
+    cache
+        .store(disk_cache_store_key("kept"), &disk_cache_entry(b"original"))
+        .unwrap();
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        panic!("expected storage bin")
+    };
+    let path = bin.layout.bin_path(0);
+    let before = cache.stats().free_size_bytes;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        cache
+            .store(disk_cache_store_key("other"), &disk_cache_entry(b"new"))
+            .is_err()
+    );
+    assert_eq!(cache.stats().free_size_bytes, before);
+    drop(cache);
+    let index = fluxheim_cache::storage_bin_index_path(directory.path());
+    let original = std::fs::read(&index).unwrap();
+    let error = NativeDiskCache::try_from_config(&config).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+    assert_eq!(std::fs::read(index).unwrap(), original);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let cache = NativeDiskCache::from_config(&config).unwrap();
+    assert_eq!(&*cache.get_combined("kept").unwrap().body, b"original");
+}
+
+#[test]
+fn hard_purge_clears_only_the_retired_extent_before_reuse() {
+    let (directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
+    store(
+        &cache,
+        &scope,
+        "first",
+        &disk_cache_entry(b"private response"),
+    );
+    store(&cache, &scope, "other", &disk_cache_entry(b"neighbor"));
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        panic!("expected storage bin")
+    };
+    let location = |key: &str| {
+        cache.with_state(|s| {
+            let NativeDiskCacheLocation::StorageBin(loc) = s.objects[key].location else {
+                panic!("expected bin extent")
+            };
+            loc
+        })
+    };
+    let first = location("first");
+    let other = location("other");
+    assert_eq!(first.bin_id, other.bin_id);
+    let original = bin.files.read_object(first).unwrap();
+    let neighbor = bin.files.read_object(other).unwrap();
+    assert!(original.windows(16).any(|s| s == b"private response"));
+    let before = cache.stats().free_size_bytes;
+    let purge = || crate::purge_native_disk_cache_primary(&scope, None, "first", "first").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = bin.layout.bin_path(first.bin_id);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(!purge());
+        assert_eq!(cache.stats().free_size_bytes, before);
+        assert_eq!(cache.stats().purge_index_entries, 2);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(bin.files.read_object(first).unwrap(), original);
+    }
+    assert!(purge());
+    assert_eq!(cache.stats().free_size_bytes, before + first.len);
+    assert!(
+        bin.files
+            .read_object(first)
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert_eq!(bin.files.read_object(other).unwrap(), neighbor);
+    let config = storage_bin_config(directory.path());
+    let cache = reopen_registered_cache(cache, &config);
+    assert!(cache.get_combined("first").is_none());
+    assert_eq!(&*cache.get_combined("other").unwrap().body, b"neighbor");
 }
 
 #[test]

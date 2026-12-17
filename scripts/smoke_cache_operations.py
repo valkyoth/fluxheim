@@ -148,7 +148,7 @@ def run_case(parent, backend, metrics=False):
         root = Path(directory)
         for relative in ("state", "state/cache", "state/assets", "state/second"):
             path = root / relative
-            path.mkdir()
+            path.mkdir(mode=0o700)
             protect_directory(path)
         control, observer = secrets.token_hex(32), secrets.token_hex(32)
         for name, token in (("control-token", control), ("observer-token", observer)):

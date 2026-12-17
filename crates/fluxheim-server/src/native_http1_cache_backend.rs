@@ -215,7 +215,7 @@ fn native_storage_bin_already_owned_error(root: &std::path::Path) -> std::io::Er
 
 #[cfg(unix)]
 fn open_native_storage_bin_lease_file(root: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let root_fd = fluxheim_cache::open_cache_directory(root, false)?;
+    let root_fd = fluxheim_cache::open_storage_bin_root(root, false)?;
     let fd = rustix::fs::openat(
         &root_fd,
         ".fluxheim-storage-bin.lock",
@@ -231,7 +231,7 @@ fn open_native_storage_bin_lease_file(root: &std::path::Path) -> std::io::Result
     super::native_http1_cache_disk_path::validate_single_link_file(&file)?;
     use std::os::unix::fs::MetadataExt as _;
     let metadata = file.metadata()?;
-    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
@@ -334,7 +334,7 @@ pub(super) fn prepare_native_storage_bin_layout_locked(
 #[cfg(all(test, unix))]
 #[test]
 fn storage_bin_lease_drop_releases_lock_despite_inherited_descriptor() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::native_http1_cache::private_test_root();
     let first = acquire_native_storage_bin_lease(directory.path()).unwrap();
     let duplicate = first._file.try_clone().unwrap();
     drop(first);

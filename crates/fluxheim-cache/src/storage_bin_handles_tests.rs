@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 
 fn fixture(limit: usize) -> (tempfile::TempDir, StorageBinFileSet) {
     let root = tempfile::tempdir().unwrap();
-    let root_path = root.path().canonicalize().unwrap();
+    let root_path = root.path().canonicalize().unwrap().join("cache");
     let layout = StorageBinLayoutPlan {
         manifest_path: root_path.join(STORAGE_BIN_MANIFEST_FILENAME),
         data_dir: root_path.join(STORAGE_BIN_DATA_DIR),
@@ -23,6 +23,111 @@ fn location(bin_id: u64) -> StorageBinObjectLocation {
         offset: 8,
         len: 4,
     }
+}
+
+#[test]
+fn clearing_is_bounded_to_the_extent_and_respects_open_limits() {
+    let (_root, mut files) = fixture(1);
+    files.layout.preallocate = false;
+    files.layout.bin_size_bytes = ByteSize::from_bytes(200_000);
+    files.layout.max_size_bytes = files.layout.bin_size_bytes;
+    let all = StorageBinObjectLocation {
+        bin_id: 0,
+        offset: 0,
+        len: 150_000,
+    };
+    let middle = StorageBinObjectLocation {
+        offset: 5,
+        len: 149_990,
+        ..all
+    };
+    let payload = vec![42; 150_000];
+    files.write_object(all, &payload).unwrap();
+    let held = files.open_bin_for_read(0).unwrap();
+    assert!(matches!(
+        files.write_reserved_object(location(0), b"oops"),
+        Err(StorageBinWriteError::Unwritten(e)) if e.kind() == ErrorKind::WouldBlock
+    ));
+    assert_eq!(
+        files.clear_object(middle).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    drop(held);
+    assert!(
+        files
+            .clear_object(StorageBinObjectLocation {
+                offset: u64::MAX,
+                ..all
+            })
+            .is_err()
+    );
+    assert!(files.clear_object(location(1)).is_err());
+    assert_eq!(files.read_object(all).unwrap(), payload);
+    files.clear_object(middle).unwrap();
+    let bytes = std::fs::read(files.layout.bin_path(0)).unwrap();
+    assert_eq!(bytes.len(), 150_000);
+    assert_eq!(&bytes[..5], &[42; 5]);
+    assert!(bytes[5..149_995].iter().all(|&b| b == 0));
+    assert_eq!(&bytes[149_995..], &[42; 5]);
+    files
+        .clear_object(StorageBinObjectLocation {
+            offset: 149_995,
+            len: 100,
+            ..all
+        })
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(files.layout.bin_path(0)).unwrap().len(),
+        all.len
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn readable_state_is_refused_before_read_write_clear_or_reclaim() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_root, files) = fixture(1);
+    let layout = &files.layout;
+    prepare_storage_bin_layout(layout).unwrap();
+    files.write_object(location(0), b"data").unwrap();
+    write_storage_bin_index(layout, &[]).unwrap();
+    let index = storage_bin_index_path(&layout.root);
+    let bin = layout.bin_path(0);
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for bits in [0o640, 0o644] {
+        mode(&layout.manifest_path, bits);
+        assert_eq!(
+            prepare_storage_bin_layout(layout).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        mode(&layout.manifest_path, 0o600);
+        mode(&index, bits);
+        assert!(read_storage_bin_index(layout).is_err());
+        assert!(write_storage_bin_index(layout, &[]).is_err());
+        mode(&index, 0o600);
+        mode(&bin, bits);
+        assert!(files.read_object(location(0)).is_err());
+        assert!(files.write_object(location(0), b"oops").is_err());
+        assert!(files.clear_object(location(0)).is_err());
+        assert!(files.remove_bin(0).is_err());
+        mode(&bin, 0o600);
+    }
+    for dir in [&layout.root, &layout.data_dir] {
+        for bits in [0o750, 0o755] {
+            mode(dir, bits);
+            assert!(prepare_storage_bin_layout(layout).is_err());
+            assert!(files.read_object(location(0)).is_err());
+            assert!(files.write_object(location(0), b"oops").is_err());
+            assert!(files.clear_object(location(0)).is_err());
+            assert!(files.remove_bin(0).is_err());
+            mode(dir, 0o700);
+        }
+    }
+    assert_eq!(files.read_object(location(0)).unwrap(), b"data");
+    prepare_storage_bin_layout(layout).unwrap();
+    read_storage_bin_index(layout).unwrap();
 }
 
 #[test]

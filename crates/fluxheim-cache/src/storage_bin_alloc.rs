@@ -135,6 +135,8 @@ impl StorageBinFreeMap {
         }))
     }
 
+    /// Accounting only. Callers must clear any stored object successfully
+    /// before releasing its range for reuse.
     pub fn release(&mut self, location: StorageBinObjectLocation) -> std::io::Result<()> {
         location.validate(ByteSize::from_bytes(self.bin_size_bytes))?;
         let Some(capacity) = self.bin_capacity(location.bin_id) else {

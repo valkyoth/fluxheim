@@ -351,7 +351,7 @@ fn filesystem_reader_retains_bytes_after_unlink() {
 
 #[test]
 fn documented_storage_bin_missing_index_is_cold_without_object_salvage() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::native_http1_cache::private_test_root();
     let config = storage_bin_config(&directory.path().canonicalize().unwrap());
     let cache = NativeDiskCache::from_config(&config).unwrap();
     cache

@@ -41,6 +41,12 @@ struct BinHandle {
     _permit: BinPermit,
 }
 
+#[derive(Debug)]
+pub enum StorageBinWriteError {
+    Unwritten(std::io::Error),
+    PossiblyPartial(std::io::Error),
+}
+
 impl StorageBinFileSet {
     pub fn new(layout: StorageBinLayoutPlan) -> Self {
         let admission = BinAdmission::new(layout.max_open_bins);
@@ -52,15 +58,32 @@ impl StorageBinFileSet {
         location: StorageBinObjectLocation,
         bytes: &[u8],
     ) -> std::io::Result<()> {
+        self.write_reserved_object(location, bytes)
+            .map_err(|error| match error {
+                StorageBinWriteError::Unwritten(e) | StorageBinWriteError::PossiblyPartial(e) => e,
+            })
+    }
+
+    /// Distinguish an untouched reservation from one that may contain data.
+    pub fn write_reserved_object(
+        &self,
+        location: StorageBinObjectLocation,
+        bytes: &[u8],
+    ) -> Result<(), StorageBinWriteError> {
+        use StorageBinWriteError::{PossiblyPartial, Unwritten};
         if bytes.len() as u64 != location.len {
-            return Err(std::io::Error::new(
+            return Err(Unwritten(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "storage-bin write length does not match object location",
-            ));
+            )));
         }
-        let location = location.validate(self.layout.bin_size_bytes)?;
-        let mut file = self.open_bin_for_write(location.bin_id)?;
-        write_storage_bin_range(&mut file.file, location.offset, bytes)
+        let location = location
+            .validate(self.layout.bin_size_bytes)
+            .map_err(Unwritten)?;
+        let mut file = self
+            .open_bin_for_write(location.bin_id)
+            .map_err(Unwritten)?;
+        write_storage_bin_range(&mut file.file, location.offset, bytes).map_err(PossiblyPartial)
     }
 
     pub fn read_object(&self, location: StorageBinObjectLocation) -> std::io::Result<Vec<u8>> {
@@ -69,10 +92,38 @@ impl StorageBinFileSet {
         read_storage_bin_range(&mut file.file, location.offset, location.len)
     }
 
+    /// Retire an exclusively owned extent before returning it to the allocator.
+    /// Never create or extend a bin when unwinding a failed or partial write.
+    pub fn clear_object(&self, location: StorageBinObjectLocation) -> std::io::Result<()> {
+        let location = location.validate(self.layout.bin_size_bytes)?;
+        let _permit = self.admission.reserve(location.bin_id, false)?;
+        let path = self.safe_bin_path(location.bin_id)?;
+        let path = StorageBinSafePath::bin(&self.layout.root, path, false)?;
+        let mut file = match path.open_read_write_file() {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let available = file.metadata()?.len().saturating_sub(location.offset);
+        let mut remaining = location.len.min(available);
+        file.seek(std::io::SeekFrom::Start(location.offset))?;
+        static ZEROES: [u8; 65536] = [0; 65536];
+        while remaining != 0 {
+            let count = remaining.min(ZEROES.len() as u64);
+            file.write_all(&ZEROES[..count as usize])?;
+            remaining = remaining.saturating_sub(count);
+        }
+        file.sync_data()
+    }
+
+    /// Reclaim a fully free tail bin. Live extents must be cleared individually
+    /// before release; unlinking a file is not a substitute for clearing them.
     pub fn remove_bin(&self, bin_id: u64) -> std::io::Result<()> {
         let _permit = self.admission.reserve(bin_id, true)?;
         let path = self.safe_bin_path(bin_id)?;
-        match StorageBinSafePath::checked(path).and_then(|path| path.remove_file()) {
+        match StorageBinSafePath::bin(&self.layout.root, path, false)
+            .and_then(|path| path.remove_file())
+        {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
@@ -82,10 +133,7 @@ impl StorageBinFileSet {
     fn open_bin_for_write(&self, bin_id: u64) -> std::io::Result<BinHandle> {
         let permit = self.admission.reserve(bin_id, false)?;
         let path = self.safe_bin_path(bin_id)?;
-        if let Some(parent) = path.parent() {
-            prepare_storage_bin_data_dir(&self.layout.root, parent)?;
-        }
-        let safe_path = StorageBinSafePath::checked(path)?;
+        let safe_path = StorageBinSafePath::bin(&self.layout.root, path, true)?;
         let file = match safe_path.open_read_write_file() {
             Ok(file) => Ok(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -116,7 +164,7 @@ impl StorageBinFileSet {
     fn open_bin_for_read(&self, bin_id: u64) -> std::io::Result<BinHandle> {
         let permit = self.admission.reserve(bin_id, false)?;
         let path = self.safe_bin_path(bin_id)?;
-        let file = StorageBinSafePath::checked(path)?.open_existing_file()?;
+        let file = StorageBinSafePath::bin(&self.layout.root, path, false)?.open_existing_file()?;
         Ok(BinHandle {
             file,
             _permit: permit,
@@ -181,7 +229,7 @@ pub fn prepare_storage_bin_layout(
 #[cfg(not(windows))]
 fn prepare_storage_bin_root(root: &Path) -> std::io::Result<PathBuf> {
     let root = std::path::absolute(root)?;
-    crate::storage_bin_fs::open_cache_directory(&root, true)?;
+    crate::storage_bin_fs::open_storage_bin_root(&root, true)?;
     Ok(root)
 }
 

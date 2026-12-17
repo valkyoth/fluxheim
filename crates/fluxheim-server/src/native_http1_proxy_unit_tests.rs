@@ -244,7 +244,7 @@ fn native_peer_fill_response_without_cache_status_strips_internal_auth_headers()
 
 #[test]
 fn native_storage_bin_disk_purge_uses_live_cache_instance() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let mut config = fluxheim_config::CacheConfig {
         enabled: true,
         memory: fluxheim_config::CacheMemoryConfig {

@@ -76,17 +76,33 @@ pub fn open_cache_directory(path: &Path, create: bool) -> io::Result<File> {
     Ok(dir)
 }
 
+fn private_directory(file: File) -> io::Result<File> {
+    if fs::fstat(&file)?.st_mode & 0o077 != 0 {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
+/// Open the private storage-bin root, including before taking its lease.
+pub fn open_storage_bin_root(root: &Path, create: bool) -> io::Result<File> {
+    private_directory(open_cache_directory(root, create)?)
+}
+
+fn open_bins(root: &Path, create: bool) -> io::Result<File> {
+    let root = open_storage_bin_root(root, create)?;
+    private_directory(child_directory(
+        &root,
+        OsStr::new(crate::storage_bin::STORAGE_BIN_DATA_DIR),
+        create,
+        true,
+    )?)
+}
+
 pub(crate) fn prepare_storage_bin_data_dir(root: &Path, path: &Path) -> io::Result<PathBuf> {
     if path != root.join(crate::storage_bin::STORAGE_BIN_DATA_DIR) {
         return Err(denied());
     }
-    let root = open_cache_directory(root, true)?;
-    child_directory(
-        &root,
-        OsStr::new(crate::storage_bin::STORAGE_BIN_DATA_DIR),
-        true,
-        true,
-    )?;
+    open_bins(root, true)?;
     Ok(path.to_owned())
 }
 
@@ -115,7 +131,15 @@ pub(crate) struct StorageBinSafePath {
 
 impl StorageBinSafePath {
     pub(crate) fn checked(path: PathBuf) -> io::Result<Self> {
-        let parent = open_cache_directory(path.parent().ok_or_else(denied)?, false)?;
+        let parent = open_storage_bin_root(path.parent().ok_or_else(denied)?, false)?;
+        Self::in_directory(parent, &path)
+    }
+
+    pub(crate) fn bin(root: &Path, path: PathBuf, create: bool) -> io::Result<Self> {
+        Self::in_directory(open_bins(root, create)?, &path)
+    }
+
+    fn in_directory(parent: File, path: &Path) -> io::Result<Self> {
         let name = path.file_name().ok_or_else(denied)?.to_owned();
         let leaf = Self {
             parent: Arc::new(parent),
@@ -185,7 +209,7 @@ fn check_file(stat: &fs::Stat) -> io::Result<()> {
     if !kind.is_file() {
         return Err(ErrorKind::InvalidData.into());
     }
-    if stat.st_nlink != 1 || stat.st_uid != uid() || stat.st_mode & 0o022 != 0 {
+    if stat.st_nlink != 1 || stat.st_uid != uid() || stat.st_mode & 0o077 != 0 {
         return Err(denied());
     }
     Ok(())

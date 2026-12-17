@@ -11,7 +11,6 @@ use crate::storage_bin::{
     StorageBinObjectLocation, prepare_storage_bin_layout, read_storage_bin_index,
     storage_bin_index_path, write_storage_bin_index,
 };
-#[cfg(unix)]
 use crate::storage_bin_fs::StorageBinSafePath;
 
 fn storage_bin_plan() -> DiskTierPlan {
@@ -177,7 +176,7 @@ fn open_cache_leaf_retains_parent_through_rename_and_cleanup() {
     let parent = base.join("root");
     let original = base.join("original");
     let other = base.join("other");
-    std::fs::create_dir(&parent).unwrap();
+    crate::open_storage_bin_root(&parent, true).unwrap();
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("index"), b"untouched").unwrap();
     let leaf = StorageBinSafePath::checked(parent.join("index")).unwrap();
@@ -306,7 +305,7 @@ fn storage_bin_free_map_rebuilds_from_occupied_entries() {
 fn storage_bin_file_set_writes_reads_and_preallocates_bins() {
     let root = tempfile::tempdir().unwrap();
     let plan = DiskTierPlan {
-        path: root.path().to_path_buf(),
+        path: root.path().join("cache"),
         max_size_bytes: ByteSize::from_bytes(128),
         max_object_bytes: ByteSize::from_bytes(64),
         backend: CacheDiskBackend::StorageBin,
@@ -417,8 +416,12 @@ fn storage_bin_index_rejects_oversized_persistent_file_before_reading_it() {
         ..layout
     };
     let path = storage_bin_index_path(&canonical_root);
-    let file = std::fs::File::create(path).unwrap();
+    let file = StorageBinSafePath::checked(path)
+        .unwrap()
+        .create_new_file()
+        .unwrap();
     file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(file);
 
     let error = read_storage_bin_index(&layout).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);

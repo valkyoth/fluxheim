@@ -106,7 +106,7 @@ async fn tiered_slices_survive_cache_restart() {
         fluxheim_config::CacheDiskBackend::Filesystem,
         fluxheim_config::CacheDiskBackend::StorageBin,
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let origin = upstream_slice_response_sequence(&[
             ("/asset.png", "bytes=0-3", "HTTP/1.1 206 Partial Content\r\ncontent-type: image/png\r\ncache-control: max-age=60\r\ncontent-range: bytes 0-3/8\r\netag: \"one\"\r\ncontent-length: 4\r\n\r\n0123"),
         ])
