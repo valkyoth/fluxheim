@@ -1,5 +1,16 @@
 use super::*;
 
+pub fn observe_configured_certificates(config: &Config) -> Vec<CertificateObservation> {
+    observe_targets(renewal_targets(config))
+}
+
+pub(super) fn observe_targets(targets: Vec<AcmeRenewalTarget>) -> Vec<CertificateObservation> {
+    targets
+        .into_iter()
+        .filter_map(|target| observe_target_certificate(&target).ok().flatten())
+        .collect()
+}
+
 pub fn renewal_targets(config: &Config) -> Vec<AcmeRenewalTarget> {
     if !config.tls.acme.renewal.enabled {
         return Vec::new();

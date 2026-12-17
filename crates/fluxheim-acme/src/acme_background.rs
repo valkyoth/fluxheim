@@ -35,7 +35,7 @@ impl<'a> BackgroundRenewals<'a> {
         clock: impl Fn() -> Instant,
     ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
         let config = self.config;
-        let observed = observe_configured_certificates(config);
+        let observed = acme_storage_async::observe(config).await?;
         let mut queue = plan_renewal_queue(config, &observed, now);
         let start = clock();
         queue.retain(|item| {

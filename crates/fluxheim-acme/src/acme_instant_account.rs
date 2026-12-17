@@ -2,6 +2,14 @@ use super::*;
 
 pub(super) const ACME_ACCOUNT_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
+pub(super) fn matches_directory(
+    credentials: &instant_acme::AccountCredentials,
+    issuer: &fluxheim_config::AcmeIssuerConfig,
+) -> bool {
+    // Legacy credentials with only cached endpoints have no issuer binding.
+    credentials.directory_url() == Some(issuer.directory_url.as_str())
+}
+
 pub async fn probe_instant_acme_issuer(
     config: &Config,
     issuer_name: &str,
@@ -46,12 +54,19 @@ pub async fn load_or_create_instant_acme_account(
     .await?;
     let bootstrap = match bootstrap {
         AccountBootstrap::Existing(credentials) => {
-            return bounded_acme_account_builder(issuer)?
+            if !matches_directory(&credentials, issuer) {
+                return Err(account_error(
+                    issuer_name,
+                    "stored credentials belong to another ACME directory",
+                ));
+            }
+            return bounded_acme_account_builder(issuer)
+                .await?
                 .from_credentials(credentials)
                 .await
                 .map_err(|error| AcmeInstantClientError::Account {
                     issuer: issuer_name.to_owned(),
-                    message: error.to_string(),
+                    message: acme_diagnostic::bounded(error),
                 });
         }
         AccountBootstrap::Pending(bootstrap) => bootstrap,
@@ -75,25 +90,34 @@ pub async fn load_or_create_instant_acme_account(
         terms_of_service_agreed: issuer.terms_of_service_agreed,
         only_return_existing: false,
     };
-    let eab = load_external_account_binding(config, issuer_name)
-        .map_err(AcmeInstantClientError::ExternalAccountBinding)?;
-    let eab_key = match eab.as_ref() {
-        Some(secrets) => Some(external_account_key_from_secrets(issuer_name, secrets)?),
-        None => None,
-    };
+    let binding = issuer.eab.clone();
+    let name = issuer_name.to_owned();
+    let eab_key = tokio::task::spawn_blocking(move || {
+        binding
+            .as_ref()
+            .map(|settings| {
+                let secrets = load_external_account_binding_from_config(&name, settings)
+                    .map_err(AcmeInstantClientError::ExternalAccountBinding)?;
+                external_account_key_from_secrets(&name, &secrets)
+            })
+            .transpose()
+    })
+    .await
+    .map_err(|_| account_error(issuer_name, "ACME credential worker failed"))??;
     let mut bootstrap = bootstrap;
     let restored = if bootstrap.recovered() {
         let key = bootstrap
             .existing_key_pair()
             .map_err(AcmeInstantClientError::AccountStore)?;
-        match bounded_acme_account_builder(issuer)?
+        match bounded_acme_account_builder(issuer)
+            .await?
             .from_secret_key(key, issuer.directory_url.clone())
             .await
         {
             Ok(account) => Some(account),
             Err(error) if acme_account_does_not_exist(&error) => None,
             Err(error) => {
-                return Err(account_error(issuer_name, error.to_string()));
+                return Err(account_error(issuer_name, acme_diagnostic::bounded(error)));
             }
         }
     } else {
@@ -105,7 +129,8 @@ pub async fn load_or_create_instant_acme_account(
             let key = bootstrap
                 .key_pair()
                 .map_err(AcmeInstantClientError::AccountStore)?;
-            bounded_acme_account_builder(issuer)?
+            bounded_acme_account_builder(issuer)
+                .await?
                 .create_with_key(
                     &account_request,
                     key,
@@ -113,7 +138,7 @@ pub async fn load_or_create_instant_acme_account(
                     eab_key.as_ref(),
                 )
                 .await
-                .map_err(|error| account_error(issuer_name, error.to_string()))?
+                .map_err(|error| account_error(issuer_name, acme_diagnostic::bounded(error)))?
         }
     };
     acme_account_async::promote_account_bootstrap_async(bootstrap, credentials, issuer_name)
@@ -183,12 +208,12 @@ pub(super) async fn account_outcome(
         .ok_or_else(|| AcmeInstantClientError::UnknownIssuer {
             issuer: issuer_name.into(),
         })?;
-    let builder = bounded_acme_account_builder(issuer)?;
+    let builder = bounded_acme_account_builder(issuer).await?;
     let (transaction, credentials) =
         acme_account_async::begin_account_deactivation_async(storage, issuer_name, reconcile)
             .await?;
     let deadline = tokio::time::Instant::now() + timeout;
-    let account = if credentials.directory_url() == Some(issuer.directory_url.as_str()) {
+    let account = if matches_directory(&credentials, issuer) {
         tokio::time::timeout_at(deadline, builder.from_credentials(credentials))
             .await
             .ok()
@@ -259,41 +284,47 @@ pub async fn revoke_instant_acme_certificate(
             )
         })?;
     let account = load_or_create_instant_acme_account(config, &target.issuer).await?;
-    let mut quarantine =
-        begin_managed_certificate_quarantine(&target.certificate).map_err(|error| {
+    let certificate = target.certificate.clone();
+    let issuer = target.issuer.clone();
+    // Early errors restore the pair on this worker. Only RemotePending can
+    // cross the await boundary, where cancellation must leave it quarantined.
+    let (mut quarantine, leaf) = tokio::task::spawn_blocking(move || {
+        let mut quarantine =
+            begin_managed_certificate_quarantine(&certificate).map_err(|error| {
+                account_error(
+                    &issuer,
+                    format!("failed to quarantine certificate before revocation: {error}"),
+                )
+            })?;
+        let certificate_pem = quarantine.read_quarantined_certificate().map_err(|error| {
             account_error(
-                &target.issuer,
-                format!("failed to quarantine certificate before revocation: {error}"),
+                &issuer,
+                format!("failed to read quarantined certificate: {error}"),
             )
         })?;
-    let certificate_pem = quarantine.read_quarantined_certificate().map_err(|error| {
-        account_error(
-            &target.issuer,
-            format!("failed to read quarantined certificate: {error}"),
-        )
-    })?;
-    use rustls::pki_types::pem::PemObject as _;
-    let leaf = rustls::pki_types::CertificateDer::pem_slice_iter(&certificate_pem)
-        .next()
-        .transpose()
-        .map_err(|error| {
+        use rustls::pki_types::pem::PemObject as _;
+        let leaf = rustls::pki_types::CertificateDer::pem_slice_iter(&certificate_pem)
+            .next()
+            .transpose()
+            .map_err(|error| {
+                account_error(
+                    &issuer,
+                    format!("failed to parse quarantined certificate: {error}"),
+                )
+            })?
+            .ok_or_else(|| {
+                account_error(&issuer, "quarantined certificate has no leaf certificate")
+            })?;
+        quarantine.mark_remote_pending().map_err(|error| {
             account_error(
-                &target.issuer,
-                format!("failed to parse quarantined certificate: {error}"),
-            )
-        })?
-        .ok_or_else(|| {
-            account_error(
-                &target.issuer,
-                "quarantined certificate has no leaf certificate",
+                &issuer,
+                format!("failed to persist pending revocation state: {error}"),
             )
         })?;
-    quarantine.mark_remote_pending().map_err(|error| {
-        account_error(
-            &target.issuer,
-            format!("failed to persist pending revocation state: {error}"),
-        )
-    })?;
+        Ok::<_, AcmeInstantClientError>((quarantine, leaf.into_owned()))
+    })
+    .await
+    .map_err(|_| account_error(&target.issuer, "ACME quarantine worker failed"))??;
     let revocation = tokio::time::timeout(
         ACME_ACCOUNT_OPERATION_TIMEOUT,
         account.revoke(&instant_acme::RevocationRequest {
@@ -303,7 +334,9 @@ pub async fn revoke_instant_acme_certificate(
     )
     .await
     .map_err(|_| account_error(&target.issuer, "ACME certificate revocation timed out"))
-    .and_then(|result| result.map_err(|error| account_error(&target.issuer, error.to_string())));
+    .and_then(|result| {
+        result.map_err(|error| account_error(&target.issuer, acme_diagnostic::bounded(error)))
+    });
     if let Err(primary) = revocation {
         let (certificate, private_key) = quarantine.quarantine_paths();
         return Err(account_error(
@@ -315,21 +348,26 @@ pub async fn revoke_instant_acme_certificate(
             ),
         ));
     }
-    quarantine.mark_remote_confirmed().map_err(|error| {
-        account_error(
-            &target.issuer,
-            format!("certificate was revoked but confirmation journaling failed: {error}"),
-        )
-    })?;
-    let (quarantined_certificate, quarantined_private_key) = quarantine
-        .complete()
-        .map_err(|error| account_error(&target.issuer, error.to_string()))?;
-    Ok(AcmeRevocationOutcome {
-        certificate: target.certificate,
-        quarantined_certificate,
-        quarantined_private_key,
-        replacement_required: true,
+    let issuer = target.issuer.clone();
+    tokio::task::spawn_blocking(move || {
+        quarantine.mark_remote_confirmed().map_err(|error| {
+            account_error(
+                &target.issuer,
+                format!("certificate was revoked but confirmation journaling failed: {error}"),
+            )
+        })?;
+        let (quarantined_certificate, quarantined_private_key) = quarantine
+            .complete()
+            .map_err(|error| account_error(&target.issuer, acme_diagnostic::bounded(error)))?;
+        Ok(AcmeRevocationOutcome {
+            certificate: target.certificate,
+            quarantined_certificate,
+            quarantined_private_key,
+            replacement_required: true,
+        })
     })
+    .await
+    .map_err(|_| account_error(&issuer, "ACME revocation completion worker failed"))?
 }
 
 fn account_error(issuer: &str, message: impl Into<String>) -> AcmeInstantClientError {

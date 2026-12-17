@@ -6,8 +6,6 @@ use sanitization::{SecretString, SecretVec};
 
 use fluxheim_config::AcmeExternalAccountBindingConfig;
 
-#[cfg(target_os = "linux")]
-use super::UNIX_O_NOFOLLOW;
 use super::{AcmeExternalAccountBindingSecrets, AcmeSecretLoadError, MAX_EAB_SECRET_BYTES};
 
 #[cfg(feature = "acme-client")]
@@ -144,7 +142,8 @@ fn read_eab_secret_file(
     field: &'static str,
     path: &Path,
 ) -> Result<SecretString, AcmeSecretLoadError> {
-    let file = open_regular_eab_secret_file(issuer, field, path)?;
+    let file = fluxheim_config::fs_trust::open_confidential_file(path)
+        .map_err(|error| eab_file_error(issuer, field, path, error))?;
     let metadata = file
         .metadata()
         .map_err(|error| eab_file_error(issuer, field, path, error))?;
@@ -197,51 +196,6 @@ fn read_eab_secret_file(
             path: path.to_path_buf(),
             message: error.to_string(),
         })
-}
-
-#[cfg(target_os = "linux")]
-fn open_regular_eab_secret_file(
-    issuer: &str,
-    field: &'static str,
-    path: &Path,
-) -> Result<std::fs::File, AcmeSecretLoadError> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(UNIX_O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| eab_file_error(issuer, field, path, error))
-}
-
-#[cfg(windows)]
-fn open_regular_eab_secret_file(
-    issuer: &str,
-    field: &'static str,
-    path: &Path,
-) -> Result<std::fs::File, AcmeSecretLoadError> {
-    fluxheim_config::fs_trust::open_confidential_file(path)
-        .map_err(|error| eab_file_error(issuer, field, path, error))
-}
-
-#[cfg(all(not(target_os = "linux"), not(windows)))]
-fn open_regular_eab_secret_file(
-    issuer: &str,
-    field: &'static str,
-    path: &Path,
-) -> Result<std::fs::File, AcmeSecretLoadError> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| eab_file_error(issuer, field, path, error))?;
-    if !metadata.file_type().is_file() {
-        return Err(AcmeSecretLoadError::FileRead {
-            issuer: issuer.to_owned(),
-            field,
-            path: path.to_path_buf(),
-            message: "not a regular file".to_owned(),
-        });
-    }
-
-    std::fs::File::open(path).map_err(|error| eab_file_error(issuer, field, path, error))
 }
 
 fn eab_file_error(

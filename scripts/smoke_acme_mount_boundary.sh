@@ -52,13 +52,14 @@ select_container_runtime() {
 run_ownership_test() {
     # A separate private tmpfs provides two UIDs without granting mount privileges.
     ownership_test=alpn_control::directory_tests::root_broker_refuses_foreign_owner_without_modifying_storage
+    issuer_test=acme_instant_http::policy_tests::root_client_rejects_foreign_eab_and_ca_files
     ownership_result=$("$runtime" run --rm --network none --read-only --cap-drop ALL \
         --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
         --pids-limit 64 --tmpfs /work:rw,nosuid,nodev,noexec,mode=0700,size=8m \
         --user 0:0 --workdir /work --entrypoint /fluxheim-acme-test \
-        -v "$test_binary:/fluxheim-acme-test:ro,Z" "$image" --exact "$ownership_test" --ignored)
+        -v "$test_binary:/fluxheim-acme-test:ro,Z" "$image" --exact "$ownership_test" "$issuer_test" --ignored)
     printf '%s\n' "$ownership_result"
-    printf '%s\n' "$ownership_result" | grep -Fq '1 passed; 0 failed'
+    printf '%s\n' "$ownership_result" | grep -Fq '2 passed; 0 failed'
 }
 
 run_in_constrained_container() {

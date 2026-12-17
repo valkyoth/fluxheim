@@ -139,14 +139,62 @@ fn http_01_error_context_lists_all_published_urls() {
     assert!(!message.contains("token-b"));
 }
 
+fn write_secret(path: &std::path::Path, value: &str) {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap()
+        .write_all(value.as_bytes())
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn eab_requires_private_files_and_trusted_ancestors() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = fluxheim_common::test_support::unique_temp_path("eab-permissions");
+    let dir = root.join("private");
+    std::fs::create_dir_all(&dir).unwrap();
+    let kid = dir.join("kid");
+    let hmac = dir.join("hmac");
+    write_secret(&kid, "id");
+    write_secret(&hmac, "value");
+    let mut config = acme_config_with_vhosts(Vec::new());
+    config.tls.acme.issuers = vec![eab_file_issuer(&kid, &hmac)];
+    let load = || load_external_account_binding(&config, "actalis");
+    let mode = |path: &std::path::Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
+    };
+    for path in [&kid, &hmac] {
+        for bits in [0o640, 0o644, 0o620] {
+            mode(path, bits);
+            assert!(matches!(load(), Err(AcmeSecretLoadError::FileRead { .. })));
+        }
+        mode(path, 0o400);
+        assert!(load().is_ok());
+    }
+    mode(&root, 0o770);
+    assert!(matches!(load(), Err(AcmeSecretLoadError::FileRead { .. })));
+    mode(&root, 0o700);
+    assert!(load().is_ok());
+}
+
 #[test]
 fn eab_file_secrets_are_trimmed_bounded_and_redacted() {
     let root = fluxheim_common::test_support::unique_temp_path("acme-eab-file-secrets");
     std::fs::create_dir_all(&root).unwrap();
     let key_id = root.join("kid");
     let hmac_key = root.join("hmac");
-    std::fs::write(&key_id, " kid-value\n").unwrap();
-    std::fs::write(&hmac_key, " hmac-value\n").unwrap();
+    write_secret(&key_id, " kid-value\n");
+    write_secret(&hmac_key, " hmac-value\n");
     let mut config = acme_config_with_vhosts(Vec::new());
     config.tls.acme.issuers = vec![eab_file_issuer(&key_id, &hmac_key)];
 
@@ -174,8 +222,8 @@ fn eab_file_secret_rejects_empty_value() {
     std::fs::create_dir_all(&root).unwrap();
     let key_id = root.join("kid");
     let hmac_key = root.join("hmac");
-    std::fs::write(&key_id, "\n").unwrap();
-    std::fs::write(&hmac_key, "hmac-value").unwrap();
+    write_secret(&key_id, "\n");
+    write_secret(&hmac_key, "hmac-value");
     let mut config = acme_config_with_vhosts(Vec::new());
     config.tls.acme.issuers = vec![eab_file_issuer(&key_id, &hmac_key)];
 
@@ -194,12 +242,11 @@ fn eab_file_secret_rejects_oversized_value() {
     std::fs::create_dir_all(&root).unwrap();
     let key_id = root.join("kid");
     let hmac_key = root.join("hmac");
-    std::fs::write(&key_id, "k").unwrap();
-    std::fs::write(
+    write_secret(&key_id, "k");
+    write_secret(
         &hmac_key,
-        "h".repeat((super::MAX_EAB_SECRET_BYTES + 1) as usize),
-    )
-    .unwrap();
+        &"h".repeat((super::MAX_EAB_SECRET_BYTES + 1) as usize),
+    );
     let mut config = acme_config_with_vhosts(Vec::new());
     config.tls.acme.issuers = vec![eab_file_issuer(&key_id, &hmac_key)];
 
@@ -221,9 +268,9 @@ fn eab_file_secret_rejects_symlinked_file() {
     let real_key_id = root.join("real-kid");
     let key_id = root.join("kid");
     let hmac_key = root.join("hmac");
-    std::fs::write(&real_key_id, "kid-value").unwrap();
+    write_secret(&real_key_id, "kid-value");
     std::os::unix::fs::symlink(&real_key_id, &key_id).unwrap();
-    std::fs::write(&hmac_key, "hmac-value").unwrap();
+    write_secret(&hmac_key, "hmac-value");
     let mut config = acme_config_with_vhosts(Vec::new());
     config.tls.acme.issuers = vec![eab_file_issuer(&key_id, &hmac_key)];
 

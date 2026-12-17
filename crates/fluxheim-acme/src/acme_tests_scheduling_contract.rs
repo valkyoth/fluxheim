@@ -128,16 +128,53 @@ fn cancelling_mid_tick_keeps_completed_failures_but_not_pending_attempts() {
         .unwrap();
     let mut worker = crate::BackgroundRenewals::new(&config);
     rt.block_on(async {
-        // Keep the second target's filesystem bootstrap pending until the tick is dropped.
+        // Even the initial certificate observation must yield to the runtime.
         let (release, gate) = std::sync::mpsc::channel();
         let blocker =
             tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)));
         {
-            let mut tick = Box::pin(worker.tick(now));
+            let mut tick =
+                Box::pin(worker.tick_with_clock(now, || panic!("observation ran inline")));
             assert!(futures::poll!(&mut tick).is_pending());
         }
         release.send(()).unwrap();
         blocker.await.unwrap().unwrap();
+        // Hold the second issuer's actual lifecycle lock. Wait for the first
+        // failure to be recorded instead of assuming a fixed poll count.
+        let acme = &config.tls.acme;
+        let issuer = acme
+            .issuers
+            .iter()
+            .find(|i| i.name == acme.default_issuer)
+            .unwrap();
+        let held = begin_account_bootstrap(
+            acme.storage.as_deref().unwrap(),
+            &issuer.name,
+            &issuer.directory_url,
+        )
+        .unwrap();
+        {
+            let calls = std::cell::Cell::new(0);
+            let mut tick = Box::pin(worker.tick_with_clock(now, || {
+                calls.set(calls.get() + 1);
+                std::time::Instant::now()
+            }));
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                std::future::poll_fn(|cx| {
+                    use std::future::Future as _;
+                    assert!(tick.as_mut().poll(cx).is_pending());
+                    if calls.get() == 2 {
+                        std::task::Poll::Ready(())
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        drop(held);
         let retried = worker.tick(now).await.unwrap();
         assert_eq!(retried.attempted, 1);
         assert_eq!(retried.failed[0].vhost_name, "b");

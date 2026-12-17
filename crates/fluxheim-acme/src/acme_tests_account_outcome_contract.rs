@@ -7,6 +7,7 @@ use std::time::Instant;
 #[derive(Clone, Copy)]
 enum Outcome {
     Accepted,
+    Revoked,
     Rejected,
     AcceptedWithTruncatedReply,
     Malformed,
@@ -55,10 +56,23 @@ fn serve_outcome(
                 "newNonce": format!("{base}/nonce"),
                 "newAccount": format!("{base}/new-account"),
                 "newOrder": format!("{base}/new-order"),
+                "revokeCert": format!("{base}/revoke"),
             });
             reply(&mut stream, "200 OK", &directory.to_string());
         } else if request.starts_with("HEAD /nonce ") {
             reply(&mut stream, "200 OK", "");
+        } else if matches!(outcome, Outcome::Revoked) {
+            assert!(request.starts_with("POST /revoke "));
+            let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let payload = base64_ng::URL_SAFE_NO_PAD
+                .decode_vec(envelope["payload"].as_str().unwrap().as_bytes())
+                .unwrap();
+            let object: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert!(object["certificate"].is_string());
+            reply(&mut stream, "200 OK", "");
+            stream.conn.send_close_notify();
+            stream.flush().unwrap();
+            return true;
         } else {
             assert!(
                 request.starts_with("POST /account/1 "),
@@ -96,6 +110,7 @@ fn serve_outcome(
                 Outcome::UnexpectedStatus => reply(&mut stream, "200 OK", r#"{"status":"valid"}"#),
                 Outcome::Redirect => reply(&mut stream, "302 Found", r#"{"status":"deactivated"}"#),
                 Outcome::Accepted => reply(&mut stream, "200 OK", r#"{"status":"deactivated"}"#),
+                Outcome::Revoked => unreachable!(),
                 Outcome::Rejected => reply(
                     &mut stream,
                     "503 Service Unavailable",
@@ -254,6 +269,44 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         allow_unadvertised_terms_of_service: false,
         eab: None,
     }];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (notify, applied) = tokio::sync::oneshot::channel();
+    let worker =
+        std::thread::spawn(move || serve_outcome(listener, Arc::new(tls), outcome, notify));
+    if matches!(outcome, Outcome::Revoked) {
+        config.tls.enabled = true;
+        config.tls.acme.enabled = true;
+        config.tls.acme.default_issuer = "fixture".into();
+        config.vhosts = vec![managed_vhost("example")];
+        let paths = install_managed_certificate(
+            &storage,
+            "example",
+            test_certificate_pem(),
+            test_private_key_pem(),
+            &["example.test".into()],
+        )
+        .unwrap();
+        let result = runtime
+            .block_on(crate::revoke_instant_acme_certificate(&config, "example"))
+            .unwrap();
+        assert!(worker.join().unwrap());
+        assert!(result.replacement_required);
+        assert_eq!(
+            std::fs::read(result.quarantined_certificate).unwrap(),
+            test_certificate_pem()
+        );
+        assert_eq!(
+            std::fs::read(result.quarantined_private_key).unwrap(),
+            test_private_key_pem()
+        );
+        recover_managed_certificate_transaction(&storage, "example").unwrap();
+        assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+        assert!(active.is_file());
+        return;
+    }
     let invoke = |operation: &str| {
         let config_file = root.0.join("fixture.toml");
         std::fs::write(&config_file, format!(
@@ -278,13 +331,6 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             Err(String::from_utf8(output.stderr).unwrap())
         }
     };
-    let (notify, applied) = tokio::sync::oneshot::channel();
-    let worker =
-        std::thread::spawn(move || serve_outcome(listener, Arc::new(tls), outcome, notify));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let result = runtime.block_on(async {
         assert!(
             crate::reconcile_instant_acme_account(&config, "fixture")
@@ -294,6 +340,10 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         assert!(active.is_file() && !pending.exists());
         let mut wrong = config.clone();
         wrong.tls.acme.issuers[0].directory_url.push_str("-other");
+        let Err(error) = crate::load_or_create_instant_acme_account(&wrong, "fixture").await else {
+            panic!("renewal accepted mismatched account directory");
+        };
+        assert!(error.to_string().contains("another ACME directory"));
         assert!(
             crate::deactivate_instant_acme_account(&wrong, "fixture")
                 .await
@@ -394,6 +444,11 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         worker.join().unwrap(),
         !matches!(outcome, Outcome::Rejected | Outcome::Redirect)
     );
+}
+
+#[test]
+fn confirmed_certificate_revocation_stays_quarantined_after_recovery() {
+    check_outcome(Outcome::Revoked);
 }
 
 #[test]

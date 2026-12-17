@@ -56,26 +56,62 @@ pub fn lock_managed_certificate_pair(
     AcmeCertificateReadLock::acquire(directory)
 }
 
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn wait_for_lock<T>(
+    timeout: std::time::Duration,
+    mut attempt: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<T> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(lock) = attempt()? {
+            return Ok(lock);
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "ACME file lock deadline exceeded",
+            ));
+        }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+    }
+}
+
+fn open_lock_file(directory: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        open_mutation_lock(directory).map(File::from)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(ACME_MUTATION_LOCK_FILE))
+    }
+}
+
+fn try_lock(file: &File, shared: bool) -> io::Result<Option<()>> {
+    let result = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match result {
+        Ok(()) => Ok(Some(())),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 impl AcmeCertificateReadLock {
     fn acquire(directory: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            let lock = open_mutation_lock(directory)?;
-            rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockShared)?;
-            Ok(Self { file: lock.into() })
-        }
-
-        #[cfg(not(unix))]
-        {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join(ACME_MUTATION_LOCK_FILE))?;
-            file.lock_shared()?;
-            Ok(Self { file })
-        }
+        let file = open_lock_file(directory)?;
+        wait_for_lock(LOCK_WAIT, || try_lock(&file, true))?;
+        Ok(Self { file })
     }
 }
 
@@ -87,51 +123,14 @@ impl Drop for AcmeCertificateReadLock {
 
 impl AcmeMutationLock {
     pub(crate) fn acquire(directory: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            let lock = open_mutation_lock(directory)?;
-            rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
-            Ok(Self { file: lock.into() })
-        }
-
-        #[cfg(not(unix))]
-        {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join(ACME_MUTATION_LOCK_FILE))?;
-            file.lock()?;
-            Ok(Self { file })
-        }
+        let file = open_lock_file(directory)?;
+        wait_for_lock(LOCK_WAIT, || try_lock(&file, false))?;
+        Ok(Self { file })
     }
 
     pub(crate) fn try_acquire(directory: &Path) -> io::Result<Option<Self>> {
-        #[cfg(unix)]
-        {
-            let lock = open_mutation_lock(directory)?;
-            match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(Some(Self { file: lock.into() })),
-                Err(error) if error == rustix::io::Errno::AGAIN => Ok(None),
-                Err(error) => Err(error.into()),
-            }
-        }
-
-        #[cfg(not(unix))]
-        {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join(ACME_MUTATION_LOCK_FILE))?;
-            match file.try_lock() {
-                Ok(()) => Ok(Some(Self { file })),
-                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(error)) => Err(error),
-            }
-        }
+        let file = open_lock_file(directory)?;
+        Ok(try_lock(&file, false)?.map(|()| Self { file }))
     }
 }
 
@@ -156,6 +155,24 @@ pub(crate) fn unique_transaction_id() -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contended_read_and_write_locks_time_out_and_recover() {
+        let dir = fluxheim_common::test_support::unique_temp_path("acme-lock-deadline");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = AcmeMutationLock::acquire(&dir).unwrap();
+        let file = open_lock_file(&dir).unwrap();
+        for shared in [false, true] {
+            let error = wait_for_lock(std::time::Duration::from_millis(35), || {
+                try_lock(&file, shared)
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        }
+        drop(held);
+        assert!(AcmeMutationLock::try_acquire(&dir).unwrap().is_some());
+        assert!(AcmeCertificateReadLock::acquire(&dir).is_ok());
+    }
 
     #[cfg(unix)]
     #[test]

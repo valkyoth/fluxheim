@@ -210,6 +210,7 @@ mod acme_certificate_paths;
 mod acme_challenges;
 #[path = "acme_cleanup.rs"]
 mod acme_cleanup;
+mod acme_diagnostic;
 mod acme_order;
 mod acme_order_slot;
 pub use acme_order::reconcile_managed_challenges;
@@ -234,6 +235,8 @@ mod acme_names;
 mod acme_pem;
 #[path = "acme_queue.rs"]
 mod acme_queue;
+#[cfg(feature = "acme-client")]
+mod acme_storage_async;
 #[path = "acme_targets.rs"]
 mod acme_targets;
 #[cfg(feature = "acme-client")]
@@ -324,7 +327,7 @@ use acme_pem::validate_issued_material;
 pub use acme_queue::{
     next_retry_at, plan_renewal_queue, renewal_held, toml_offset_datetime_to_system_time,
 };
-pub use acme_targets::{managed_acme_targets, renewal_targets};
+pub use acme_targets::{managed_acme_targets, observe_configured_certificates, renewal_targets};
 #[cfg(all(test, feature = "acme-client"))]
 use acme_tls_alpn::tls_alpn_01_certificate;
 pub use acme_transaction::{AcmeCertificateReadLock, lock_managed_certificate_pair};
@@ -369,7 +372,7 @@ pub fn execute_renewal<Client: AcmeIssuerClient>(
             .prepare_http_01_order(request)
             .map_err(|error| AcmeRenewalError::Client {
                 issuer: item.target.issuer.clone(),
-                message: error.to_string(),
+                message: acme_diagnostic::bounded(error),
             })?;
     let challenge_store = AcmeHttp01ChallengeStore::new(storage, &item.target.vhost_name);
     if order.challenges.len() > acme_order_slot::MAX {
@@ -457,13 +460,6 @@ pub fn load_external_account_binding(
         &issuer.name,
         eab,
     )?))
-}
-
-pub fn observe_configured_certificates(config: &Config) -> Vec<CertificateObservation> {
-    renewal_targets(config)
-        .into_iter()
-        .filter_map(|target| observe_target_certificate(&target).ok().flatten())
-        .collect()
 }
 
 fn write_challenge_file(path: &Path, contents: &[u8]) -> io::Result<()> {

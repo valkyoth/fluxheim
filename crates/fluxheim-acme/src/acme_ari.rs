@@ -122,8 +122,12 @@ async fn allows_renewal_now(config: &Config, item: &AcmeRenewalItem, now: System
     else {
         return fallback;
     };
-    let Ok(Some(certificate_pem)) =
-        read_bounded_certificate_file(&item.target.certificate.cert_path)
+    if !acme_instant_account::matches_directory(&credentials, issuer) {
+        return fallback;
+    }
+    let path = item.target.certificate.cert_path.clone();
+    let Ok(Ok(Some(certificate_pem))) =
+        tokio::task::spawn_blocking(move || read_bounded_certificate_file(&path)).await
     else {
         return fallback;
     };
@@ -142,7 +146,7 @@ async fn allows_renewal_now(config: &Config, item: &AcmeRenewalItem, now: System
     if let Some(decision) = cached_decision(&cache_key, now, fallback) {
         return decision;
     }
-    let Ok(builder) = bounded_acme_account_builder(issuer) else {
+    let Ok(builder) = bounded_acme_account_builder(issuer).await else {
         return fallback;
     };
     let Ok(Ok(account)) = tokio::time::timeout(
@@ -167,8 +171,8 @@ async fn allows_renewal_now(config: &Config, item: &AcmeRenewalItem, now: System
         Ok(Err(error)) => {
             log::warn!(
                 target: "fluxheim::acme",
-                "ACME ARI lookup failed for vhost {}: {error}; using configured renewal window",
-                item.target.vhost_name
+                "ACME ARI lookup failed for vhost {}: {}; using configured renewal window",
+                item.target.vhost_name, acme_diagnostic::bounded(error)
             );
             return fallback;
         }

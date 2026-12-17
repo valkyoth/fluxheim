@@ -169,6 +169,13 @@ Custom issuers require a unique name and HTTPS directory URL. Use a private
 `ca_bundle_file` trust configuration for an internal test CA; do not disable
 server verification to make a staging endpoint work.
 
+All ACME requests, including renewal information (ARI), must use the directory's
+HTTPS host and effective port. A missing port means 443. Split-origin issuers
+are not supported. Stored account credentials must name the exact directory URL;
+use a different issuer name and register a separate account when switching
+directories. An unavailable ARI lookup falls back to local renewal policy.
+The terms URL is compared as metadata, not fetched.
+
 Some issuers require External Account Binding (EAB). This binds a new ACME
 account to credentials from that issuer. The [Actalis template](../../examples/acme-actalis.toml)
 uses systemd credentials. Containers can instead mount two read-only secret
@@ -176,14 +183,26 @@ files and replace its EAB table with:
 
 ```toml
 [tls.acme.issuers.eab]
-key_id_file = "/run/secrets/actalis-eab-kid"
-hmac_key_file = "/run/secrets/actalis-eab-hmac-key"
+key_id_file = "/fh-actalis-eab-kid"
+hmac_key_file = "/fh-actalis-eab-hmac-key"
 ```
 
 Environment and systemd-credential alternatives, constraints and defaults are
 listed in the reference. Select exactly one source for each value. Never put
 the HMAC secret into a command argument, checked-in TOML, diagnostic output or
 this documentation. Protect secret parents as well as the files themselves.
+
+Both EAB files (including systemd credential files) must be private to the
+service: use mode `0400` or `0600` on Unix or a confidential ACL on Windows.
+CA bundles may be public (`0644`). Both types require trusted owners and
+ancestors, no symlinks and no untrusted write access. In containers, mount
+the files directly as in the [Compose example](../../examples/podman-compose-acme.yml);
+read-only mounts do not correct unsafe host permissions or an overlay-backed
+parent directory.
+
+Certificate readers and writers wait up to ten seconds for a contended file
+lock. This limits lock contention, not the duration of a filesystem operation
+already in progress. Issuer diagnostics are single-line and capped at 4096 bytes.
 
 ## Renewal, Holds And Reload
 

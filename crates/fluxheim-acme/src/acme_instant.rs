@@ -54,7 +54,7 @@ async fn execute_instant_acme_renewal_inner(
     let account = load_or_create_instant_acme_account(config, &item.target.issuer)
         .await
         .map_err(instant_client_error_to_renewal_error)?;
-    let mut ownership = acme_order::Order::new().map_err(acme_cleanup::order_error)?;
+    let mut ownership = Some(acme_order::Order::new().map_err(acme_cleanup::order_error)?);
     let mut published = Vec::with_capacity(item.target.domains.len());
     let mut leases = Vec::new();
 
@@ -70,7 +70,7 @@ async fn execute_instant_acme_renewal_inner(
             .await
             .map_err(|error| AcmeRenewalError::Client {
                 issuer: item.target.issuer.clone(),
-                message: error.to_string(),
+                message: acme_diagnostic::bounded(error),
             })?;
 
         {
@@ -79,7 +79,7 @@ async fn execute_instant_acme_renewal_inner(
                 let mut authorization =
                     authorization.map_err(|error| AcmeRenewalError::Client {
                         issuer: item.target.issuer.clone(),
-                        message: error.to_string(),
+                        message: acme_diagnostic::bounded(error),
                     })?;
                 if authorization.status == instant_acme::AuthorizationStatus::Valid {
                     continue;
@@ -124,11 +124,23 @@ async fn execute_instant_acme_renewal_inner(
                         })?,
                     );
                 } else {
+                    if published.len() >= item.target.domains.len()
+                        || !valid_http_01_token(&challenge.token)
+                    {
+                        return Err(acme_cleanup::order_error(io::ErrorKind::InvalidData.into()));
+                    }
                     let token = challenge.token.clone();
-                    let key_authorization = challenge.key_authorization().as_str().to_owned();
-                    ownership
-                        .http(storage, &item.target.vhost_name, &token, &key_authorization)
-                        .map_err(acme_cleanup::order_error)?;
+                    let key_authorization =
+                        SecretString::from_secret_str(challenge.key_authorization().as_str());
+                    acme_storage_async::publish_http(
+                        &mut ownership,
+                        storage,
+                        &item.target.vhost_name,
+                        &token,
+                        key_authorization,
+                    )
+                    .await
+                    .map_err(acme_cleanup::order_error)?;
                     published.push(token);
                 }
                 challenge
@@ -190,17 +202,15 @@ async fn execute_instant_acme_renewal_inner(
                 ),
             })?
             .into_bytes();
-        let certificate = private_key_pem
-            .with_secret(|private_key| {
-                install_managed_certificate(
-                    storage,
-                    &item.target.vhost_name,
-                    &fullchain_pem,
-                    private_key,
-                    &item.target.domains,
-                )
-            })
-            .map_err(AcmeRenewalError::CertificateInstall)?;
+        let certificate = acme_storage_async::install(
+            storage,
+            &item.target,
+            AcmeIssuedCertificate {
+                fullchain_pem,
+                private_key_pem,
+            },
+        )
+        .await?;
 
         Ok(AcmeRenewalOutcome {
             vhost_name: item.target.vhost_name.clone(),
@@ -212,7 +222,9 @@ async fn execute_instant_acme_renewal_inner(
     }
     .await;
 
-    let cleanup = ownership.finish().map_err(acme_cleanup::order_error);
+    let cleanup = acme_storage_async::finish(ownership)
+        .await
+        .map_err(acme_cleanup::order_error);
     finish_renewal_cleanup(result, cleanup)
 }
 
@@ -230,7 +242,7 @@ pub async fn renew_due_instant_acme_targets(
     config: &Config,
     now: SystemTime,
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
-    let observations = observe_configured_certificates(config);
+    let observations = acme_storage_async::observe(config).await?;
     let queue = plan_renewal_queue(config, &observations, now);
     execute_due_instant_acme_queue(config, &queue, now).await
 }
@@ -253,7 +265,7 @@ pub async fn renew_selected_instant_acme_targets(
     let mut queue = if force_renew {
         plan_renewal_queue(config, &[], now)
     } else {
-        let observations = observe_configured_certificates(config);
+        let observations = acme_storage_async::observe(config).await?;
         plan_renewal_queue(config, &observations, now)
     };
     queue.retain(|item| item.target.vhost_name == vhost_name);
@@ -296,7 +308,7 @@ pub(super) async fn execute_instant_acme_item(
                 vhost_name: item.target.vhost_name.clone(),
                 issuer: item.target.issuer.clone(),
                 domains: item.target.domains.clone(),
-                error: error.to_string(),
+                error: acme_diagnostic::bounded(error),
             });
             false
         }

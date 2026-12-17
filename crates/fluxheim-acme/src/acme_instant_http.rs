@@ -14,7 +14,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use instant_acme::{BodyWrapper, BytesResponse, HttpClient};
 
-use crate::AcmeInstantClientError;
+use crate::{AcmeInstantClientError, acme_diagnostic::bounded};
 
 pub(crate) const MAX_ACME_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const ACME_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,10 +27,13 @@ type InnerClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, BodyWrapp
 #[derive(Clone)]
 struct BoundedAcmeHttpClient {
     inner: InnerClient,
+    origin: http::uri::Authority,
 }
 
 impl BoundedAcmeHttpClient {
     fn try_new(issuer: &fluxheim_config::AcmeIssuerConfig) -> Result<Self, BoundedAcmeHttpError> {
+        let origin =
+            endpoint_authority(&issuer.directory_url).ok_or(BoundedAcmeHttpError::Origin)?;
         let mut connector = HttpConnector::new();
         connector.enforce_http(false);
         connector.set_connect_timeout(Some(ACME_CONNECT_TIMEOUT));
@@ -44,7 +47,7 @@ impl BoundedAcmeHttpClient {
                 .https_only()
                 .enable_http1()
                 .enable_http2()
-                .build()
+                .wrap_connector(connector)
         } else {
             HttpsConnectorBuilder::new()
                 .with_native_roots()
@@ -52,11 +55,22 @@ impl BoundedAcmeHttpClient {
                 .https_only()
                 .enable_http1()
                 .enable_http2()
-                .build()
+                .wrap_connector(connector)
         };
         Ok(Self {
+            origin,
             inner: Client::builder(TokioExecutor::new()).build(https),
         })
+    }
+
+    async fn for_issuer(
+        issuer: &fluxheim_config::AcmeIssuerConfig,
+    ) -> Result<Self, AcmeInstantClientError> {
+        let config = issuer.clone();
+        tokio::task::spawn_blocking(move || Self::try_new(&config))
+            .await
+            .map_err(|_| issuer_probe_error(issuer, "ACME trust store worker failed"))?
+            .map_err(|error| issuer_probe_error(issuer, bounded(error)))
     }
 
     async fn request_bounded(
@@ -84,6 +98,13 @@ impl HttpClient for BoundedAcmeHttpClient {
         &self,
         request: http::Request<BodyWrapper<Bytes>>,
     ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, instant_acme::Error>> + Send>> {
+        if !same_origin(&self.origin, request.uri()) {
+            return Box::pin(async {
+                Err(instant_acme::Error::Other(Box::new(
+                    BoundedAcmeHttpError::Origin,
+                )))
+            });
+        }
         let inner = self.inner.clone();
         Box::pin(async move {
             tokio::time::timeout(ACME_REQUEST_TIMEOUT, Self::request_bounded(inner, request))
@@ -98,6 +119,7 @@ impl HttpClient for BoundedAcmeHttpClient {
 #[derive(Debug)]
 enum BoundedAcmeHttpError {
     Body(String),
+    Origin,
     InvalidTrustBundle,
     RequestTimeout,
     ResponseTooLarge,
@@ -108,6 +130,9 @@ impl fmt::Display for BoundedAcmeHttpError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Body(message) => write!(formatter, "ACME HTTP response body failed: {message}"),
+            Self::Origin => {
+                formatter.write_str("ACME endpoint outside configured HTTPS issuer origin")
+            }
             Self::InvalidTrustBundle => write!(
                 formatter,
                 "ACME issuer CA bundle is empty, oversized, symlinked, or invalid"
@@ -150,7 +175,7 @@ where
         .min(max_bytes);
     let mut output = BytesMut::with_capacity(initial);
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|error| BoundedAcmeHttpError::Body(error.to_string()))?;
+        let frame = frame.map_err(|error| BoundedAcmeHttpError::Body(bounded(error)))?;
         let Ok(data) = frame.into_data() else {
             continue;
         };
@@ -165,34 +190,24 @@ where
     Ok(output.freeze())
 }
 
-pub(crate) fn bounded_acme_account_builder(
+pub(crate) async fn bounded_acme_account_builder(
     issuer: &fluxheim_config::AcmeIssuerConfig,
 ) -> Result<instant_acme::AccountBuilder, AcmeInstantClientError> {
-    let client = BoundedAcmeHttpClient::try_new(issuer).map_err(|error| {
-        AcmeInstantClientError::Account {
-            issuer: issuer.name.clone(),
-            message: error.to_string(),
-        }
-    })?;
+    let client = BoundedAcmeHttpClient::for_issuer(issuer).await?;
     Ok(instant_acme::Account::builder_with_http(Box::new(client)))
 }
 
 pub(crate) async fn probe_acme_directory(
     issuer: &fluxheim_config::AcmeIssuerConfig,
 ) -> Result<(), AcmeInstantClientError> {
-    let client = BoundedAcmeHttpClient::try_new(issuer).map_err(|error| {
-        AcmeInstantClientError::Account {
-            issuer: issuer.name.clone(),
-            message: error.to_string(),
-        }
-    })?;
+    let client = BoundedAcmeHttpClient::for_issuer(issuer).await?;
     let request = http::Request::builder()
         .method(http::Method::GET)
         .uri(&issuer.directory_url)
         .body(BodyWrapper::default())
         .map_err(|error| AcmeInstantClientError::Account {
             issuer: issuer.name.clone(),
-            message: error.to_string(),
+            message: bounded(error),
         })?;
     let response =
         client
@@ -200,14 +215,14 @@ pub(crate) async fn probe_acme_directory(
             .await
             .map_err(|error| AcmeInstantClientError::Account {
                 issuer: issuer.name.clone(),
-                message: error.to_string(),
+                message: bounded(error),
             })?;
     let status = response.parts.status;
     let mut body = response.body;
     let bytes = body
         .into_bytes()
         .await
-        .map_err(|error| issuer_probe_error(issuer, error.to_string()))?;
+        .map_err(|error| issuer_probe_error(issuer, bounded(error)))?;
     validate_acme_directory_response(issuer, status, &bytes)
 }
 
@@ -240,15 +255,20 @@ fn validate_acme_directory_response(
     }
     let directory: DirectoryProbe = serde_json::from_slice(bytes)
         .map_err(|_| issuer_probe_error(issuer, "response is not a valid ACME directory"))?;
+    let origin = endpoint_authority(&issuer.directory_url)
+        .ok_or_else(|| issuer_probe_error(issuer, "invalid ACME directory origin"))?;
     for (name, endpoint) in [
         ("newNonce", directory.new_nonce.as_str()),
         ("newAccount", directory.new_account.as_str()),
         ("newOrder", directory.new_order.as_str()),
     ] {
-        if !valid_acme_endpoint(endpoint) {
+        if !endpoint
+            .parse::<http::Uri>()
+            .is_ok_and(|uri| same_origin(&origin, &uri))
+        {
             return Err(issuer_probe_error(
                 issuer,
-                format!("ACME directory {name} endpoint is not a valid HTTPS URL"),
+                format!("ACME directory {name} endpoint is outside the configured HTTPS origin"),
             ));
         }
     }
@@ -264,17 +284,33 @@ fn validate_acme_directory_response(
     }
 }
 
-fn valid_acme_endpoint(endpoint: &str) -> bool {
-    let Ok(uri) = endpoint.parse::<http::Uri>() else {
+fn endpoint_authority(endpoint: &str) -> Option<http::uri::Authority> {
+    let uri = endpoint.parse::<http::Uri>().ok()?;
+    let authority = uri.authority()?;
+    same_origin(authority, &uri).then(|| authority.clone())
+}
+
+fn same_origin(expected: &http::uri::Authority, actual: &http::Uri) -> bool {
+    let Some(authority) = actual.authority() else {
         return false;
     };
-    uri.scheme_str() == Some("https")
-        && uri.authority().is_some_and(|authority| {
-            !authority.host().is_empty()
-                && authority.as_str().len() <= 255
-                && !authority.as_str().contains('@')
-        })
-        && uri.path().starts_with('/')
+    let host = authority.host();
+    let raw = authority.as_str();
+    // port_u16 alone cannot distinguish an omitted port from an invalid one.
+    let valid_port = raw.len() == host.len()
+        || (authority.port_u16().is_some_and(|p| p != 0)
+            && raw
+                .strip_prefix(host)
+                .and_then(|s| s.strip_prefix(':'))
+                .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())));
+    actual.scheme_str() == Some("https")
+        && !host.is_empty()
+        && raw.len() <= 255
+        && !raw.contains('@')
+        && valid_port
+        && host.eq_ignore_ascii_case(expected.host())
+        && authority.port_u16().unwrap_or(443) == expected.port_u16().unwrap_or(443)
+        && actual.path().starts_with('/')
 }
 
 fn issuer_probe_error(
@@ -288,7 +324,8 @@ fn issuer_probe_error(
 }
 
 fn load_ca_bundle(path: &std::path::Path) -> Result<rustls::RootCertStore, BoundedAcmeHttpError> {
-    let file = open_ca_bundle_no_follow(path).map_err(BoundedAcmeHttpError::TrustStore)?;
+    let file = fluxheim_config::fs_trust::open_regular_file(path)
+        .map_err(BoundedAcmeHttpError::TrustStore)?;
     let metadata = file.metadata().map_err(BoundedAcmeHttpError::TrustStore)?;
     if !metadata.is_file() || metadata.len() > MAX_ACME_CA_BUNDLE_BYTES {
         return Err(BoundedAcmeHttpError::InvalidTrustBundle);
@@ -310,23 +347,12 @@ fn load_ca_bundle(path: &std::path::Path) -> Result<rustls::RootCertStore, Bound
     Ok(roots)
 }
 
-fn open_ca_bundle_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(super::UNIX_O_NOFOLLOW);
-    }
-    options.open(path)
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use super::BoundedAcmeHttpClient;
     use super::{
-        MAX_ACME_RESPONSE_BYTES, collect_capped_body, valid_acme_endpoint,
+        MAX_ACME_RESPONSE_BYTES, collect_capped_body, endpoint_authority,
         validate_acme_directory_response,
     };
     use bytes::Bytes;
@@ -399,6 +425,18 @@ mod tests {
             "meta":{"termsOfService":"https://acme.example.test/terms/v2"}
         }"#;
         validate_acme_directory_response(&issuer, http::StatusCode::OK, valid).unwrap();
+        for field in ["newNonce", "newAccount", "newOrder"] {
+            let mut changed: serde_json::Value = serde_json::from_slice(valid).unwrap();
+            changed[field] = "https://another.example.test/path".into();
+            assert!(
+                validate_acme_directory_response(
+                    &issuer,
+                    http::StatusCode::OK,
+                    &serde_json::to_vec(&changed).unwrap()
+                )
+                .is_err()
+            );
+        }
 
         let non_acme = br#"{"status":"ok"}"#;
         assert!(validate_acme_directory_response(&issuer, http::StatusCode::OK, non_acme).is_err());
@@ -435,17 +473,27 @@ mod tests {
 
     #[test]
     fn acme_endpoint_requires_parsed_https_authority() {
-        assert!(valid_acme_endpoint("https://acme.example.test/new-order"));
-        assert!(valid_acme_endpoint("https://[::1]:8443/new-order"));
+        assert!(endpoint_authority("https://acme.example.test/new-order").is_some());
+        assert!(endpoint_authority("https://[::1]:8443/new-order").is_some());
         for invalid in [
             "http://acme.example.test/new-order",
             "https://?query",
             "https://#fragment",
             "https:///missing-authority",
             "https://user@acme.example.test/new-order",
+            "https://acme.example.test:65536/",
+            "https://acme.example.test:/",
+            "https://acme.example.test:0/",
             "not-a-uri",
         ] {
-            assert!(!valid_acme_endpoint(invalid), "accepted {invalid:?}");
+            assert!(
+                endpoint_authority(invalid).is_none(),
+                "accepted {invalid:?}"
+            );
         }
     }
 }
+
+#[cfg(test)]
+#[path = "acme_http_policy_tests.rs"]
+mod policy_tests;

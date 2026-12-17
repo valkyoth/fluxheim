@@ -33,6 +33,8 @@ require_text "$smoke" '--tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m'
 require_text "$smoke" '--workdir /tmp'
 require_text "$smoke" '--exact "$test_name" --ignored --nocapture'
 require_text "$smoke" 'root_broker_refuses_foreign_owner_without_modifying_storage'
+require_text "$smoke" 'root_client_rejects_foreign_eab_and_ca_files'
+require_text "$smoke" '2 passed; 0 failed'
 # Both tests must run: don't hide the two-UID check inside a backend branch.
 if ! awk '/^run_ownership_test$/ { ownership=NR }
          /^if \[ "\$backend" = userns \]; then$/ { dispatch=NR }
