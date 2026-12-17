@@ -1,5 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
+use fluxheim_compression::{CompressionContext, FinalizedResponse, ResponseCompression};
 use fluxheim_config::CompressionConfig;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -8,12 +9,20 @@ use crate::blocking_work::{
     NativeBlockingWorkClass, NativeRequestBlockingWorkPermit, try_acquire_request_blocking_work,
 };
 
-use super::{compression_max_output_bytes, route_compression_encoder};
+use super::{compression_max_output_bytes, route_codec};
+
+impl FinalizedResponse for NativeHttp1Response {
+    fn compression_parts(&self) -> (&[(String, String)], &[u8]) {
+        (self.headers(), self.body())
+    }
+}
 
 const MIB: usize = 1024 * 1024;
 const UNIT: usize = 64 * 1024;
 const BUDGET: usize = 512 * MIB;
 static BYTES: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+type JobResult = (NativeHttp1Response, Option<(&'static str, Vec<u8>)>);
 
 struct Job {
     _worker: NativeRequestBlockingWorkPermit,
@@ -51,18 +60,27 @@ impl Job {
     async fn run(
         self,
         response: &mut NativeHttp1Response,
-        encode: impl FnOnce(&[u8]) -> Option<(&'static str, Vec<u8>)> + Send + 'static,
+        context: CompressionContext<'_>,
+        encode: impl FnOnce(ResponseCompression<NativeHttp1Response>) -> JobResult + Send + 'static,
     ) {
         // Move rather than copy the retained input. Dropping JoinSet aborts
         // queued work; a running codec owns both permits until it returns.
         let failed = NativeHttp1Response::new(503, "Service Unavailable", b"")
             .with_header("cache-control", "private, no-store")
             .with_retry_after_secs(1);
-        let mut original = std::mem::replace(response, failed);
+        let pending =
+            match ResponseCompression::prepare(context, std::mem::replace(response, failed)) {
+                Ok(pending) => pending,
+                Err(original) => {
+                    *response = original;
+                    return;
+                }
+            };
         let mut work = tokio::task::JoinSet::new();
         work.spawn_blocking(move || {
             let mut job = self;
-            if let Some((coding, bytes)) = encode(original.body()) {
+            let (mut original, encoded) = encode(pending);
+            if let Some((coding, bytes)) = encoded {
                 let units = bytes.capacity().div_ceil(UNIT).max(1);
                 let Some(output) = job.charge.split(units) else {
                     return original;
@@ -94,20 +112,26 @@ pub(super) async fn compress(
     response: &mut NativeHttp1Response,
     encoding: &'static str,
     config: &CompressionConfig,
-    approval: fluxheim_compression::CompressionApproval,
+    context: CompressionContext<'_>,
 ) {
+    let (Some(codec), Ok(max_input)) = (
+        route_codec(encoding, config),
+        usize::try_from(config.max_input_bytes.as_u64()),
+    ) else {
+        return;
+    };
+    let max_output = compression_max_output_bytes(config);
     let budget = BYTES.get_or_init(|| Arc::new(Semaphore::new(BUDGET / UNIT)));
     let Some(job) = Job::admit(budget, response.body_capacity(), encoding, config) else {
         return;
     };
-    let config = config.clone();
-    job.run(response, move |body| {
-        let mut encoder = route_compression_encoder(encoding, &config, approval)?;
-        match encoder.encode_chunk(Some(body), true) {
-            Ok(encoded) => Some((encoder.encoding, encoded.into())),
+    job.run(response, context, move |pending| {
+        let (original, result) = pending.encode(codec, max_input, max_output);
+        match result {
+            Ok((coding, encoded)) => (original, Some((coding, encoded.into()))),
             Err(error) => {
                 log::debug!(target: "fluxheim::native", "native route response compression skipped: {error}");
-                None
+                (original, None)
             }
         }
     }).await;

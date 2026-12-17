@@ -1,7 +1,7 @@
 use fluxheim_compression::{
-    CompressionApproval, CompressionContext, ResponseCompressionEncoder, approve_compression,
-    content_encoding_value_is_active, content_type_is_compressible,
-    input_length_within_compression_bounds, response_blocks_compression,
+    CompressionCodec, CompressionContext, content_encoding_value_is_active,
+    content_type_is_compressible, input_length_within_compression_bounds,
+    response_blocks_compression,
 };
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
@@ -53,10 +53,14 @@ pub(crate) async fn apply_native_response_compression(
     };
     if representation_can_vary(request, response, config) {
         response.vary_on_encoding();
-        if let Some(encoding) = selected_route_compression(request, response, config, &policy)
-            && let Some(approval) = compression_approval(request, response, source)
-        {
-            work::compress(response, encoding, config, approval).await;
+        if let Some(encoding) = selected_route_compression(request, response, config, &policy) {
+            work::compress(
+                response,
+                encoding,
+                config,
+                compression_context(request, source),
+            )
+            .await;
         }
     }
     response.enforce_content_coding(&policy);
@@ -97,11 +101,7 @@ fn representation_can_vary(
         )
 }
 
-fn compression_approval(
-    request: &NativeHttp1Request,
-    response: &NativeHttp1Response,
-    source: Source,
-) -> Option<CompressionApproval> {
+fn compression_context(request: &NativeHttp1Request, source: Source) -> CompressionContext<'_> {
     let static_file = source == Source::StaticFile;
     // A TLS session alone is not client authentication. Only certificate
     // metadata indicates that the peer presented an identity.
@@ -115,14 +115,13 @@ fn compression_approval(
             name.eq_ignore_ascii_case("transfer-encoding")
                 || (name.eq_ignore_ascii_case("content-length") && value.trim() != "0")
         });
-    approve_compression(CompressionContext {
+    CompressionContext {
         request_headers: &request.headers,
-        response_headers: response.headers(),
         authenticated_request: client_cert || source == Source::AuthorizedApplication,
         contains_secret: !request.trailers.is_empty(),
         reflects_untrusted_input: !static_file && (request.target.contains('?') || has_payload),
         static_file,
-    })
+    }
 }
 
 fn selected_route_compression(
@@ -149,35 +148,17 @@ fn selected_route_compression(
     .map(|(name, _)| name)
 }
 
-fn route_compression_encoder(
+fn route_codec(
     encoding: &str,
     config: &fluxheim_config::CompressionConfig,
-    approval: CompressionApproval,
-) -> Option<ResponseCompressionEncoder> {
-    let max_input = usize::try_from(config.max_input_bytes.as_u64()).ok()?;
+) -> Option<CompressionCodec> {
     match encoding {
         #[cfg(feature = "compression-brotli")]
-        "br" => Some(ResponseCompressionEncoder::brotli(
-            approval,
-            config.brotli_quality,
-            max_input,
-            compression_max_output_bytes(config),
-        )),
+        "br" => Some(CompressionCodec::Brotli(config.brotli_quality)),
         #[cfg(feature = "compression-zstd")]
-        "zstd" => ResponseCompressionEncoder::zstd(
-            approval,
-            config.zstd_level,
-            max_input,
-            compression_max_output_bytes(config),
-        )
-        .ok(),
+        "zstd" => Some(CompressionCodec::Zstd(config.zstd_level)),
         #[cfg(feature = "compression-gzip")]
-        "gzip" => Some(ResponseCompressionEncoder::gzip(
-            approval,
-            config.gzip_level,
-            max_input,
-            compression_max_output_bytes(config),
-        )),
+        "gzip" => Some(CompressionCodec::Gzip(config.gzip_level)),
         _ => None,
     }
 }

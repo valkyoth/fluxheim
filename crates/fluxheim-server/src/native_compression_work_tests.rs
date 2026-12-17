@@ -2,6 +2,33 @@ use super::*;
 use std::time::Duration;
 use tokio::time::timeout;
 
+fn static_context() -> CompressionContext<'static> {
+    CompressionContext {
+        request_headers: &[],
+        authenticated_request: false,
+        contains_secret: false,
+        reflects_untrusted_input: false,
+        static_file: true,
+    }
+}
+
+#[tokio::test]
+async fn worker_refuses_the_actual_private_response_before_scheduling() {
+    let _exclusive = super::super::FIXTURES.acquire_many(4).await.unwrap();
+    let budget = Arc::new(Semaphore::new(BUDGET / UNIT));
+    let job = Job::admit(&budget, 5, "gzip", &CompressionConfig::default()).unwrap();
+    let mut response = NativeHttp1Response::new(200, "OK", b"input")
+        .with_header("cache-control", "public")
+        .with_header("set-cookie", "fixture=1");
+    let before = response.clone();
+    job.run(&mut response, static_context(), |_| {
+        panic!("unexpected codec work")
+    })
+    .await;
+    assert_eq!(response, before);
+    assert_eq!(budget.available_permits(), BUDGET / UNIT);
+}
+
 #[tokio::test]
 async fn compression_job_owns_permits_until_worker_really_stops() {
     let _exclusive = super::super::FIXTURES.acquire_many(4).await.unwrap();
@@ -15,10 +42,10 @@ async fn compression_job_owns_permits_until_worker_really_stops() {
     let (end, release) = std::sync::mpsc::channel();
     let consumer = tokio::spawn(async move {
         let mut response = NativeHttp1Response::new(200, "OK", b"test");
-        job.run(&mut response, move |_| {
+        job.run(&mut response, static_context(), move |pending| {
             let _ = begin.send(());
             release.recv_timeout(Duration::from_secs(5)).unwrap();
-            None
+            (pending.into_response(), None)
         })
         .await;
     });
@@ -59,8 +86,10 @@ async fn compression_memory_budget_rejects_overcommit_and_releases_output_after_
     assert_eq!(budget.available_permits(), BUDGET / UNIT);
     let mut response = NativeHttp1Response::new(200, "OK", b"input");
     let job = Job::admit(&budget, 5, "gzip", &config).unwrap();
-    job.run(&mut response, |_| Some(("gzip", vec![0; UNIT + 1])))
-        .await;
+    job.run(&mut response, static_context(), |pending| {
+        (pending.into_response(), Some(("gzip", vec![0; UNIT + 1])))
+    })
+    .await;
     assert_eq!(budget.available_permits(), BUDGET / UNIT - 2);
     let writing = response.retention().unwrap();
     drop(response);
@@ -70,7 +99,10 @@ async fn compression_memory_budget_rejects_overcommit_and_releases_output_after_
 
     let job = Job::admit(&budget, 5, "gzip", &config).unwrap();
     let mut response = NativeHttp1Response::new(200, "OK", b"input");
-    job.run(&mut response, |_| None).await;
+    job.run(&mut response, static_context(), |pending| {
+        (pending.into_response(), None)
+    })
+    .await;
     assert_eq!(response.body(), b"input");
     assert_eq!(budget.available_permits(), BUDGET / UNIT);
 }

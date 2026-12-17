@@ -17,13 +17,23 @@ use super::ResponseCompressionEncoder;
 #[cfg(feature = "gzip")]
 use super::ResponseCompressionEncoderInner;
 
-fn context<'a>(
-    request_headers: &'a [(String, String)],
-    response_headers: &'a [(String, String)],
-) -> super::CompressionContext<'a> {
-    super::CompressionContext {
+use super::{CompressionContext, FinalizedResponse, ResponseCompression};
+
+#[derive(Debug)]
+struct Page<'a> {
+    headers: &'a [(String, String)],
+    body: &'a [u8],
+}
+
+impl FinalizedResponse for Page<'_> {
+    fn compression_parts(&self) -> (&[(String, String)], &[u8]) {
+        (self.headers, self.body)
+    }
+}
+
+fn context(request_headers: &[(String, String)]) -> CompressionContext<'_> {
+    CompressionContext {
         request_headers,
-        response_headers,
         static_file: false,
         authenticated_request: false,
         contains_secret: false,
@@ -33,41 +43,47 @@ fn context<'a>(
 
 #[test]
 fn approval_requires_public_dynamic_content_without_sensitive_context() {
-    use super::{CompressionContext, approve_compression as approve};
+    fn allowed(ctx: CompressionContext<'_>, headers: &[(String, String)]) -> bool {
+        ResponseCompression::prepare(
+            ctx,
+            Page {
+                headers,
+                body: b"page",
+            },
+        )
+        .is_ok()
+    }
     let public = [("Cache-Control".into(), "max-age=60, PUBLIC".into())];
-    let base = || context(&[], &public);
-    assert!(approve(base()).is_some());
-    assert!(approve(context(&[], &[])).is_none());
-    assert!(
-        approve(CompressionContext {
+    assert!(allowed(context(&[]), &public));
+    assert!(!allowed(context(&[]), &[]));
+    assert!(allowed(
+        CompressionContext {
             static_file: true,
-            ..context(&[], &[])
-        })
-        .is_some()
-    );
-    assert!(
-        approve(CompressionContext {
+            ..context(&[])
+        },
+        &[]
+    ));
+    for ctx in [
+        CompressionContext {
             contains_secret: true,
-            ..base()
-        })
-        .is_none()
-    );
-    assert!(
-        approve(CompressionContext {
+            ..context(&[])
+        },
+        CompressionContext {
             reflects_untrusted_input: true,
-            ..base()
-        })
-        .is_none()
-    );
-    assert!(
-        approve(CompressionContext {
+            ..context(&[])
+        },
+        CompressionContext {
             authenticated_request: true,
-            ..base()
-        })
-        .is_none()
-    );
+            ..context(&[])
+        },
+    ] {
+        assert!(!allowed(ctx, &public));
+    }
     for value in ["public=no", "max-age=1", r#"ext="x,public,y""#] {
-        assert!(approve(context(&[], &[("cache-control".into(), value.into())])).is_none());
+        assert!(!allowed(
+            context(&[]),
+            &[("cache-control".into(), value.into())]
+        ));
     }
     for (name, value) in [
         ("CaChE-CoNtRoL", "max-age=0, No-Transform"),
@@ -80,10 +96,10 @@ fn approval_requires_public_dynamic_content_without_sensitive_context() {
         ("X-Api-Key", "fixture"),
     ] {
         let fields = [(name.into(), value.into())];
-        assert!(approve(context(&fields, &public)).is_none(), "{name}");
+        assert!(!allowed(context(&fields), &public), "{name}");
         let mut response = public.to_vec();
         response.extend(fields);
-        assert!(approve(context(&[], &response)).is_none(), "{name}");
+        assert!(!allowed(context(&[]), &response), "{name}");
     }
     for (name, value) in [
         ("Set-Cookie", ""),
@@ -92,13 +108,62 @@ fn approval_requires_public_dynamic_content_without_sensitive_context() {
     ] {
         let mut response = public.to_vec();
         response.push((name.into(), value.into()));
-        assert!(approve(context(&[], &response)).is_none());
+        assert!(!allowed(context(&[]), &response));
     }
 }
 
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
-fn approved() -> super::CompressionApproval {
-    super::approve_compression(context(&[], &[("cache-control".into(), "public".into())])).unwrap()
+#[test]
+fn worker_encodes_only_the_checked_response_and_rechecks_final_headers() {
+    use super::CompressionCodec;
+    use std::cell::Cell;
+
+    struct DynamicPage<'a> {
+        changed: &'a Cell<bool>,
+        public: Page<'a>,
+        private: Page<'a>,
+    }
+    impl FinalizedResponse for DynamicPage<'_> {
+        fn compression_parts(&self) -> (&[(String, String)], &[u8]) {
+            if self.changed.get() {
+                self.private.compression_parts()
+            } else {
+                self.public.compression_parts()
+            }
+        }
+    }
+
+    let changed = Cell::new(false);
+    let public = [("cache-control".into(), "public".into())];
+    let private = [public[0].clone(), ("set-cookie".into(), "fixture=1".into())];
+    let page = || DynamicPage {
+        changed: &changed,
+        public: Page {
+            headers: &public,
+            body: b"shared",
+        },
+        private: Page {
+            headers: &private,
+            body: b"personal",
+        },
+    };
+    let check = |codec| {
+        changed.set(false);
+        let work = ResponseCompression::prepare(context(&[]), page())
+            .ok()
+            .unwrap();
+        changed.set(true);
+        let (original, result) = work.encode(codec, 4096, 4096);
+        assert!(result.is_err());
+        assert_eq!(original.compression_parts().1, b"personal");
+        assert!(ResponseCompression::prepare(context(&[]), page()).is_err());
+    };
+    #[cfg(feature = "gzip")]
+    check(CompressionCodec::Gzip(4));
+    #[cfg(feature = "brotli")]
+    check(CompressionCodec::Brotli(5));
+    #[cfg(feature = "zstd")]
+    check(CompressionCodec::Zstd(3));
 }
 
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
@@ -128,11 +193,11 @@ fn every_codec_bounds_single_and_cumulative_input_and_closes_after_failure() {
         assert!(make(0).encode_chunk(Some(b"x"), true).is_err());
     }
     #[cfg(feature = "brotli")]
-    check(|limit| ResponseCompressionEncoder::brotli(approved(), 5, limit, 4096));
+    check(|limit| ResponseCompressionEncoder::brotli(5, limit, 4096));
     #[cfg(feature = "gzip")]
-    check(|limit| ResponseCompressionEncoder::gzip(approved(), 4, limit, 4096));
+    check(|limit| ResponseCompressionEncoder::gzip(4, limit, 4096));
     #[cfg(feature = "zstd")]
-    check(|limit| ResponseCompressionEncoder::zstd(approved(), 3, limit, 4096).unwrap());
+    check(|limit| ResponseCompressionEncoder::zstd(3, limit, 4096).unwrap());
 }
 
 #[test]
@@ -197,7 +262,7 @@ fn classifies_compression_response_policy_tokens() {
 #[cfg(feature = "gzip")]
 #[test]
 fn gzip_encoder_releases_retained_output_between_chunks() {
-    let mut encoder = ResponseCompressionEncoder::gzip(approved(), 0, 4096, 4096);
+    let mut encoder = ResponseCompressionEncoder::gzip(0, 4096, 4096);
     let first = encoder
         .encode_chunk(Some(&Bytes::from(vec![b'a'; 1024])), false)
         .expect("first gzip chunk should encode");
@@ -222,12 +287,8 @@ fn gzip_encoder_releases_retained_output_between_chunks() {
 #[cfg(feature = "gzip")]
 #[test]
 fn gzip_encoder_finalizes_decodable_multi_chunk_stream() {
-    let compressed = encode_multi_chunk_stream(ResponseCompressionEncoder::gzip(
-        approved(),
-        4,
-        4096,
-        64 * 1024,
-    ));
+    let compressed =
+        encode_multi_chunk_stream(ResponseCompressionEncoder::gzip(4, 4096, 64 * 1024));
     let mut decoded = Vec::new();
     flate2::read::GzDecoder::new(compressed.as_slice())
         .read_to_end(&mut decoded)
@@ -239,12 +300,8 @@ fn gzip_encoder_finalizes_decodable_multi_chunk_stream() {
 #[cfg(feature = "brotli")]
 #[test]
 fn brotli_encoder_finalizes_decodable_multi_chunk_stream() {
-    let compressed = encode_multi_chunk_stream(ResponseCompressionEncoder::brotli(
-        approved(),
-        5,
-        4096,
-        64 * 1024,
-    ));
+    let compressed =
+        encode_multi_chunk_stream(ResponseCompressionEncoder::brotli(5, 4096, 64 * 1024));
     let mut decoded = Vec::new();
     brotli::Decompressor::new(compressed.as_slice(), 4096)
         .read_to_end(&mut decoded)
@@ -256,9 +313,8 @@ fn brotli_encoder_finalizes_decodable_multi_chunk_stream() {
 #[cfg(feature = "zstd")]
 #[test]
 fn zstd_encoder_finalizes_decodable_multi_chunk_stream() {
-    let compressed = encode_multi_chunk_stream(
-        ResponseCompressionEncoder::zstd(approved(), 3, 4096, 64 * 1024).unwrap(),
-    );
+    let compressed =
+        encode_multi_chunk_stream(ResponseCompressionEncoder::zstd(3, 4096, 64 * 1024).unwrap());
     let decoded = zstd::stream::decode_all(compressed.as_slice()).unwrap();
 
     assert_eq!(decoded, multi_chunk_plaintext());
@@ -267,7 +323,7 @@ fn zstd_encoder_finalizes_decodable_multi_chunk_stream() {
 #[cfg(feature = "gzip")]
 #[test]
 fn gzip_limit_failure_discards_encoder() {
-    let mut encoder = ResponseCompressionEncoder::gzip(approved(), 0, 4096, 1);
+    let mut encoder = ResponseCompressionEncoder::gzip(0, 4096, 1);
     assert_limit_failure_discards_encoder(&mut encoder);
     assert!(encoder.inner.is_none());
 }
@@ -275,7 +331,7 @@ fn gzip_limit_failure_discards_encoder() {
 #[cfg(feature = "brotli")]
 #[test]
 fn brotli_limit_failure_discards_encoder() {
-    let mut encoder = ResponseCompressionEncoder::brotli(approved(), 5, 4096, 1);
+    let mut encoder = ResponseCompressionEncoder::brotli(5, 4096, 1);
     assert_limit_failure_discards_encoder(&mut encoder);
     assert!(encoder.inner.is_none());
 }
@@ -283,7 +339,7 @@ fn brotli_limit_failure_discards_encoder() {
 #[cfg(feature = "zstd")]
 #[test]
 fn zstd_limit_failure_discards_encoder() {
-    let mut encoder = ResponseCompressionEncoder::zstd(approved(), 3, 4096, 1).unwrap();
+    let mut encoder = ResponseCompressionEncoder::zstd(3, 4096, 1).unwrap();
     assert_limit_failure_discards_encoder(&mut encoder);
     assert!(encoder.inner.is_none());
 }

@@ -284,7 +284,12 @@ The maximum configurable input and output limits are 64 MiB and 128 MiB.
 All three encoders enforce the configured limits across the whole stream.
 A chunk that would exceed the remaining input budget is rejected before the
 codec reads it. The bounded sink rejects writes before crossing its logical
-output limit. A failed or finalized encoder cannot be reused. Encoding failure returns
+output limit. A failed or finalized encoder cannot be reused.
+
+The worker takes ownership of the complete response, checks its headers again
+immediately before encoding and reads the body from that same response.
+Each job runs once. It cannot authorize one page and then accept another
+page's bytes. Encoding failure returns
 the original response if acceptable, otherwise an empty 406. There is no
 partial encoded output. Encoded output can
 be larger than input; no saving is required.

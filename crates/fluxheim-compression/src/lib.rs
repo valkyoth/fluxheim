@@ -17,8 +17,10 @@ use flate2::{Compression, write::GzEncoder};
 use fluxheim_common::{FluxError, FluxResult};
 
 mod approval;
+#[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
+pub use approval::CompressionCodec;
 pub use approval::{
-    CompressionApproval, CompressionContext, approve_compression, response_blocks_compression,
+    CompressionContext, FinalizedResponse, ResponseCompression, response_blocks_compression,
 };
 
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
@@ -27,8 +29,8 @@ mod limited_output;
 use limited_output::LimitedOutput;
 
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
-pub struct ResponseCompressionEncoder {
-    pub encoding: &'static str,
+struct ResponseCompressionEncoder {
+    encoding: &'static str,
     inner: Option<ResponseCompressionEncoderInner>,
     remaining_input_bytes: usize,
     total_output_bytes: usize,
@@ -108,12 +110,7 @@ impl std::fmt::Debug for ResponseCompressionEncoder {
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 impl ResponseCompressionEncoder {
     #[cfg(feature = "brotli")]
-    pub fn brotli(
-        _approval: CompressionApproval,
-        quality: u32,
-        max_input_bytes: usize,
-        max_output_bytes: usize,
-    ) -> Self {
+    fn brotli(quality: u32, max_input_bytes: usize, max_output_bytes: usize) -> Self {
         Self {
             encoding: "br",
             remaining_input_bytes: max_input_bytes,
@@ -125,12 +122,7 @@ impl ResponseCompressionEncoder {
     }
 
     #[cfg(feature = "gzip")]
-    pub fn gzip(
-        _approval: CompressionApproval,
-        level: u32,
-        max_input_bytes: usize,
-        max_output_bytes: usize,
-    ) -> Self {
+    fn gzip(level: u32, max_input_bytes: usize, max_output_bytes: usize) -> Self {
         Self {
             encoding: "gzip",
             remaining_input_bytes: max_input_bytes,
@@ -143,12 +135,7 @@ impl ResponseCompressionEncoder {
     }
 
     #[cfg(feature = "zstd")]
-    pub fn zstd(
-        _approval: CompressionApproval,
-        level: i32,
-        max_input_bytes: usize,
-        max_output_bytes: usize,
-    ) -> FluxResult<Self> {
+    fn zstd(level: i32, max_input_bytes: usize, max_output_bytes: usize) -> FluxResult<Self> {
         Ok(Self {
             encoding: "zstd",
             remaining_input_bytes: max_input_bytes,
@@ -162,7 +149,7 @@ impl ResponseCompressionEncoder {
         })
     }
 
-    pub fn encode_chunk(&mut self, input: Option<&[u8]>, end_of_stream: bool) -> FluxResult<Bytes> {
+    fn encode_chunk(&mut self, input: Option<&[u8]>, end_of_stream: bool) -> FluxResult<Bytes> {
         // Only a successful non-final chunk can put the codec back. Refuse
         // the whole chunk before presenting any of it to the encoder.
         let inner = self
