@@ -41,7 +41,7 @@ impl LimitedOutput {
         self.total_written
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gzip"))]
     pub(super) fn buffer_len(&self) -> usize {
         self.buffer.len()
     }

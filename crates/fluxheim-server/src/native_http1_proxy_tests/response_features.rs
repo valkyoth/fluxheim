@@ -37,6 +37,7 @@ async fn native_proxy_applies_gzip_compression_config() {
             .write_all(
                 b"HTTP/1.1 200 OK\r\n\
                   content-type: text/plain\r\n\
+                  cache-control: public\r\n\
                   etag: \"origin\"\r\n\r\n\
                   hello native proxy compression hello native proxy compression \
                   hello native proxy compression hello native proxy compression \

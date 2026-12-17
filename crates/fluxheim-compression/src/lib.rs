@@ -16,6 +16,11 @@ use flate2::{Compression, write::GzEncoder};
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 use fluxheim_common::{FluxError, FluxResult};
 
+mod approval;
+pub use approval::{
+    CompressionApproval, CompressionContext, approve_compression, response_blocks_compression,
+};
+
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 mod limited_output;
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
@@ -24,7 +29,8 @@ use limited_output::LimitedOutput;
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 pub struct ResponseCompressionEncoder {
     pub encoding: &'static str,
-    inner: ResponseCompressionEncoderInner,
+    inner: Option<ResponseCompressionEncoderInner>,
+    remaining_input_bytes: usize,
     total_output_bytes: usize,
 }
 
@@ -81,11 +87,11 @@ pub fn input_length_within_compression_bounds(length: u64, min_bytes: u64, max_b
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 enum ResponseCompressionEncoderInner {
     #[cfg(feature = "brotli")]
-    Brotli(Box<Option<CompressorWriter<LimitedOutput>>>),
+    Brotli(Box<CompressorWriter<LimitedOutput>>),
     #[cfg(feature = "gzip")]
-    Gzip(Option<GzEncoder<LimitedOutput>>),
+    Gzip(GzEncoder<LimitedOutput>),
     #[cfg(feature = "zstd")]
-    Zstd(Option<zstd::stream::write::Encoder<'static, LimitedOutput>>),
+    Zstd(zstd::stream::write::Encoder<'static, LimitedOutput>),
 }
 
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
@@ -102,24 +108,33 @@ impl std::fmt::Debug for ResponseCompressionEncoder {
 #[cfg(any(feature = "brotli", feature = "gzip", feature = "zstd"))]
 impl ResponseCompressionEncoder {
     #[cfg(feature = "brotli")]
-    pub fn brotli(quality: u32, max_output_bytes: usize) -> Self {
+    pub fn brotli(
+        _approval: CompressionApproval,
+        quality: u32,
+        max_input_bytes: usize,
+        max_output_bytes: usize,
+    ) -> Self {
         Self {
             encoding: "br",
-            inner: ResponseCompressionEncoderInner::Brotli(Box::new(Some(CompressorWriter::new(
-                LimitedOutput::new(max_output_bytes),
-                4096,
-                quality,
-                22,
-            )))),
+            remaining_input_bytes: max_input_bytes,
+            inner: Some(ResponseCompressionEncoderInner::Brotli(Box::new(
+                CompressorWriter::new(LimitedOutput::new(max_output_bytes), 4096, quality, 22),
+            ))),
             total_output_bytes: 0,
         }
     }
 
     #[cfg(feature = "gzip")]
-    pub fn gzip(level: u32, max_output_bytes: usize) -> Self {
+    pub fn gzip(
+        _approval: CompressionApproval,
+        level: u32,
+        max_input_bytes: usize,
+        max_output_bytes: usize,
+    ) -> Self {
         Self {
             encoding: "gzip",
-            inner: ResponseCompressionEncoderInner::Gzip(Some(GzEncoder::new(
+            remaining_input_bytes: max_input_bytes,
+            inner: Some(ResponseCompressionEncoderInner::Gzip(GzEncoder::new(
                 LimitedOutput::new(max_output_bytes),
                 Compression::new(level),
             ))),
@@ -128,10 +143,16 @@ impl ResponseCompressionEncoder {
     }
 
     #[cfg(feature = "zstd")]
-    pub fn zstd(level: i32, max_output_bytes: usize) -> FluxResult<Self> {
+    pub fn zstd(
+        _approval: CompressionApproval,
+        level: i32,
+        max_input_bytes: usize,
+        max_output_bytes: usize,
+    ) -> FluxResult<Self> {
         Ok(Self {
             encoding: "zstd",
-            inner: ResponseCompressionEncoderInner::Zstd(Some(
+            remaining_input_bytes: max_input_bytes,
+            inner: Some(ResponseCompressionEncoderInner::Zstd(
                 zstd::stream::write::Encoder::new(LimitedOutput::new(max_output_bytes), level)
                     .map_err(|error| {
                         FluxError::io("initialize zstd response compression", error)
@@ -142,12 +163,21 @@ impl ResponseCompressionEncoder {
     }
 
     pub fn encode_chunk(&mut self, input: Option<&[u8]>, end_of_stream: bool) -> FluxResult<Bytes> {
-        match &mut self.inner {
+        // Only a successful non-final chunk can put the codec back. Refuse
+        // the whole chunk before presenting any of it to the encoder.
+        let inner = self
+            .inner
+            .take()
+            .ok_or(FluxError::InvalidInput("compression stream closed"))?;
+        self.remaining_input_bytes = self
+            .remaining_input_bytes
+            .checked_sub(input.map_or(0, <[u8]>::len))
+            .ok_or(FluxError::InvalidInput(
+                "compression input exceeds max_input_bytes",
+            ))?;
+        match inner {
             #[cfg(feature = "brotli")]
-            ResponseCompressionEncoderInner::Brotli(encoder_slot) => {
-                let Some(mut encoder) = encoder_slot.as_mut().take() else {
-                    return Ok(Bytes::new());
-                };
+            ResponseCompressionEncoderInner::Brotli(mut encoder) => {
                 if let Some(input) = input {
                     encoder
                         .write_all(input)
@@ -161,16 +191,13 @@ impl ResponseCompressionEncoder {
                         .map_err(|error| FluxError::io("flush brotli response chunk", error))?;
                     let bytes =
                         take_compression_bytes(encoder.get_mut(), &mut self.total_output_bytes)?;
-                    *encoder_slot.as_mut() = Some(encoder);
+                    self.inner = Some(ResponseCompressionEncoderInner::Brotli(encoder));
                     return Ok(bytes);
                 };
                 take_final_compression_bytes(output, &mut self.total_output_bytes)
             }
             #[cfg(feature = "gzip")]
-            ResponseCompressionEncoderInner::Gzip(encoder_slot) => {
-                let Some(mut encoder) = encoder_slot.take() else {
-                    return Ok(Bytes::new());
-                };
+            ResponseCompressionEncoderInner::Gzip(mut encoder) => {
                 if let Some(input) = input {
                     encoder
                         .write_all(input)
@@ -187,15 +214,12 @@ impl ResponseCompressionEncoder {
                         .map_err(|error| FluxError::io("flush gzip response chunk", error))?;
                     let bytes =
                         take_compression_bytes(encoder.get_mut(), &mut self.total_output_bytes)?;
-                    *encoder_slot = Some(encoder);
+                    self.inner = Some(ResponseCompressionEncoderInner::Gzip(encoder));
                     Ok(bytes)
                 }
             }
             #[cfg(feature = "zstd")]
-            ResponseCompressionEncoderInner::Zstd(encoder_slot) => {
-                let Some(mut encoder) = encoder_slot.take() else {
-                    return Ok(Bytes::new());
-                };
+            ResponseCompressionEncoderInner::Zstd(mut encoder) => {
                 if let Some(input) = input {
                     encoder
                         .write_all(input)
@@ -211,7 +235,7 @@ impl ResponseCompressionEncoder {
                         .map_err(|error| FluxError::io("flush zstd response chunk", error))?;
                     let bytes =
                         take_compression_bytes(encoder.get_mut(), &mut self.total_output_bytes)?;
-                    *encoder_slot = Some(encoder);
+                    self.inner = Some(ResponseCompressionEncoderInner::Zstd(encoder));
                     return Ok(bytes);
                 };
                 take_final_compression_bytes(output, &mut self.total_output_bytes)

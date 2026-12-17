@@ -24,6 +24,7 @@ pub struct NativeHttp1Request {
 #[derive(Default)]
 pub struct NativeHttp1RequestBody {
     bytes: Vec<u8>,
+    snapshot_had_payload: bool,
     pub(crate) grpc: Option<Box<crate::native_grpc_stream::Incoming>>,
     admission: Option<NativeRequestBodyReservation>,
     #[cfg(feature = "php-fpm")]
@@ -39,6 +40,7 @@ impl NativeHttp1RequestBody {
     pub const fn empty() -> Self {
         Self {
             bytes: Vec::new(),
+            snapshot_had_payload: false,
             admission: None,
             #[cfg(feature = "php-fpm")]
             php_upload: None,
@@ -54,6 +56,7 @@ impl NativeHttp1RequestBody {
     pub const fn from_vec(body: Vec<u8>) -> Self {
         Self {
             bytes: body,
+            snapshot_had_payload: false,
             admission: None,
             #[cfg(feature = "php-fpm")]
             php_upload: None,
@@ -63,6 +66,10 @@ impl NativeHttp1RequestBody {
             #[cfg(test)]
             capacity_replacements: 0,
         }
+    }
+
+    pub(crate) fn has_payload(&self) -> bool {
+        self.snapshot_had_payload || self.received_len() != 0 || self.grpc.is_some()
     }
 
     pub(crate) fn received_len(&self) -> usize {
@@ -225,6 +232,10 @@ impl NativeHttp1Request {
 
     #[must_use]
     pub(crate) fn metadata_snapshot(&self) -> Self {
+        // HTTP/2 payloads need not carry Content-Length. Retain presence for
+        // response policy without retaining any bytes or admission permits.
+        let mut body = NativeHttp1RequestBody::empty();
+        body.snapshot_had_payload = self.body.has_payload();
         Self {
             method: self.method.clone(),
             peer_addr: self.peer_addr,
@@ -236,7 +247,7 @@ impl NativeHttp1Request {
             target: self.target.clone(),
             version: self.version,
             headers: self.headers.clone(),
-            body: NativeHttp1RequestBody::empty(),
+            body,
             trailers: self.trailers.clone(),
         }
     }
@@ -365,6 +376,8 @@ mod tests {
         let snapshot = request.metadata_snapshot();
 
         assert!(snapshot.body.is_empty());
+        assert!(snapshot.body.has_payload());
+        assert!(snapshot.metadata_snapshot().body.has_payload());
         assert_eq!(snapshot.method, request.method);
         assert_eq!(snapshot.target, request.target);
         assert_eq!(snapshot.headers, request.headers);

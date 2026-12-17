@@ -8,7 +8,7 @@ use crate::native_http1_route_action::{write_takeover_rejection, write_takeover_
     feature = "compression-gzip",
     feature = "compression-zstd"
 ))]
-use crate::native_http1_route_compression::apply_native_response_compression;
+use crate::native_http1_route_compression::{Source, apply_native_response_compression};
 use crate::native_http1_route_grpc::native_grpc_rejection_response;
 use crate::native_http1_route_proxy::{NativeHttp1RouteProxy, NativeHttp1RouteProxyRoute};
 use crate::native_http1_route_redirect::https_redirect_response;
@@ -334,7 +334,7 @@ impl NativeHttp1RouteProxy {
                 if let (Some(compression), Some(metadata)) =
                     (&self.fallback_compression, compression_request.as_ref())
                 {
-                    apply_native_response_compression(metadata, &mut response, compression).await;
+                    apply_native_response_compression(metadata, &mut response, compression, Source::Application).await;
                 }
                 #[cfg(feature = "wasm")]
                 if let Some(failure) = wasm_response_header_failure(
@@ -716,7 +716,13 @@ impl NativeHttp1RouteProxy {
             feature = "compression-zstd"
         ))]
         if let Some(compression) = &self.fallback_compression {
-            apply_native_response_compression(request, &mut response, compression).await;
+            apply_native_response_compression(
+                request,
+                &mut response,
+                compression,
+                Source::StaticFile,
+            )
+            .await;
         }
         Some(response)
     }

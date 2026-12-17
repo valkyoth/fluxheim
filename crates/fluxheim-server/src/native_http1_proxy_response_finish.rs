@@ -10,7 +10,7 @@ use crate::native_http1_proxy_peer_fill_auth::{
     feature = "compression-gzip",
     feature = "compression-zstd"
 ))]
-use crate::native_http1_route_compression::apply_native_response_compression;
+use crate::native_http1_route_compression::{Source, apply_native_response_compression};
 use crate::{NativeHttp1Request, NativeHttp1Response};
 use fluxheim_config::CacheConfig;
 
@@ -48,8 +48,13 @@ impl NativeHttp1Proxy {
             if let Some(compression) = &self.compression
                 && let Some(compression_request) = compression_request
             {
-                apply_native_response_compression(compression_request, &mut response, compression)
-                    .await;
+                apply_native_response_compression(
+                    compression_request,
+                    &mut response,
+                    compression,
+                    Source::proxy(self),
+                )
+                .await;
             }
         }
         self.response_headers

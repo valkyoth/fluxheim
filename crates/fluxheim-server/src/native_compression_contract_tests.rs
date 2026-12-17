@@ -1,7 +1,20 @@
-use super::apply_native_response_compression;
-use crate::NativeHttp1Response;
-use crate::native_http1_client_tests::request;
+use super::Source;
+use crate::{NativeHttp1Request, NativeHttp1Response};
 use fluxheim_config::{ByteSize, CompressionConfig};
+
+fn request() -> NativeHttp1Request {
+    let mut request = crate::native_http1_client_tests::request();
+    request.target = "/asset".to_owned();
+    request
+}
+
+async fn apply_native_response_compression(
+    request: &NativeHttp1Request,
+    response: &mut NativeHttp1Response,
+    config: &CompressionConfig,
+) {
+    super::apply_native_response_compression(request, response, config, Source::Application).await;
+}
 
 fn policy() -> CompressionConfig {
     CompressionConfig {
@@ -23,6 +36,66 @@ fn header<'a>(response: &'a NativeHttp1Response, name: &str) -> Option<&'a str> 
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
+}
+
+#[tokio::test]
+async fn compression_rejects_sensitive_context_even_on_public_responses() {
+    let _codec = super::FIXTURES.acquire().await.unwrap();
+    for (name, value) in [
+        ("Proxy-Authorization", ""),
+        ("X-Api-Key", "fixture"),
+        ("X-Csrf-Token", "fixture"),
+        ("Cookie", ""),
+        ("Authorization", ""),
+        ("Cache-Control", "max-age=60, no-transform"),
+    ] {
+        let mut req = request();
+        req.headers.push(("accept-encoding".into(), "gzip".into()));
+        req.headers.push((name.into(), value.into()));
+        let mut actual = response();
+        apply_native_response_compression(&req, &mut actual, &policy()).await;
+        assert_eq!(header(&actual, "content-encoding"), None, "{name}");
+        req.headers
+            .push(("accept-encoding".into(), "identity;q=0".into()));
+        let mut excluded = response();
+        apply_native_response_compression(&req, &mut excluded, &policy()).await;
+        assert_unacceptable(&excluded);
+    }
+}
+
+#[tokio::test]
+async fn compression_checks_authentication_and_body_metadata_after_dispatch() {
+    let _codec = super::FIXTURES.acquire().await.unwrap();
+    let mut req = request();
+    req.headers.push(("accept-encoding".into(), "gzip".into()));
+    req.tls_identity = Some(Default::default());
+    let mut ordinary_tls = response();
+    apply_native_response_compression(&req, &mut ordinary_tls, &policy()).await;
+    assert_eq!(header(&ordinary_tls, "content-encoding"), Some("gzip"));
+
+    let mut authorized = response();
+    super::apply_native_response_compression(
+        &req,
+        &mut authorized,
+        &policy(),
+        Source::AuthorizedApplication,
+    )
+    .await;
+    assert_eq!(header(&authorized, "content-encoding"), None);
+
+    let mut mtls = req.metadata_snapshot();
+    mtls.tls_identity.as_mut().unwrap().cert_sha256 = Some("fixture".into());
+    let mut trailers = req.metadata_snapshot();
+    trailers
+        .trailers
+        .push(("x-context".into(), "fixture".into()));
+    req.body = crate::NativeHttp1RequestBody::from_vec(vec![1]);
+    for metadata in [mtls, trailers, req.metadata_snapshot()] {
+        let mut actual = response();
+        apply_native_response_compression(&metadata, &mut actual, &policy()).await;
+        assert_eq!(header(&actual, "content-encoding"), None);
+        assert_eq!(header(&actual, "vary"), Some("accept-encoding"));
+    }
 }
 
 #[tokio::test]

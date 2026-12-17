@@ -14,6 +14,37 @@ use super::{downstream_request_bytes, proxy_for, upstream_response};
 
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
+async fn native_route_proxy_skips_unmarked_dynamic_content_and_query_reflection() {
+    let _codec = crate::native_http1_route_compression::FIXTURES
+        .acquire()
+        .await
+        .unwrap();
+    for (path, reply) in [
+        (
+            "/asset/plain",
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nplain response",
+        ),
+        (
+            "/asset/search?q=text",
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncache-control: public\r\n\r\nquery response",
+        ),
+    ] {
+        let upstream = upstream_response(reply).await;
+        let route = NativeHttp1RouteProxyRoute::prefix("/asset/", Vec::new(), proxy_for(upstream))
+            .with_compression_config(gzip_test_config());
+        let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: route.test\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+        );
+        let bytes = downstream_request_bytes(proxy, &request).await;
+        let head = String::from_utf8_lossy(&bytes);
+        assert!(head.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(response_header(&head, "content-encoding"), None, "{path}");
+    }
+}
+
+#[cfg(feature = "compression-gzip")]
+#[tokio::test]
 async fn native_route_proxy_applies_gzip_route_compression() {
     let _codec = crate::native_http1_route_compression::FIXTURES
         .acquire()
@@ -22,6 +53,7 @@ async fn native_route_proxy_applies_gzip_route_compression() {
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
          content-type: text/plain\r\n\
+         cache-control: public\r\n\
          etag: \"origin-tag\"\r\n\
          content-digest: sha-256=:c3RhbGU=:\r\n\
          repr-digest: sha-256=:c3RhbGU=:\r\n\r\n\
@@ -78,7 +110,7 @@ async fn native_route_proxy_inherits_gzip_compression_config() {
         .unwrap();
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
-         content-type: text/plain\r\n\r\n\
+         content-type: text/plain\r\ncache-control: public\r\n\r\n\
          inherited native compression inherited native compression \
          inherited native compression inherited native compression \
          inherited native compression inherited native compression",
@@ -160,7 +192,7 @@ async fn native_route_proxy_prefers_higher_accept_encoding_quality() {
         .unwrap();
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
-         content-type: text/plain\r\n\r\n\
+         content-type: text/plain\r\ncache-control: public\r\n\r\n\
          hello native compression quality hello native compression quality \
          hello native compression quality hello native compression quality",
     )
@@ -200,7 +232,7 @@ async fn native_route_proxy_prefers_higher_accept_encoding_quality() {
 async fn native_route_proxy_honors_explicit_encoding_rejection_over_wildcard() {
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
-         content-type: text/plain\r\n\r\n\
+         content-type: text/plain\r\ncache-control: public\r\n\r\n\
          wildcard precedence must leave this response uncompressed",
     )
     .await;
@@ -225,7 +257,7 @@ async fn native_route_proxy_honors_explicit_encoding_rejection_over_wildcard() {
 async fn native_route_proxy_rejects_malformed_accept_encoding_parameters() {
     let upstream = upstream_response(
         "HTTP/1.1 200 OK\r\n\
-         content-type: text/plain\r\n\r\n\
+         content-type: text/plain\r\ncache-control: public\r\n\r\n\
          malformed negotiation must leave this response uncompressed",
     )
     .await;

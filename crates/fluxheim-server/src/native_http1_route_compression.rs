@@ -1,7 +1,7 @@
 use fluxheim_compression::{
-    ResponseCompressionEncoder, cache_control_directive_blocks_compression,
+    CompressionApproval, CompressionContext, ResponseCompressionEncoder, approve_compression,
     content_encoding_value_is_active, content_type_is_compressible,
-    input_length_within_compression_bounds,
+    input_length_within_compression_bounds, response_blocks_compression,
 };
 
 use crate::{NativeHttp1Request, NativeHttp1Response};
@@ -17,26 +17,46 @@ mod work;
 #[path = "native_compression_contract_tests.rs"]
 mod contract_tests;
 
-pub(crate) async fn apply_route_compression(
-    request: &NativeHttp1Request,
-    response: &mut NativeHttp1Response,
-    config: &fluxheim_config::CompressionConfig,
-) {
-    apply_native_response_compression(request, response, config).await;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    StaticFile,
+    Application,
+    AuthorizedApplication,
+}
+
+impl Source {
+    pub(crate) fn proxy(_proxy: &crate::NativeHttp1Proxy) -> Self {
+        #[cfg(feature = "auth-request")]
+        if _proxy.auth_request.is_some() {
+            return Self::AuthorizedApplication;
+        }
+        Self::Application
+    }
+
+    pub(crate) fn route(action: &crate::native_http1_route_action::NativeHttp1RouteAction) -> Self {
+        if action.is_static_web() {
+            Self::StaticFile
+        } else {
+            action.proxy().map_or(Self::Application, Self::proxy)
+        }
+    }
 }
 
 pub(crate) async fn apply_native_response_compression(
     request: &NativeHttp1Request,
     response: &mut NativeHttp1Response,
     config: &fluxheim_config::CompressionConfig,
+    source: Source,
 ) {
     let Some(policy) = request.encoding_preferences() else {
         return;
     };
     if representation_can_vary(request, response, config) {
         response.vary_on_encoding();
-        if let Some(encoding) = selected_route_compression(request, response, config, &policy) {
-            work::compress(response, encoding, config).await;
+        if let Some(encoding) = selected_route_compression(request, response, config, &policy)
+            && let Some(approval) = compression_approval(request, response, source)
+        {
+            work::compress(response, encoding, config, approval).await;
         }
     }
     response.enforce_content_coding(&policy);
@@ -56,8 +76,7 @@ fn representation_can_vary(
         || !matches!(request.method.as_str(), "GET" | "HEAD")
         || !matches!(response.status(), 200 | 206 | 304)
         || response.trailers.is_some()
-        || response_has_header(response, "set-cookie")
-        || response_cache_control_blocks_compression(response)
+        || response_blocks_compression(response.headers())
     {
         return false;
     }
@@ -78,18 +97,32 @@ fn representation_can_vary(
         )
 }
 
-fn request_forbids_transform(request: &NativeHttp1Request) -> bool {
-    request
-        .headers
-        .iter()
-        .filter(|(key, _)| key.eq_ignore_ascii_case("cache-control"))
-        .flat_map(|(_, value)| value.split(','))
-        .any(|value| {
-            value
-                .split('=')
-                .next()
-                .is_some_and(|name| name.trim().eq_ignore_ascii_case("no-transform"))
-        })
+fn compression_approval(
+    request: &NativeHttp1Request,
+    response: &NativeHttp1Response,
+    source: Source,
+) -> Option<CompressionApproval> {
+    let static_file = source == Source::StaticFile;
+    // A TLS session alone is not client authentication. Only certificate
+    // metadata indicates that the peer presented an identity.
+    let client_cert = request.tls_identity.as_ref().is_some_and(|identity| {
+        identity.cert_sha256.is_some()
+            || identity.serial_number.is_some()
+            || identity.organization.is_some()
+    });
+    let has_payload = request.body.has_payload()
+        || request.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                || (name.eq_ignore_ascii_case("content-length") && value.trim() != "0")
+        });
+    approve_compression(CompressionContext {
+        request_headers: &request.headers,
+        response_headers: response.headers(),
+        authenticated_request: client_cert || source == Source::AuthorizedApplication,
+        contains_secret: !request.trailers.is_empty(),
+        reflects_untrusted_input: !static_file && (request.target.contains('?') || has_payload),
+        static_file,
+    })
 }
 
 fn selected_route_compression(
@@ -98,12 +131,7 @@ fn selected_route_compression(
     config: &fluxheim_config::CompressionConfig,
     policy: &fluxheim_protocol::AcceptEncoding,
 ) -> Option<&'static str> {
-    if request.method != "GET"
-        || response.status() != 200
-        || request_has_header(request, "authorization")
-        || request_has_header(request, "cookie")
-        || request_forbids_transform(request)
-    {
+    if request.method != "GET" || response.status() != 200 {
         return None;
     }
 
@@ -124,22 +152,30 @@ fn selected_route_compression(
 fn route_compression_encoder(
     encoding: &str,
     config: &fluxheim_config::CompressionConfig,
+    approval: CompressionApproval,
 ) -> Option<ResponseCompressionEncoder> {
+    let max_input = usize::try_from(config.max_input_bytes.as_u64()).ok()?;
     match encoding {
         #[cfg(feature = "compression-brotli")]
         "br" => Some(ResponseCompressionEncoder::brotli(
+            approval,
             config.brotli_quality,
+            max_input,
             compression_max_output_bytes(config),
         )),
         #[cfg(feature = "compression-zstd")]
         "zstd" => ResponseCompressionEncoder::zstd(
+            approval,
             config.zstd_level,
+            max_input,
             compression_max_output_bytes(config),
         )
         .ok(),
         #[cfg(feature = "compression-gzip")]
         "gzip" => Some(ResponseCompressionEncoder::gzip(
+            approval,
             config.gzip_level,
+            max_input,
             compression_max_output_bytes(config),
         )),
         _ => None,
@@ -158,28 +194,11 @@ fn response_has_content_encoding(response: &NativeHttp1Response) -> bool {
         .any(|(_, value)| content_encoding_value_is_active(value))
 }
 
-fn request_has_header(request: &NativeHttp1Request, name: &str) -> bool {
-    request
-        .headers
-        .iter()
-        .any(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-}
-
 fn response_has_header(response: &NativeHttp1Response, name: &str) -> bool {
     response
         .headers()
         .iter()
         .any(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-}
-
-fn response_cache_control_blocks_compression(response: &NativeHttp1Response) -> bool {
-    response
-        .headers()
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(str::trim)
-        .any(cache_control_directive_blocks_compression)
 }
 
 fn response_content_type_is_compressible(response: &NativeHttp1Response) -> bool {

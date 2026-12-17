@@ -9,7 +9,7 @@ use fluxheim_protocol::route_method_matches;
     feature = "compression-gzip",
     feature = "compression-zstd"
 ))]
-use crate::native_http1_route_compression::apply_route_compression;
+use crate::native_http1_route_compression::{Source, apply_native_response_compression};
 use crate::native_http1_route_limits::{
     NativeConcurrencyPermit, NativeRateLimitDecision, decoded_route_policy_path,
 };
@@ -324,7 +324,13 @@ impl NativeHttp1RouteProxyRoute {
         if let Some(compression) = &self.compression
             && let Some(compression_request) = compression_request.as_ref()
         {
-            apply_route_compression(compression_request, &mut response, compression).await;
+            apply_native_response_compression(
+                compression_request,
+                &mut response,
+                compression,
+                Source::route(&self.action),
+            )
+            .await;
         }
         response
     }

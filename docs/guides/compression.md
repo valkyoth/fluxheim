@@ -151,16 +151,29 @@ selection; it does not make child policies inherit individual parent fields.
 
 ## Eligibility
 
+**Migration for proxy and PHP routes:** Fluxheim now compresses application
+responses, including cache hits, only when the effective response explicitly
+declares that it is public. For example, a shared product catalog might send
+`Cache-Control: public, max-age=60`. A lifetime alone does not opt in. Put
+`public` on a Cache-Control line without quoted arguments. Static files do not
+need this opt-in. Do not mark personalized pages public to regain compression:
+that directive also affects shared caches.
+
 All these conditions must hold:
 
 - Request method is GET and response status is exactly 200.
 - Policy is enabled and a compiled, selected codec is accepted by the client.
-- No request Cookie or Authorization header, even with an empty value.
-- No response Set-Cookie or Content-Range header.
+- No client certificate, external authorization, or request or response trailers.
+- No Cookie, Authorization, Proxy-Authorization, X-API-Key, X-Auth-Token,
+  X-CSRF-Token or X-XSRF-Token on either side, even with an empty value.
+  Responses varying on these fields are also excluded.
+- No response Set-Cookie, Authentication-Info, Proxy-Authentication-Info or Content-Range.
+- For application responses, no request query string or payload.
 - No active Content-Encoding. Explicit `identity` is not active; encoded origin
   responses are not decoded and recompressed.
-- Response Cache-Control has no `private`, `no-store` or `no-transform`,
-  including qualified forms such as `private="Set-Cookie"`.
+- No request or response Cache-Control field contains `private`, `no-store`
+  or `no-transform`, including qualified forms such as `private="Set-Cookie"`.
+  A restriction on a second line overrides `public` on the first.
 - Content-Type is `text/*`, `application/javascript`, `application/json`,
   `application/xml` or `image/svg+xml`, ignoring case and parameters.
 - Original length is within the configured inclusive bounds.
@@ -267,8 +280,11 @@ Content-Encoding, MIME and caching.
 
 ## Resource And Security Boundaries
 
-The input cap is 64 MiB and encoded-output cap is 128 MiB. The bounded sink
-rejects writes before crossing its logical output limit. Encoding failure returns
+The maximum configurable input and output limits are 64 MiB and 128 MiB.
+All three encoders enforce the configured limits across the whole stream.
+A chunk that would exceed the remaining input budget is rejected before the
+codec reads it. The bounded sink rejects writes before crossing its logical
+output limit. A failed or finalized encoder cannot be reused. Encoding failure returns
 the original response if acceptable, otherwise an empty 406. There is no
 partial encoded output. Encoded output can
 be larger than input; no saving is required.
@@ -303,7 +319,8 @@ running jobs. There is no separate hard codec deadline.
 
 Size variation can leak information when secrets and attacker-controlled input
 share a compressed response. Header/cache-policy exclusions cannot recognize
-custom authentication or every personalized body. Disable compression for those
+custom authentication or every personalized body. Disable compression for
+routes that reflect user input or contain secrets, including custom login
 routes; do not remove protective headers to force compression. Admin/metrics
 listeners are separate control surfaces, not public compression examples.
 

@@ -109,7 +109,7 @@ async fn native_proxy_digests_final_compressed_wire_content() {
             stream
                 .write_all(
                     format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncache-control: public\r\ncontent-length: {}\r\n\r\n{}",
                         upstream_body.len(),
                         upstream_body
                     )

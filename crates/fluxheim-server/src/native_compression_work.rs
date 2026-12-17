@@ -94,6 +94,7 @@ pub(super) async fn compress(
     response: &mut NativeHttp1Response,
     encoding: &'static str,
     config: &CompressionConfig,
+    approval: fluxheim_compression::CompressionApproval,
 ) {
     let budget = BYTES.get_or_init(|| Arc::new(Semaphore::new(BUDGET / UNIT)));
     let Some(job) = Job::admit(budget, response.body_capacity(), encoding, config) else {
@@ -101,7 +102,7 @@ pub(super) async fn compress(
     };
     let config = config.clone();
     job.run(response, move |body| {
-        let mut encoder = route_compression_encoder(encoding, &config)?;
+        let mut encoder = route_compression_encoder(encoding, &config, approval)?;
         match encoder.encode_chunk(Some(body), true) {
             Ok(encoded) => Some((encoder.encoding, encoded.into())),
             Err(error) => {

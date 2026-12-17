@@ -40,7 +40,11 @@ def origin():
             self.send_header("Content-Type", mime)
             directive = next((value for value in ("private", "no-store", "no-transform")
                               if self.path.endswith("/" + value)), "public, max-age=60")
+            if self.path.endswith("/unmarked"):
+                directive = "max-age=60"
             self.send_header("Cache-Control", directive)
+            if self.path.endswith("/second-private"):
+                self.send_header("Cache-Control", 'private="Set-Cookie"')
             self.send_header("ETag", '"origin-tag"')
             if self.path.endswith("/cookie"):
                 self.send_header("Set-Cookie", "fixture=1")
@@ -187,7 +191,12 @@ def checks(port):
     for path in ("/plain/asset.txt", "/small.txt", "/origin/private", "/origin/no-store",
                  "/origin/no-transform", "/origin/cookie", "/origin/image", "/origin/error"):
         assert "content-encoding" not in request(port, path)[1], path
-    for extra in ({"Cookie": "fixture=1"}, {"Authorization": "Bearer fixture"}, {"Range": "bytes=0-9"}):
+    for path in ("/origin/unmarked", "/origin/second-private", "/origin/text?q=fixture"):
+        status, headers, body = request(port, path)
+        assert status == 200 and body == BODY and "content-encoding" not in headers, path
+        unacceptable(request(port, path, "gzip, identity;q=0"))
+    for extra in ({"Cookie": "fixture=1"}, {"Authorization": "Bearer fixture"},
+                  {"X-CSRF-Token": "fixture"}, {"Range": "bytes=0-9"}):
         assert "content-encoding" not in request(port, "/asset.txt", extra=extra)[1]
     _, headers, body = request(port, "/asset.txt", method="HEAD")
     assert body == b"" and "content-encoding" not in headers and headers["vary"].lower() == "accept-encoding"
