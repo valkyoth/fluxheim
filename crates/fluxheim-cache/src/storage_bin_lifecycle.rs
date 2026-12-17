@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,6 +17,10 @@ pub(super) struct Allocator {
     // Only completed writes may be retired by location. Reject partial spans,
     // overlapping ranges and attempts to retire an in-flight reservation.
     live: BTreeMap<(u64, u64), u64>,
+    // Disjoint from live and still charged to map. Include in-flight clears
+    // in the count so concurrent stores cannot mistake pressure for eviction.
+    pending: VecDeque<StorageBinObjectLocation>,
+    clearing: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,7 +39,21 @@ enum ReclaimableExtent {
 
 enum ClearKind {
     Live,
-    PartialWrite,
+    Detached,
+}
+
+impl Allocator {
+    fn take_live(&mut self, location: StorageBinObjectLocation) -> io::Result<()> {
+        let key = (location.bin_id, location.offset);
+        if self.live.get(&key) != Some(&location.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a live storage-bin extent",
+            ));
+        }
+        self.live.remove(&key);
+        Ok(())
+    }
 }
 
 impl StorageBinFileSet {
@@ -46,6 +64,8 @@ impl StorageBinFileSet {
             Allocator {
                 map,
                 live: BTreeMap::new(),
+                pending: VecDeque::new(),
+                clearing: 0,
             },
         )
     }
@@ -63,7 +83,15 @@ impl StorageBinFileSet {
                 ((loc.bin_id, loc.offset), loc.len)
             })
             .collect();
-        Ok(Self::with_allocator(layout, Allocator { map, live }))
+        Ok(Self::with_allocator(
+            layout,
+            Allocator {
+                map,
+                live,
+                pending: VecDeque::new(),
+                clearing: 0,
+            },
+        ))
     }
 
     fn with_allocator(layout: StorageBinLayoutPlan, allocator: Allocator) -> Self {
@@ -71,6 +99,8 @@ impl StorageBinFileSet {
             admission: BinAdmission::new(layout.max_open_bins),
             layout,
             allocator: Arc::new(Mutex::new(allocator)),
+            #[cfg(not(windows))]
+            directory: Arc::default(),
         }
     }
 
@@ -94,7 +124,20 @@ impl StorageBinFileSet {
     /// Reserve and write as one operation. Only untouched reservations can
     /// be refunded directly; any possible write must be cleared first.
     pub fn store_object(&self, bytes: &[u8]) -> io::Result<Option<StorageBinObjectLocation>> {
-        let reserved = self.allocator()?.map.allocate(bytes.len() as u64)?;
+        self.drain_pending(1)?;
+        let reserved = {
+            let mut allocator = self.allocator()?;
+            let pending = allocator.pending.len().saturating_add(allocator.clearing);
+            if pending >= super::StorageBinIndexBudget::MAX_ROWS {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let slot = allocator.map.allocate(bytes.len() as u64)?;
+            if slot.is_none() && pending != 0 {
+                // Evicting more objects cannot unblock an outstanding clear.
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            slot
+        };
         let Some(location) = reserved else {
             return Ok(None);
         };
@@ -118,7 +161,7 @@ impl StorageBinFileSet {
                 Err(error)
             }
             Err(StorageBinWriteError::PossiblyPartial(error)) => {
-                self.release(self.clear_extent(location, ClearKind::PartialWrite)?)?;
+                self.clear_detached(location)?;
                 Err(error)
             }
         }
@@ -150,6 +193,65 @@ impl StorageBinFileSet {
         self.release(self.clear_extent(location, ClearKind::Live)?)
     }
 
+    /// Remove an indexed object even if other handles prevent immediate clearing.
+    /// For non-contention errors the caller still owns the live object.
+    pub fn retire(&self, location: StorageBinObjectLocation) -> io::Result<()> {
+        match self.clear_and_release(location) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut allocator = self.allocator()?;
+                allocator.take_live(location)?;
+                allocator.pending.push_back(location);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// A rolled-back write or superseded checkpoint has no remaining owner
+    /// to retry it. Keep it quarantined even on a filesystem error.
+    pub fn discard(&self, location: StorageBinObjectLocation) -> io::Result<()> {
+        self.allocator()?.take_live(location)?;
+        match self.clear_detached(location) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            result => result,
+        }
+    }
+
+    fn clear_detached(&self, location: StorageBinObjectLocation) -> io::Result<()> {
+        match self.clear_extent(location, ClearKind::Detached) {
+            Ok(extent) => self.release(extent),
+            Err(error) => {
+                self.allocator()?.pending.push_back(location);
+                Err(error)
+            }
+        }
+    }
+
+    /// Try each queued item at most once per pass. Rotate busy bins to the
+    /// back so one active reader cannot stall cleanup for unrelated bins.
+    pub fn drain_pending(&self, limit: usize) -> io::Result<()> {
+        let attempts = self.allocator()?.pending.len().min(limit);
+        let mut failure = None;
+        for _ in 0..attempts {
+            let location = {
+                let mut allocator = self.allocator()?;
+                let Some(next) = allocator.pending.pop_front() else {
+                    break;
+                };
+                allocator.clearing += 1;
+                next
+            };
+            let result = self.clear_detached(location);
+            self.allocator()?.clearing -= 1;
+            if let Err(error) = result
+                && error.kind() != io::ErrorKind::WouldBlock
+            {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     fn clear_extent(
         &self,
         location: StorageBinObjectLocation,
@@ -157,20 +259,18 @@ impl StorageBinFileSet {
     ) -> io::Result<ReclaimableExtent> {
         let location = location.validate(self.layout.bin_size_bytes)?;
         let permit = self.admission.reserve(location.bin_id, true)?;
-        if matches!(kind, ClearKind::Live)
-            && self
-                .allocator()?
-                .live
-                .get(&(location.bin_id, location.offset))
-                != Some(&location.len)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a live storage-bin extent",
-            ));
+        if matches!(kind, ClearKind::Live) {
+            self.allocator()?.take_live(location)?;
         }
         // Keep the reservation charged but don't hold the map lock during I/O.
-        self.overwrite_range(location)?;
+        if let Err(error) = self.overwrite_range(location) {
+            if matches!(kind, ClearKind::Live) {
+                self.allocator()?
+                    .live
+                    .insert((location.bin_id, location.offset), location.len);
+            }
+            return Err(error);
+        }
         Ok(ReclaimableExtent::Cleared(location, permit))
     }
 
@@ -180,21 +280,26 @@ impl StorageBinFileSet {
             ReclaimableExtent::Unwritten(location) => allocator.map.release(location)?,
             ReclaimableExtent::Cleared(location, permit) => {
                 allocator.map.release(location)?;
-                allocator.live.remove(&(location.bin_id, location.offset));
                 drop(permit);
             }
         }
-        // Hold the map lock through best-effort unlink so these bin IDs
-        // cannot be reallocated between the free-tail check and removal.
-        for id in allocator.map.reclaim_free_tail_bins() {
-            let _ = self.remove_bin(id);
+        // Claim the IDs before unlocking. A concurrent allocation can never
+        // open a newly reused bin while its previous file is being removed.
+        let permits: Vec<_> = allocator
+            .map
+            .reclaim_free_tail_bins()
+            .into_iter()
+            .filter_map(|id| self.admission.reserve(id, true).ok())
+            .collect();
+        drop(allocator);
+        for permit in permits {
+            let _ = self.unlink_reserved(permit);
         }
         Ok(())
     }
 
     #[cfg(test)]
     pub(super) fn clear_object(&self, location: StorageBinObjectLocation) -> io::Result<()> {
-        self.clear_extent(location, ClearKind::PartialWrite)
-            .map(drop)
+        self.clear_extent(location, ClearKind::Detached).map(drop)
     }
 }

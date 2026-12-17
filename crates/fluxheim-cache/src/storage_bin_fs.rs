@@ -88,21 +88,42 @@ pub fn open_storage_bin_root(root: &Path, create: bool) -> io::Result<File> {
     private_directory(open_cache_directory(root, create)?)
 }
 
-fn open_bins(root: &Path, create: bool) -> io::Result<File> {
-    let root = open_storage_bin_root(root, create)?;
-    private_directory(child_directory(
-        &root,
-        OsStr::new(crate::storage_bin::STORAGE_BIN_DATA_DIR),
-        create,
-        true,
-    )?)
+#[derive(Debug)]
+pub(crate) struct BinDirectory {
+    root: File,
+    bins: Arc<File>,
+    path: PathBuf,
+}
+
+impl BinDirectory {
+    pub(crate) fn open(root: &Path, create: bool) -> io::Result<Self> {
+        let name = crate::storage_bin::STORAGE_BIN_DATA_DIR;
+        let path = root.join(name);
+        let root = open_storage_bin_root(root, create)?;
+        let bins = private_directory(child_directory(&root, OsStr::new(name), create, true)?)?;
+        Ok(Self {
+            root,
+            bins: Arc::new(bins),
+            path,
+        })
+    }
+
+    pub(crate) fn leaf(&self, path: &Path) -> io::Result<StorageBinSafePath> {
+        for dir in [&self.root, self.bins.as_ref()] {
+            let stat = fs::fstat(dir)?;
+            if stat.st_uid != uid() || stat.st_mode & 0o077 != 0 {
+                return Err(denied());
+            }
+        }
+        StorageBinSafePath::in_directory(self.bins.clone(), &self.path, path)
+    }
 }
 
 pub(crate) fn prepare_storage_bin_data_dir(root: &Path, path: &Path) -> io::Result<PathBuf> {
     if path != root.join(crate::storage_bin::STORAGE_BIN_DATA_DIR) {
         return Err(denied());
     }
-    open_bins(root, true)?;
+    BinDirectory::open(root, true)?;
     Ok(path.to_owned())
 }
 
@@ -126,23 +147,25 @@ pub(crate) fn storage_bin_temp_path(parent: &Path, label: &str) -> std::io::Resu
 #[derive(Debug, Clone)]
 pub(crate) struct StorageBinSafePath {
     parent: Arc<File>,
+    directory: PathBuf,
     name: OsString,
 }
 
 impl StorageBinSafePath {
     pub(crate) fn checked(path: PathBuf) -> io::Result<Self> {
-        let parent = open_storage_bin_root(path.parent().ok_or_else(denied)?, false)?;
-        Self::in_directory(parent, &path)
+        let directory = path.parent().ok_or_else(denied)?;
+        let parent = open_storage_bin_root(directory, false)?;
+        Self::in_directory(Arc::new(parent), directory, &path)
     }
 
-    pub(crate) fn bin(root: &Path, path: PathBuf, create: bool) -> io::Result<Self> {
-        Self::in_directory(open_bins(root, create)?, &path)
-    }
-
-    fn in_directory(parent: File, path: &Path) -> io::Result<Self> {
+    fn in_directory(parent: Arc<File>, directory: &Path, path: &Path) -> io::Result<Self> {
+        if path.parent() != Some(directory) {
+            return Err(denied());
+        }
         let name = path.file_name().ok_or_else(denied)?.to_owned();
         let leaf = Self {
-            parent: Arc::new(parent),
+            parent,
+            directory: directory.to_owned(),
             name,
         };
         leaf.validate_existing()?;
@@ -150,10 +173,7 @@ impl StorageBinSafePath {
     }
 
     pub(crate) fn sibling(&self, path: PathBuf) -> io::Result<Self> {
-        Ok(Self {
-            parent: Arc::clone(&self.parent),
-            name: path.file_name().ok_or_else(denied)?.to_owned(),
-        })
+        Self::in_directory(self.parent.clone(), &self.directory, &path)
     }
 
     fn validate_existing(&self) -> io::Result<()> {

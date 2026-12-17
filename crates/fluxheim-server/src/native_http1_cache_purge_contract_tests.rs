@@ -224,6 +224,53 @@ fn bin_permission_drift_rejects_recovery_without_losing_the_index() {
 }
 
 #[test]
+fn hard_purge_is_durable_during_bin_contention_and_clean_ticks_clear_the_range() {
+    let (directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
+    store(&cache, &scope, "first", &disk_cache_entry(b"private"));
+    store(&cache, &scope, "other", &disk_cache_entry(b"neighbor"));
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    cache.checkpoint_for_test();
+    let rows = fluxheim_cache::read_storage_bin_index(&bin.layout).unwrap();
+    let first = rows
+        .iter()
+        .find(|row| row.combined_key == "first")
+        .unwrap()
+        .location;
+    let reader = bin.files.hold_reader_for_test(first.bin_id).unwrap();
+    let before = cache.stats().free_size_bytes;
+    assert!(crate::purge_native_disk_cache_primary(&scope, None, "first", "first").unwrap());
+    assert!(cache.get_combined("first").is_none());
+    assert_eq!(cache.stats().free_size_bytes, before);
+    let remaining = fluxheim_cache::read_storage_bin_index(&bin.layout).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].combined_key, "other");
+    // Let the worker publish any outstanding changes before releasing the bin.
+    cache.checkpoint_for_test();
+    drop(reader);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cache.stats().free_size_bytes == before {
+        assert!(
+            Instant::now() < deadline,
+            "clean index tick did not reclaim the retired extent"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(cache.stats().free_size_bytes, before + first.len);
+    assert!(
+        bin.files
+            .read_object(first)
+            .unwrap()
+            .iter()
+            .all(|b| *b == 0)
+    );
+    let cache = reopen_registered_cache(cache, &storage_bin_config(directory.path()));
+    assert!(cache.get_combined("first").is_none());
+    assert_eq!(&*cache.get_combined("other").unwrap().body, b"neighbor");
+}
+
+#[test]
 fn hard_purge_clears_only_the_retired_extent_before_reuse() {
     let (directory, cache, scope) = fixture(CacheDiskBackend::StorageBin);
     store(

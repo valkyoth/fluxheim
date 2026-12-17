@@ -106,9 +106,9 @@ impl NativeDiskCache {
                 }
             }
             (
-                NativeDiskCacheBackend::StorageBin(_),
+                NativeDiskCacheBackend::StorageBin(bin),
                 NativeDiskCacheLocation::StorageBin(location),
-            ) => self.release_storage_bin_location(*location),
+            ) => bin.files.retire(*location),
             _ => Ok(()),
         }
     }

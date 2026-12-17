@@ -26,6 +26,47 @@ fn location(bin_id: u64) -> StorageBinObjectLocation {
 }
 
 #[test]
+fn bin_and_sibling_paths_require_the_expected_parent() {
+    let (_root, files) = fixture(1);
+    prepare_storage_bin_layout(&files.layout).unwrap();
+    let index = StorageBinSafePath::checked(storage_bin_index_path(&files.layout.root)).unwrap();
+    assert_eq!(
+        index
+            .sibling(files.layout.data_dir.join("temp"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    let foreign = files.layout.root.join("foreign");
+    #[cfg(not(windows))]
+    let result = crate::storage_bin_fs::BinDirectory::open(&files.layout.root, false)
+        .unwrap()
+        .leaf(&foreign);
+    #[cfg(windows)]
+    let result = StorageBinSafePath::bin(&files.layout.root, foreign, false);
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+}
+
+#[cfg(unix)]
+#[test]
+fn pinned_bins_follow_the_original_directory_not_a_replacement() {
+    let (_root, files) = fixture(2);
+    let loc = files.store_object(b"data").unwrap().unwrap();
+    let moved = files.layout.root.join("original");
+    std::fs::rename(&files.layout.data_dir, &moved).unwrap();
+    let replacement = StorageBinFileSet::new(files.layout.clone());
+    replacement.write_object(loc, b"kept").unwrap();
+    assert_eq!(files.clone().read_object(loc).unwrap(), b"data");
+    files.clear_and_release(loc).unwrap();
+    assert_eq!(replacement.read_object(loc).unwrap(), b"kept");
+    assert!(
+        !moved
+            .join(files.layout.bin_path(0).file_name().unwrap())
+            .exists()
+    );
+}
+
+#[test]
 fn clearing_is_bounded_to_the_extent_and_respects_open_limits() {
     let (_root, mut files) = fixture(1);
     files.layout.preallocate = false;

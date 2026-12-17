@@ -45,6 +45,7 @@ struct NativeStorageBinIndexTask {
     #[cfg(test)]
     suspend_periodic: Mutex<bool>,
     layout: StorageBinLayoutPlan,
+    files: StorageBinFileSet,
     state: Arc<Mutex<NativeDiskCacheState>>,
     dirty: AtomicBool,
     removals_pending: AtomicBool,
@@ -79,6 +80,7 @@ impl NativeStorageBinIndexFlush {
             #[cfg(test)]
             suspend_periodic: Mutex::default(),
             layout: storage_bin.layout.clone(),
+            files: storage_bin.files.clone(),
             state: Arc::clone(state),
             dirty: AtomicBool::new(false),
             removals_pending: AtomicBool::new(false),
@@ -169,6 +171,15 @@ impl NativeStorageBinIndexTask {
         }
         if force {
             publication.closed = true;
+        }
+        // Even a clean or cold index can have retired ranges. Keep this
+        // inside the task lifetime fence, outside the cache state lock.
+        if self
+            .files
+            .drain_pending(if force { usize::MAX } else { 32 })
+            .is_err()
+        {
+            log::warn!("storage-bin cleanup incomplete; retired ranges remain reserved");
         }
         let was_dirty = self.dirty.swap(false, Ordering::AcqRel);
         if self.cold_published.load(Ordering::Acquire) || (!force && !was_dirty) {
@@ -331,95 +342,115 @@ impl NativeDiskCache {
         let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
             return Ok(());
         };
-        let mut valid_entries = Vec::new();
-        for entry in read_storage_bin_index(&storage_bin.layout)? {
-            let bytes = match storage_bin.files.read_object(entry.location) {
-                Ok(bytes) => sanitization::SecretVec::from_vec(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    return Err(error);
+        let entries = read_storage_bin_index(&storage_bin.layout)?;
+        // Validate ALL spans (including overlaps) before clearing any row.
+        // Recovery owns the allocator exclusively until the index is rebuilt.
+        let files = StorageBinFileSet::from_occupied(storage_bin.layout.clone(), &entries)?;
+        for entry in entries {
+            let valid = match files.read_object(entry.location) {
+                Ok(bytes) => sanitization::SecretVec::from_vec(bytes)
+                    .with_secret(|raw| self.restore_bin_entry(state, &entry, raw)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    false
                 }
-                Err(_) => continue,
+                Err(error) => return Err(error),
             };
-            if bytes.with_secret(|raw| raw.starts_with(super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1))
-            {
-                continue;
+            if !valid {
+                files.clear_and_release(entry.location)?;
             }
-            let bytes = match bytes.with_secret(|raw| self.decrypt_if_needed(raw)) {
-                Ok(bytes) => bytes,
-                Err(_) => continue,
-            };
-            let parsed = match parse_disk_cache_object(&bytes, self.max_object_bytes) {
-                Ok(parsed) => parsed,
-                Err(_) => continue,
-            };
-            let Some(parsed_combined_key) = parsed.combined_key.as_deref() else {
-                continue;
-            };
-            let expected_index_key = if self.encryption.is_some() {
-                self.encryption
-                    .as_ref()
-                    .map(|encryption| encryption.confidential_index_identity(parsed_combined_key))
-                    .unwrap_or_default()
-            } else {
-                parsed_combined_key.to_owned()
-            };
-            if expected_index_key != entry.combined_key {
-                continue;
-            }
-            if !state.bin_index_admissible(parsed_combined_key) {
-                continue;
-            }
-            let Some(primary) = parsed.primary_key.clone() else {
-                continue;
-            };
-            let Some(meta) = NativeDiskCacheMeta::decode(&parsed.internal_meta) else {
-                continue;
-            };
-            if native_memory_entry_from_disk_object(&parsed).is_none() {
-                continue;
-            }
-            let combined = parsed_combined_key.to_owned();
-            if !parsed.user_tag.is_some_and(|tag| {
-                state
-                    .purge_index
-                    .insert_with_path_and_tags(
-                        combined.clone(),
-                        primary.clone(),
-                        tag,
-                        parsed.index_path,
-                        parsed.cache_tags,
-                    )
-                    .is_ok()
-            }) {
-                continue;
-            }
-            state.bytes = state.bytes.saturating_add(entry.location.len);
-            state.insert_object(
-                combined.clone(),
-                NativeDiskCacheRecord {
-                    identity: Arc::new(()),
-                    location: NativeDiskCacheLocation::StorageBin(entry.location),
-                    weight: entry.location.len,
-                    accessed_at: entry.accessed,
-                },
-            );
-            if !meta.vary_fields.is_empty() {
-                state
-                    .variants
-                    .entry(primary.clone())
-                    .or_default()
-                    .push(NativeMemoryCacheVariant {
-                        fields: meta.vary_fields,
-                        key: combined.clone(),
-                    });
-            }
-            valid_entries.push(entry);
         }
-        let files = StorageBinFileSet::from_occupied(storage_bin.layout.clone(), &valid_entries)?;
         if let NativeDiskCacheBackend::StorageBin(bin) = &mut self.backend {
             bin.files = files;
         }
         Ok(())
+    }
+
+    fn restore_bin_entry(
+        &self,
+        state: &mut NativeDiskCacheState,
+        entry: &StorageBinIndexEntry,
+        raw: &[u8],
+    ) -> bool {
+        if raw.starts_with(super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1) {
+            return false;
+        }
+        let bytes = match self.decrypt_if_needed(raw) {
+            Ok(bytes) => bytes,
+            Err(_) => return false,
+        };
+        let parsed = match parse_disk_cache_object(&bytes, self.max_object_bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => return false,
+        };
+        let Some(parsed_combined_key) = parsed.combined_key.as_deref() else {
+            return false;
+        };
+        let expected_index_key = if self.encryption.is_some() {
+            self.encryption
+                .as_ref()
+                .map(|encryption| encryption.confidential_index_identity(parsed_combined_key))
+                .unwrap_or_default()
+        } else {
+            parsed_combined_key.to_owned()
+        };
+        if expected_index_key != entry.combined_key
+            || state.objects.contains_key(parsed_combined_key)
+        {
+            return false;
+        }
+        if !state.bin_index_admissible(parsed_combined_key) {
+            return false;
+        }
+        let Some(primary) = parsed.primary_key.clone() else {
+            return false;
+        };
+        let Some(meta) = NativeDiskCacheMeta::decode(&parsed.internal_meta) else {
+            return false;
+        };
+        if native_memory_entry_from_disk_object(&parsed).is_none() {
+            return false;
+        }
+        let combined = parsed_combined_key.to_owned();
+        if !parsed.user_tag.is_some_and(|tag| {
+            state
+                .purge_index
+                .insert_with_path_and_tags(
+                    combined.clone(),
+                    primary.clone(),
+                    tag,
+                    parsed.index_path,
+                    parsed.cache_tags,
+                )
+                .is_ok()
+        }) {
+            return false;
+        }
+        state.bytes = state.bytes.saturating_add(entry.location.len);
+        state.insert_object(
+            combined.clone(),
+            NativeDiskCacheRecord {
+                identity: Arc::new(()),
+                location: NativeDiskCacheLocation::StorageBin(entry.location),
+                weight: entry.location.len,
+                accessed_at: entry.accessed,
+            },
+        );
+        if !meta.vary_fields.is_empty() {
+            state
+                .variants
+                .entry(primary.clone())
+                .or_default()
+                .push(NativeMemoryCacheVariant {
+                    fields: meta.vary_fields,
+                    key: combined.clone(),
+                });
+        }
+        true
     }
 
     pub(super) fn release_storage_bin_location(
@@ -429,7 +460,7 @@ impl NativeDiskCache {
         let NativeDiskCacheBackend::StorageBin(storage_bin) = &self.backend else {
             return Ok(());
         };
-        storage_bin.files.clear_and_release(location)
+        storage_bin.files.discard(location)
     }
 
     pub(super) fn persist_storage_bin_index(&self) {

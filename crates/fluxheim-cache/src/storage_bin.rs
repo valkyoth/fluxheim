@@ -37,6 +37,8 @@ pub struct StorageBinFileSet {
     layout: StorageBinLayoutPlan,
     admission: Arc<BinAdmission>,
     allocator: Arc<Mutex<lifecycle::Allocator>>,
+    #[cfg(not(windows))]
+    directory: Arc<std::sync::OnceLock<crate::storage_bin_fs::BinDirectory>>,
 }
 
 // Fields drop in declaration order: close the file before returning capacity.
@@ -53,6 +55,14 @@ enum StorageBinWriteError {
 }
 
 impl StorageBinFileSet {
+    #[cfg(feature = "test-support")]
+    pub fn hold_reader_for_test(
+        &self,
+        bin_id: u64,
+    ) -> std::io::Result<impl std::fmt::Debug + use<>> {
+        self.open_bin_for_read(bin_id)
+    }
+
     #[cfg(test)]
     pub(crate) fn write_object(
         &self,
@@ -95,8 +105,7 @@ impl StorageBinFileSet {
 
     /// Never create or extend a bin when unwinding a failed or partial write.
     fn overwrite_range(&self, location: StorageBinObjectLocation) -> std::io::Result<()> {
-        let path = self.safe_bin_path(location.bin_id)?;
-        let path = StorageBinSafePath::bin(&self.layout.root, path, false)?;
+        let path = self.safe_bin_path(location.bin_id, false)?;
         let mut file = match path.open_read_write_file() {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -116,10 +125,14 @@ impl StorageBinFileSet {
 
     /// Reclaim a fully free tail bin. Live extents must be cleared individually
     /// before release; unlinking a file is not a substitute for clearing them.
+    #[cfg(test)]
     fn remove_bin(&self, bin_id: u64) -> std::io::Result<()> {
-        let _permit = self.admission.reserve(bin_id, true)?;
-        let path = self.safe_bin_path(bin_id)?;
-        match StorageBinSafePath::bin(&self.layout.root, path, false)
+        self.unlink_reserved(self.admission.reserve(bin_id, true)?)
+    }
+
+    fn unlink_reserved(&self, permit: BinPermit) -> std::io::Result<()> {
+        match self
+            .safe_bin_path(permit.bin_id(), false)
             .and_then(|path| path.remove_file())
         {
             Ok(()) => Ok(()),
@@ -130,8 +143,7 @@ impl StorageBinFileSet {
 
     fn open_bin_for_write(&self, bin_id: u64) -> std::io::Result<BinHandle> {
         let permit = self.admission.reserve(bin_id, false)?;
-        let path = self.safe_bin_path(bin_id)?;
-        let safe_path = StorageBinSafePath::bin(&self.layout.root, path, true)?;
+        let safe_path = self.safe_bin_path(bin_id, true)?;
         let file = match safe_path.open_read_write_file() {
             Ok(file) => Ok(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -161,15 +173,14 @@ impl StorageBinFileSet {
 
     fn open_bin_for_read(&self, bin_id: u64) -> std::io::Result<BinHandle> {
         let permit = self.admission.reserve(bin_id, false)?;
-        let path = self.safe_bin_path(bin_id)?;
-        let file = StorageBinSafePath::bin(&self.layout.root, path, false)?.open_existing_file()?;
+        let file = self.safe_bin_path(bin_id, false)?.open_existing_file()?;
         Ok(BinHandle {
             file,
             _permit: permit,
         })
     }
 
-    fn safe_bin_path(&self, bin_id: u64) -> std::io::Result<PathBuf> {
+    fn safe_bin_path(&self, bin_id: u64, create: bool) -> std::io::Result<StorageBinSafePath> {
         if bin_id >= self.layout.max_bins() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -187,7 +198,20 @@ impl StorageBinFileSet {
                 format!("storage-bin path is unsafe: {}", path.display()),
             ));
         }
-        Ok(path)
+        #[cfg(windows)]
+        return StorageBinSafePath::bin(&self.layout.root, path, create);
+        #[cfg(not(windows))]
+        {
+            let directory = match self.directory.get() {
+                Some(dir) => dir,
+                None => {
+                    let opened =
+                        crate::storage_bin_fs::BinDirectory::open(&self.layout.root, create)?;
+                    self.directory.get_or_init(|| opened)
+                }
+            };
+            directory.leaf(&path)
+        }
     }
 }
 

@@ -7,6 +7,9 @@ license = "EUPL-1.2"
 publish = false
 description = "Internal Fluxheim cache policy and storage boundary."
 
+[features]
+test-support = []
+
 [dependencies]
 async-trait = "0.1.92"
 bytes = "1.12.1"

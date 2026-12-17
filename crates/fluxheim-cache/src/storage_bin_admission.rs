@@ -20,6 +20,12 @@ pub(crate) struct BinPermit {
     bin_id: u64,
 }
 
+impl BinPermit {
+    pub(crate) fn bin_id(&self) -> u64 {
+        self.bin_id
+    }
+}
+
 impl BinAdmission {
     pub(crate) fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {

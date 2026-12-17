@@ -177,6 +177,14 @@ pub(crate) struct StorageBinSafePath {
 
 impl StorageBinSafePath {
     pub(crate) fn bin(root: &Path, path: PathBuf, create: bool) -> std::io::Result<Self> {
+        if path.parent()
+            != Some(
+                root.join(crate::storage_bin::STORAGE_BIN_DATA_DIR)
+                    .as_path(),
+            )
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
         if create {
             prepare_storage_bin_data_dir(
                 root,
@@ -192,6 +200,9 @@ impl StorageBinSafePath {
     }
 
     pub(crate) fn sibling(&self, path: PathBuf) -> std::io::Result<Self> {
+        if path.parent() != self.path.parent() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
         Self::checked(path)
     }
 

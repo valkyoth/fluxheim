@@ -107,10 +107,13 @@ fn partial_write_is_cleared_or_quarantined_never_refunded_blindly() {
         let error =
             StorageBinWriteError::PossiblyPartial(io::Error::other("injected write failure"));
         let failed = files.finish_write(loc, Err(error)).unwrap_err();
-        drop(held);
         if busy {
             assert_eq!(failed.kind(), ErrorKind::WouldBlock);
             assert_ne!(files.store_object(b"new data").unwrap(), Some(loc));
+            drop(held);
+            files.drain_pending(1).unwrap();
+            assert_eq!(files.read_object(loc).unwrap(), [0; 8]);
+            assert_eq!(files.store_object(b"recovery").unwrap(), Some(loc));
         } else {
             assert_eq!(failed.kind(), ErrorKind::Other);
             assert_eq!(files.read_object(loc).unwrap(), [0; 8]);
@@ -118,4 +121,60 @@ fn partial_write_is_cleared_or_quarantined_never_refunded_blindly() {
         }
         assert_eq!(files.read_object(keep).unwrap(), b"kept");
     }
+}
+
+#[test]
+fn logical_retirement_survives_same_bin_readers_and_global_saturation() {
+    for (limit, held_bin) in [(4, 0), (1, 1)] {
+        let (_root, files) = fixture(limit);
+        let old = files.store_object(b"data").unwrap().unwrap();
+        let keep = files.store_object(b"kept").unwrap().unwrap();
+        let orphan = files.store_object(b"lost").unwrap().unwrap();
+        let other = files.store_object(&[7; 4096]).unwrap().unwrap();
+        let before = files.allocation_stats().unwrap();
+        let held = files.open_bin_for_read(held_bin).unwrap();
+        files.retire(old).unwrap();
+        files.discard(orphan).unwrap();
+        assert_eq!(
+            files.retire(old).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            files.discard(orphan).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        files.drain_pending(32).unwrap();
+        assert_eq!(files.allocation_stats().unwrap(), before);
+        assert_eq!(files.allocator().unwrap().pending.len(), 2);
+        drop(held);
+        files.clone().drain_pending(1).unwrap();
+        assert_eq!(
+            files.allocation_stats().unwrap().free_size_bytes,
+            before.free_size_bytes + 4
+        );
+        files.drain_pending(32).unwrap();
+        for loc in [old, orphan] {
+            assert_eq!(files.read_object(loc).unwrap(), [0; 4]);
+        }
+        assert_eq!(files.read_object(keep).unwrap(), b"kept");
+        assert_eq!(files.read_object(other).unwrap(), [7; 4096]);
+        assert_eq!(files.store_object(b"next").unwrap(), Some(old));
+    }
+}
+
+#[test]
+fn pending_cleanup_is_not_a_signal_to_evict_more_entries() {
+    let (_root, files) = fixture(2);
+    let first = files.store_object(&[1; 4096]).unwrap().unwrap();
+    for _ in 1..8 {
+        files.store_object(&[2; 4096]).unwrap().unwrap();
+    }
+    let reader = files.open_bin_for_read(0).unwrap();
+    files.retire(first).unwrap();
+    assert_eq!(
+        files.store_object(b"new").unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    drop(reader);
+    assert_eq!(files.store_object(&[3; 4096]).unwrap(), Some(first));
 }

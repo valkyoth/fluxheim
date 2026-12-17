@@ -44,9 +44,29 @@ fn soft_purge_retains_stale_body_deadlines_and_validators_on_restart() {
             entry.headers.push(("etag".into(), "\"v1\"".into()));
             entry.stale_if_error_until = Some(Instant::now() + Duration::from_secs(120));
             store(&cache, scope, "asset", &entry);
+            let held = match &cache.backend {
+                NativeDiskCacheBackend::StorageBin(bin) => {
+                    cache.checkpoint_for_test();
+                    let old =
+                        fluxheim_cache::read_storage_bin_index(&bin.layout).unwrap()[0].location;
+                    Some((
+                        bin,
+                        old,
+                        bin.files.hold_reader_for_test(old.bin_id).unwrap(),
+                    ))
+                }
+                NativeDiskCacheBackend::Filesystem => None,
+            };
             let tag = fluxheim_cache::cache_user_tag(scope, None);
             let result = admitted_soft_purge(scope, &tag, 10);
             assert_eq!((result.matched, result.purged), (1, 1));
+            if let Some((bin, old, reader)) = held {
+                assert!(!result.truncated);
+                assert!(bin.files.read_object(old).unwrap().iter().any(|b| *b != 0));
+                drop(reader);
+                cache.checkpoint_for_test();
+                assert!(bin.files.read_object(old).unwrap().iter().all(|b| *b == 0));
+            }
             assert_eq!(admitted_soft_purge(scope, &tag, 10).purged, 0);
             let cache = reopen_registered_cache(cache, &config);
             let retained = cache.get("asset", |_| None).unwrap();

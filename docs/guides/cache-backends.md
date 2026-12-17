@@ -180,9 +180,11 @@ free range too.
 Before returning an object range to the allocator, Fluxheim overwrites its
 stored bytes with zeros and syncs the file. This adds disk writes and latency
 to eviction, replacement and purge. Clearing needs exclusive access to that
-bin even when `max_open_bins` allows more handles. If another reader or
-writer holds the bin, the clear fails immediately without freeing the range.
-Other bins remain available within the usual handle limit. Only a reservation
+bin even when `max_open_bins` allows more handles. When a bin is busy or
+all handles are in use, invalidation still removes the indexed object.
+The range stays reserved until cleanup succeeds. New writes and the index
+worker retry cleanup, including ticks with no index changes. Fills can be
+skipped while space is pending. Only a reservation
 that never reached the write step can be returned without clearing.
 This is logical clearing, not physical erasure: old snapshots, backups,
 copy-on-write blocks, SSD remapping and previously freed space may retain
@@ -200,7 +202,9 @@ new-root procedure today.
 One process-wide persistence worker coalesces native bin-index updates with a
 one-second debounce per root. Request paths mark the index dirty; final teardown
 attempts a flush. A crash can lose recently admitted index entries. Restart
-validates indexed objects and reconstructs free ranges; it does not scan raw
+checks indexed ranges for overlaps before clearing rejected objects and
+reconstructing free space. Pending cleanup is in memory: a crash can leave
+unindexed bytes on disk. Restart does not scan raw
 bin data to recover unindexed entries. Cache storage is not a durable database.
 
 Fills reserve room in the 64 MiB recovery index before replacing or evicting

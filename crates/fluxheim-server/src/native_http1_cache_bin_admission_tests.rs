@@ -97,6 +97,32 @@ fn invalid_bin_snapshot_cannot_restore_hard_purged_record_from_shared_extent_fil
 }
 
 #[test]
+fn overlapping_recovery_rows_are_rejected_before_any_clearing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = storage_bin_config(&dir.path().join("cache"));
+    let cache = NativeDiskCache::from_config(&config).unwrap();
+    cache
+        .store(disk_cache_store_key("A"), &disk_cache_entry(b"preserved"))
+        .unwrap();
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    let layout = bin.layout.clone();
+    drop(cache);
+    let mut rows = fluxheim_cache::read_storage_bin_index(&layout).unwrap();
+    let mut invalid = rows[0].clone();
+    invalid.combined_key = "0".into();
+    invalid.location.len -= 1;
+    rows.push(invalid);
+    fluxheim_cache::write_storage_bin_index(&layout, &rows).unwrap();
+    let path = layout.bin_path(rows[0].location.bin_id);
+    let before = std::fs::read(&path).unwrap();
+    let err = NativeDiskCache::try_from_config(&config).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn recovery_retains_only_rows_with_future_checkpoint_headroom() {
     let dir = tempfile::tempdir().unwrap();
     let mut cache =
@@ -107,6 +133,28 @@ fn recovery_retains_only_rows_with_future_checkpoint_headroom() {
             .unwrap();
     }
     cache.checkpoint_for_test();
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    let rows = fluxheim_cache::read_storage_bin_index(&bin.layout).unwrap();
+    let retained = rows
+        .iter()
+        .find(|row| row.combined_key == "A")
+        .unwrap()
+        .location;
+    let rejected = rows
+        .iter()
+        .find(|row| row.combined_key == "B")
+        .unwrap()
+        .location;
+    let before = bin.files.read_object(retained).unwrap();
+    assert!(
+        bin.files
+            .read_object(rejected)
+            .unwrap()
+            .iter()
+            .any(|b| *b != 0)
+    );
     let mut index = super::super::native_http1_cache_admission::BinIndexAdmission::new(false);
     index.limit = fluxheim_cache::StorageBinIndexBudget::maximum_row_bytes(1).unwrap();
     let mut recovered = NativeDiskCacheState {
@@ -118,6 +166,17 @@ fn recovery_retains_only_rows_with_future_checkpoint_headroom() {
     assert!(recovered.objects.contains_key("A"));
     assert_eq!(recovered.purge_index.len(), 1);
     assert!(!recovered.bin_index_admissible("B"));
+    let NativeDiskCacheBackend::StorageBin(bin) = &cache.backend else {
+        unreachable!()
+    };
+    assert_eq!(bin.files.read_object(retained).unwrap(), before);
+    assert!(
+        bin.files
+            .read_object(rejected)
+            .unwrap()
+            .iter()
+            .all(|b| *b == 0)
+    );
     cache.with_state_mut(|s| *s = recovered);
     let stats = cache.stats();
     assert_eq!(

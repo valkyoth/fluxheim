@@ -471,7 +471,12 @@ impl NativeDiskCache {
                 None
             });
             if let Some(location) = abandoned {
-                self.remove_location(&location)?;
+                match location {
+                    NativeDiskCacheLocation::StorageBin(loc) => {
+                        self.release_storage_bin_location(loc)?
+                    }
+                    NativeDiskCacheLocation::Filesystem(_) => self.remove_location(&location)?,
+                }
                 return Ok(false);
             }
             break;
