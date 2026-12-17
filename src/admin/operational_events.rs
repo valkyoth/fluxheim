@@ -52,13 +52,31 @@ pub(super) fn unavailable() -> AdminResponse {
     )
 }
 
+// Mutations and automatic rollback run in spawn_blocking. Drive the receipt
+// there so the mutation guard stays held even when the HTTP client disconnects.
+fn finish_on_worker(permit: AuditPermit, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
+    let receipt = permit.commit(outcome);
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.block_on(receipt),
+        // Synchronous router tests do not start a server runtime.
+        #[cfg(test)]
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|_| AuditUnavailable)?
+            .block_on(receipt),
+        #[cfg(not(test))]
+        Err(_) => Err(AuditUnavailable),
+    }
+}
+
 pub(super) fn complete(
     permit: Option<AuditPermit>,
     outcome: AuditOutcome,
     response: AdminResponse,
 ) -> AdminResponse {
     if let Some(permit) = permit
-        && permit.commit_blocking(outcome).is_err()
+        && finish_on_worker(permit, outcome).is_err()
     {
         // The operation may already have executed. Do not report a false success
         // or imply that retrying is safe; this differs from pre-mutation rejection.

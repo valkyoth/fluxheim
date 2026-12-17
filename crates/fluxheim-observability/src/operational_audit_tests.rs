@@ -13,8 +13,8 @@ fn dispatcher(filter: EventFilter, writer: Writer) -> Dispatcher {
     .unwrap()
 }
 
-#[test]
-fn reserved_completion_is_not_rate_limited_again() {
+#[tokio::test]
+async fn reserved_completion_is_not_rate_limited_again() {
     let output = Output::default();
     let dispatcher = dispatcher(Arc::new(|_| true), Box::new(output.clone()));
     let now = Instant::now();
@@ -24,7 +24,7 @@ fn reserved_completion_is_not_rate_limited_again() {
     assert!(reserve(&dispatcher, now).is_err());
     assert_eq!(dispatcher.status().audit.reserved, 100);
     for permit in permits {
-        permit.commit_blocking(AuditOutcome::Succeeded).unwrap();
+        permit.commit(AuditOutcome::Succeeded).await.unwrap();
     }
     dispatcher.shutdown(Duration::from_millis(500));
     let status = dispatcher.status().audit;
@@ -35,8 +35,8 @@ fn reserved_completion_is_not_rate_limited_again() {
     assert_eq!(output.0.lock().unwrap().split(|b| *b == b'\n').count(), 101);
 }
 
-#[test]
-fn reserved_queued_and_inflight_audits_share_a_hard_capacity_bound() {
+#[tokio::test(start_paused = true)]
+async fn reserved_queued_and_inflight_audits_share_a_hard_capacity_bound() {
     let gate = Gate::default();
     let dispatcher = dispatcher(Arc::new(|_| true), Box::new(Blocked(gate.clone())));
     let now = Instant::now();
@@ -49,7 +49,9 @@ fn reserved_queued_and_inflight_audits_share_a_hard_capacity_bound() {
     assert_eq!(dispatcher.status().audit.accepted, 127);
     assert_eq!(dispatcher.status().audit.reserved, 1);
     assert!(reserve(&dispatcher, now + Duration::from_secs(5)).is_err());
-    assert!(permit.commit_blocking(AuditOutcome::Succeeded).is_err());
+    let started = tokio::time::Instant::now();
+    assert!(permit.commit(AuditOutcome::Succeeded).await.is_err());
+    assert_eq!(started.elapsed(), Duration::from_millis(250));
     assert_eq!(dispatcher.status().audit.accepted, 128);
     assert_eq!(dispatcher.status().audit.pending, 128);
     assert_eq!(dispatcher.status().audit.reserved, 0);
@@ -107,14 +109,14 @@ fn each_possible_outcome_must_be_enabled_before_reservation() {
     }
 }
 
-#[test]
-fn shutdown_rejects_reservation_and_completion_without_leaking_credit() {
+#[tokio::test]
+async fn shutdown_rejects_reservation_and_completion_without_leaking_credit() {
     let dispatcher = dispatcher(Arc::new(|_| true), Box::new(io::sink()));
     let now = Instant::now();
     let permit = reserve(&dispatcher, now).unwrap();
     dispatcher.shutdown(Duration::from_millis(500));
     assert!(reserve(&dispatcher, now).is_err());
-    assert!(permit.commit_blocking(AuditOutcome::Failed).is_err());
+    assert!(permit.commit(AuditOutcome::Failed).await.is_err());
     assert_eq!(dispatcher.status().audit.reserved, 0);
     assert_eq!(dispatcher.status().audit.accepted, 0);
     assert_eq!(
@@ -126,8 +128,8 @@ fn shutdown_rejects_reservation_and_completion_without_leaking_credit() {
     );
 }
 
-#[test]
-fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
+#[tokio::test]
+async fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
     struct Failed;
     impl Write for Failed {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -142,11 +144,12 @@ fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
     let held = reserve(&dispatcher, now).unwrap();
     reserve(&dispatcher, now)
         .unwrap()
-        .commit_blocking(AuditOutcome::Succeeded)
+        .commit(AuditOutcome::Succeeded)
+        .await
         .unwrap_err();
     wait_until(|| !dispatcher.status().audit.worker_alive);
     assert!(reserve(&dispatcher, now).is_err());
-    assert!(held.commit_blocking(AuditOutcome::Failed).is_err());
+    assert!(held.commit(AuditOutcome::Failed).await.is_err());
     assert_eq!(dispatcher.status().audit.sink_errors, 1);
     assert_eq!(dispatcher.status().audit.written, 0);
     assert_eq!(dispatcher.status().audit.reserved, 0);
@@ -159,8 +162,8 @@ fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
     );
 }
 
-#[test]
-fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
+#[tokio::test]
+async fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
     let gate = Gate::default();
     let dispatcher = dispatcher(Arc::new(|_| true), Box::new(Blocked(gate.clone())));
     let now = Instant::now();
@@ -186,11 +189,20 @@ fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
     });
     assert!(dispatcher.status().audit.accepted <= 127);
     let before = dispatcher.status().audit.accepted;
-    let completion = std::thread::spawn(move || held.commit_blocking(AuditOutcome::Succeeded));
-    wait_until(|| dispatcher.status().audit.accepted > before);
+    let completion = tokio::spawn(held.commit(AuditOutcome::Succeeded));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while dispatcher.status().audit.accepted == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let accepted = dispatcher.status().audit.accepted;
+    // Only this runtime thread can release the writer. Waiting inline would
+    // have timed out and finished the task before this point.
+    assert!(!completion.is_finished());
     gate.release();
-    completion.join().unwrap().unwrap();
+    completion.await.unwrap().unwrap();
     wait_until(|| dispatcher.status().audit.written == accepted);
     assert_eq!(dispatcher.status().audit.reserved, 0);
     assert_eq!(
@@ -200,4 +212,45 @@ fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
             .load(Ordering::Acquire),
         128
     );
+}
+
+#[tokio::test]
+async fn cancellation_returns_only_unsubmitted_credits() {
+    let gate = Gate::default();
+    let dispatcher = dispatcher(Arc::new(|_| true), Box::new(Blocked(gate.clone())));
+    let now = Instant::now();
+    let slots = &dispatcher.lanes[2].counters.audit_slots;
+    let capacity = QUEUE_CAPACITY as u64;
+    let unpolled = reserve(&dispatcher, now)
+        .unwrap()
+        .commit(AuditOutcome::Failed);
+    assert_eq!(slots.load(Ordering::Acquire), capacity - 1);
+    drop(unpolled);
+    assert_eq!(slots.load(Ordering::Acquire), capacity);
+    assert_eq!(dispatcher.status().audit.accepted, 0);
+
+    {
+        let permit = reserve(&dispatcher, now).unwrap();
+        // Poll once, then cancel while the sink is still stalled.
+        tokio::select! {
+            biased;
+            result = permit.commit(AuditOutcome::Succeeded) => panic!("unexpected receipt: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    gate.wait_started();
+    let status = dispatcher.status().audit;
+    assert_eq!(status.reserved, 0);
+    assert_eq!(status.pending, 1);
+    assert_eq!(slots.load(Ordering::Acquire), capacity - 1);
+    gate.release();
+    wait_until(|| dispatcher.status().audit.written == 1);
+    assert_eq!(slots.load(Ordering::Acquire), capacity);
+    reserve(&dispatcher, now)
+        .unwrap()
+        .commit(AuditOutcome::Rejected)
+        .await
+        .unwrap();
+    assert_eq!(dispatcher.status().audit.written, 2);
+    assert_eq!(slots.load(Ordering::Acquire), capacity);
 }

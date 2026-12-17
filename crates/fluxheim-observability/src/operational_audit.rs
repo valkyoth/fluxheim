@@ -84,10 +84,10 @@ pub struct AuditPermit {
 }
 
 impl AuditPermit {
-    /// Wait up to 250 ms for the writer to finish and flush the outcome.
-    /// Tokio callers must run the mutation and receipt wait in a bounded
-    /// `spawn_blocking` task. Failure does not imply the mutation was undone.
-    pub fn commit_blocking(mut self, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
+    /// Await the writer's flush for up to 250 ms on a time-enabled Tokio runtime.
+    /// Cancellation after enqueue does not cancel delivery or reclaim the slot.
+    /// Failure does not imply the mutation was undone.
+    pub async fn commit(mut self, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
         crate::operational::metrics::record(crate::operational::metrics::Measurement::Event(data(
             self.operation,
             outcome,
@@ -99,7 +99,7 @@ impl AuditPermit {
             return Err(AuditUnavailable);
         }
         let data = data(self.operation, outcome, self.actor);
-        let (delivered, receipt) = mpsc::sync_channel(1);
+        let (delivered, receipt) = tokio::sync::oneshot::channel();
         let pending = Pending {
             data,
             timestamp: u64::try_from(crate::unix_time_nanos()).unwrap_or(u64::MAX),
@@ -115,13 +115,14 @@ impl AuditPermit {
                 increment(&c.accepted);
                 #[cfg(feature = "test-support")]
                 crate::event_test_support::capture(data);
-                // Ownership transfers at enqueue, even if acknowledgement times out.
-                receipt
-                    .recv_timeout(Duration::from_millis(250))
-                    .map_err(|_| {
+                // Transfer the credit before the first suspension point.
+                match tokio::time::timeout(Duration::from_millis(250), receipt).await {
+                    Ok(Ok(())) => Ok(()),
+                    _ => {
                         increment(&c.unavailable);
-                        AuditUnavailable
-                    })
+                        Err(AuditUnavailable)
+                    }
+                }
             }
             Err(error) => {
                 match error {

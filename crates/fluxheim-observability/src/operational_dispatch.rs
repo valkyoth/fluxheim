@@ -25,7 +25,7 @@ struct Pending {
     correlation: PendingCorrelation,
     access_context: Option<AccessContext>,
     policy: CapturePolicy,
-    delivered: Option<SyncSender<()>>,
+    delivered: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 sanitization::secure_drop_struct! {
@@ -422,7 +422,7 @@ fn writer_loop(
         increment(&c.written);
         if let Some(delivered) = pending.delivered {
             // A timed-out caller never blocks the worker or reclaims its slot.
-            let _ = delivered.try_send(());
+            let _ = delivered.send(());
         }
     }
     if security_lane && c.security.report(&mut writer, format).is_err() {
