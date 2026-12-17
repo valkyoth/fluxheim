@@ -285,18 +285,19 @@ def run_case(parent, backend, metrics=False):
             rest = purge("purge-index?vhost=assets&limit=1&batches=3")
             assert rest["purged"] == 2 * copies and rest["batches"] == 2, rest
             assert not rest["truncated"] and not rest["repeat_required"], rest
+            # The first .css in the middle path must not consume the wildcard's suffix.
+            paths = ("/assets/one.css", "/assets/theme.css/file.css", "/assets/three.css")
             for endpoint, parameter in (("purge-prefix", "path_prefix=/assets/"),
                                         ("purge-wildcard", "pattern=/assets/*.css"),
                                         ("purge-tag", "cache_tag=guide")):
-                for name in ("one", "two", "three"):
-                    fill(f"/assets/{name}.css")
+                for path in paths:
+                    fill(path)
                 result = purge(f"{endpoint}?vhost=assets&{parameter}&limit=1&batches=3")
                 assert result["purged"] == 3 * copies and result["batches"] == 3, result
                 assert not result["truncated"], result
                 # The next request must actually reach origin, not merely
                 # agree with an administrative removal counter.
-                for name in ("one", "two", "three"):
-                    path = f"/assets/{name}.css"
+                for path in paths:
                     before = count(path)
                     assert request(public, path) == "MISS"
                     assert count(path) == before + 1

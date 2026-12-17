@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 #[path = "purge_admission.rs"]
 mod admission;
@@ -13,7 +13,7 @@ pub const MAX_SOFT_PURGE_BATCH: usize = 32;
 #[derive(Debug, Clone)]
 pub struct CachePurgeIndex {
     inner: Arc<RwLock<CachePurgeIndexInner>>,
-    scans: Arc<Mutex<scan::Scans>>,
+    scans: Arc<scan::Scans>,
     max_entries: usize,
     max_bytes: usize,
 }
@@ -94,7 +94,7 @@ impl CachePurgeIndex {
     pub fn with_limits(entries: usize, bytes: usize) -> Self {
         Self {
             inner: Arc::new(RwLock::new(CachePurgeIndexInner::default())),
-            scans: Arc::new(Mutex::new(scan::Scans::default())),
+            scans: Arc::new(scan::Scans::new()),
             max_entries: entries.min(Self::MAX_ENTRIES),
             max_bytes: bytes.min(Self::MAX_BYTES),
         }
@@ -331,31 +331,26 @@ impl Default for CachePurgeIndex {
 
 #[doc(hidden)]
 pub fn cache_path_wildcard_matches(pattern: &str, path: &str) -> bool {
-    if pattern == "*" {
-        return true;
+    let Some((prefix, tail)) = pattern.split_once('*') else {
+        return pattern == path;
+    };
+    // Reserve the final occurrence of the suffix before consuming any
+    // interior literals. Neither anchor can overlap the other matches.
+    let mut parts = tail.split('*');
+    let suffix = parts.next_back().unwrap_or_default();
+    let Some(mut rest) = path
+        .strip_prefix(prefix)
+        .and_then(|p| p.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    for part in parts.filter(|part| !part.is_empty()) {
+        let Some((_, after)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = after;
     }
-
-    let anchored_start = !pattern.starts_with('*');
-    let anchored_end = !pattern.ends_with('*');
-    let mut rest = path;
-    let mut first_part = true;
-
-    for part in pattern.split('*').filter(|part| !part.is_empty()) {
-        if first_part && anchored_start {
-            let Some(after_prefix) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = after_prefix;
-        } else {
-            let Some(index) = rest.find(part) else {
-                return false;
-            };
-            rest = &rest[index + part.len()..];
-        }
-        first_part = false;
-    }
-
-    !anchored_end || pattern.ends_with('*') || rest.is_empty()
+    true
 }
 
 #[doc(hidden)]
@@ -404,6 +399,34 @@ mod tests {
             "/media/*/thumb.png",
             "/media/a/full.png"
         ));
+    }
+
+    #[test]
+    fn wildcard_reserves_both_anchors_before_matching_interior_literals() {
+        for (pattern, path, expected) in [
+            ("*/admin", "/admin/x/admin", true),
+            ("*/admin", "/admin/x/admin/", false),
+            ("/a*/a", "/a/a/a", true),
+            ("/a*/a", "/a", false),
+            ("/a*/a", "/b/a/a", false),
+            ("*ab*ab", "ababab", true),
+            ("*ab*ab", "ab", false),
+            ("*aba*aba", "ababa", false),
+            ("/foo**bar***end", "/foobarendend", true),
+            ("/foo*bar*baz*", "/foobazbar", false),
+            ("/a*b", "/ab", true),
+            ("*\u{e9}", "/\u{e9}/\u{e9}", true),
+            ("**", "", true),
+            ("/exact", "/exact", true),
+            ("/exact", "/exact/exact", false),
+            ("", "x", false),
+        ] {
+            assert_eq!(
+                cache_path_wildcard_matches(pattern, path),
+                expected,
+                "{pattern:?} against {path:?}"
+            );
+        }
     }
 
     #[test]

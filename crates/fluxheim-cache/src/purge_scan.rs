@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::ops::Bound::{Excluded, Included};
+use std::sync::{Mutex, TryLockError};
 
 use super::{CachePurgeIndex, CachePurgeIndexEntry, cache_path_wildcard_matches};
 
@@ -79,8 +80,41 @@ struct Progress {
     failed: bool,
 }
 
-#[derive(Default, Debug)]
-pub(super) struct Scans(VecDeque<Progress>);
+#[derive(Debug)]
+pub(super) struct Scans(Mutex<Option<VecDeque<Progress>>>);
+
+struct ScanLease<'a> {
+    owner: &'a Scans,
+    cursors: VecDeque<Progress>,
+}
+
+impl Scans {
+    pub(super) fn new() -> Self {
+        Self(Mutex::new(Some(VecDeque::new())))
+    }
+
+    fn try_acquire(&self) -> Option<ScanLease<'_>> {
+        let mut slot = match self.0.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        Some(ScanLease {
+            owner: self,
+            cursors: slot.take()?,
+        })
+    }
+}
+
+impl Drop for ScanLease<'_> {
+    fn drop(&mut self) {
+        // The current cursor is removed before visiting and committed only
+        // on return. Unwinding restarts just that scan, preserving the rest.
+        let mutex = &self.owner.0;
+        let mut slot = mutex.lock().unwrap_or_else(|error| error.into_inner());
+        *slot = Some(std::mem::take(&mut self.cursors));
+    }
+}
 
 impl CachePurgeIndex {
     /// Inspect at most `limit` index entries, including nonmatches. Continuation
@@ -134,9 +168,8 @@ impl CachePurgeIndex {
         {
             return incomplete();
         }
-        // Serialize traversal and visits, without holding the index lock during
-        // a visit. Concurrent callers fail visibly instead of waiting on I/O.
-        let Ok(mut scans) = self.scans.try_lock() else {
+        // Serialize scans without holding either lock across a visitor.
+        let Some(mut scans) = self.scans.try_acquire() else {
             return incomplete();
         };
         let Ok(inner) = self.inner.read() else {
@@ -146,11 +179,11 @@ impl CachePurgeIndex {
             return incomplete();
         }
         let position = scans
-            .0
+            .cursors
             .iter()
             .position(|p| p.kind == kind && p.scope == scope && p.value == value && p.mode == mode);
         let mut progress = position
-            .and_then(|p| scans.0.remove(p))
+            .and_then(|p| scans.cursors.remove(p))
             .unwrap_or_else(|| Progress {
                 kind,
                 scope: scope.to_owned(),
@@ -203,10 +236,10 @@ impl CachePurgeIndex {
                 progress.through = inner.sequence;
                 progress.failed = false;
             }
-            if scans.0.len() == MAX_SCANS {
-                scans.0.pop_front();
+            if scans.cursors.len() == MAX_SCANS {
+                scans.cursors.pop_front();
             }
-            scans.0.push_back(progress);
+            scans.cursors.push_back(progress);
         }
         result
     }
@@ -360,7 +393,7 @@ mod tests {
                     .truncated
             );
         }
-        assert_eq!(index.scans.lock().unwrap().0.len(), MAX_SCANS);
+        assert_eq!(index.scans.try_acquire().unwrap().cursors.len(), MAX_SCANS);
         let mut visited = Vec::new();
         let result = index.scan(
             CachePurgeSelector::Exact("scope", "/0"),
@@ -373,6 +406,65 @@ mod tests {
         );
         assert!(result.truncated);
         assert_eq!(visited, ["0"]);
+    }
+
+    #[test]
+    #[cfg(panic = "unwind")]
+    fn unwinding_visitor_restarts_only_the_interrupted_scan() {
+        let index = index(4);
+        let selector = CachePurgeSelector::Scope("scope");
+        for mode in [CachePurgeMode::Hard, CachePurgeMode::DryRun] {
+            let first = index.scan(selector, mode, 1, |_| CachePurgeVisit::default());
+            assert_eq!(first.examined, 1);
+            assert!(first.truncated);
+        }
+
+        let interrupted = std::panic::catch_unwind(|| {
+            index.scan_batch(selector, CachePurgeMode::Hard, 2, |entries| {
+                let (_, entry) = entries.next().unwrap();
+                std::panic::panic_any(entry.combined_key.clone());
+            });
+        });
+        assert_eq!(*interrupted.unwrap_err().downcast::<String>().unwrap(), "1");
+        assert!(!index.scans.0.is_poisoned());
+        let clone = index.clone();
+        let mut visited = Vec::new();
+        let resumed = clone.scan(selector, CachePurgeMode::DryRun, 3, |entry| {
+            visited.push(entry.combined_key.clone());
+            CachePurgeVisit::default()
+        });
+        assert!(!resumed.truncated);
+        assert_eq!(visited, ["1", "2", "3"]);
+
+        visited.clear();
+        for more in [true, false] {
+            let retry = index.scan(selector, CachePurgeMode::Hard, 2, |entry| {
+                visited.push(entry.combined_key.clone());
+                CachePurgeVisit {
+                    purged: index.remove_combined(&entry.combined_key),
+                    ..Default::default()
+                }
+            });
+            assert_eq!(retry.truncated, more);
+            assert_eq!(retry.purged, 2);
+        }
+        assert_eq!(visited, ["0", "1", "2", "3"]);
+        assert!(index.is_empty());
+    }
+
+    #[test]
+    #[cfg(panic = "unwind")]
+    fn busy_cursor_slot_defers_but_poisoned_slot_recovers() {
+        let scans = Scans::new();
+        let held = scans.0.lock().unwrap();
+        assert!(scans.try_acquire().is_none());
+        drop(held);
+        let _ = std::panic::catch_unwind(|| {
+            let _slot = scans.0.lock().unwrap();
+            panic!("interrupt cursor bookkeeping");
+        });
+        assert!(scans.0.is_poisoned());
+        assert!(scans.try_acquire().is_some());
     }
 
     #[test]
@@ -395,6 +487,7 @@ mod tests {
                 .truncated
         );
         let result = index.scan(selector, CachePurgeMode::Hard, 1, |_| {
+            assert!(index.scans.0.try_lock().unwrap().is_none());
             assert!(
                 index
                     .scan(selector, CachePurgeMode::Hard, 1, |_| unreachable!())

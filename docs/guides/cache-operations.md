@@ -255,7 +255,11 @@ values correctly. These are POST routes, not JSON-body commands.
 | `activity/reset` | Start a new [admin activity interval](#measure-a-cache-interval) across the serving router |
 
 Prefix, wildcard and tag purges also accept `limit`, `batches` and `soft`.
-For example, preview stale cleanup, then perform a targeted hard invalidation:
+Wildcard patterns match the whole indexed path. A `*` can match zero or more
+characters, including slashes. For example, `/assets/*.css` matches both
+`/assets/app.css` and `/assets/theme.css/file.css`, but not `/assets/app.css.map`.
+
+To preview stale cleanup and then perform a targeted hard invalidation:
 
 ```sh
 curl --fail-with-body --request POST \

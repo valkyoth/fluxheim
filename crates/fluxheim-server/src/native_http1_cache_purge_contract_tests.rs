@@ -85,7 +85,12 @@ fn disk_selectors_complete_bounded_passes_and_preserve_other_objects_on_restart(
                     let mut identity = disk_cache_store_key(key);
                     identity.user_tag = tag.clone();
                     if key != "other" {
-                        identity.index_path = Some("/assets/file.css".into());
+                        let path = if selector == 2 && key == "b" {
+                            "/assets/theme.css/file.css"
+                        } else {
+                            "/assets/file.css"
+                        };
+                        identity.index_path = Some(path.into());
                         identity.cache_tags = vec!["assets".into()];
                     }
                     cache.store(identity, &disk_cache_entry(b"body")).unwrap();
