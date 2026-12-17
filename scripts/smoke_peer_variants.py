@@ -94,7 +94,7 @@ def node(parent, upstream, tier, configured, peers, digest, secret=None):
         root = Path(directory)
         if digest is None:
             for path in (root / "state", root / "state/cache"):
-                path.mkdir()
+                path.mkdir(mode=0o700)
                 cache.protect_directory(path)
         config = root / "fluxheim.toml"
         if secret is not None:

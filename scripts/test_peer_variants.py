@@ -1,11 +1,29 @@
 #!/usr/bin/env python3
+import os
+from pathlib import Path
+import stat
+import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 import smoke_peer_variants as smoke
 
 
 class PeerVariantFixtureTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Unix directory modes")
+    def test_native_cache_root_is_private_even_with_permissive_umask(self):
+        with tempfile.TemporaryDirectory() as parent, patch.object(smoke.runner, "server") as launch:
+            with patch.object(smoke.runner.smoke, "wait_for"):
+                old = os.umask(0)
+                try:
+                    with smoke.node(Path(parent), 18081, "storage-bin", True, (), None):
+                        root = launch.call_args.args[0].parent
+                        for path in (root / "state", root / "state/cache"):
+                            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+                finally:
+                    os.umask(old)
+
     def test_each_tier_and_vary_source(self):
         for tier in ("memory", "filesystem", "storage-bin"):
             for configured in (False, True):

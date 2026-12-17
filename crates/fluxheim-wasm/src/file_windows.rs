@@ -14,6 +14,27 @@ pub fn windows_plugin_disk_path(path: &Path) -> bool {
         })
 }
 
+/// Match the two drive-prefix spellings without changing the path passed to
+/// the filesystem. The caller also checks both canonical paths independently.
+pub(crate) fn within_drive_root(path: &Path, root: &Path) -> bool {
+    fn split(path: &Path) -> Option<(u8, &Path)> {
+        let mut components = path.components();
+        let Component::Prefix(prefix) = components.next()? else {
+            return None;
+        };
+        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+            return None;
+        };
+        if components.next()? != Component::RootDir {
+            return None;
+        }
+        Some((drive.to_ascii_uppercase(), components.as_path()))
+    }
+
+    matches!((split(path), split(root)), (Some((drive, tail)), Some((base, dir)))
+        if drive == base && tail.starts_with(dir))
+}
+
 fn ordinary_name(name: &str) -> bool {
     if name.ends_with(['.', ' '])
         || name.contains([':', '/', '\\'])
@@ -44,6 +65,28 @@ fn ordinary_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::{WasmPluginError, WasmSandboxLimits, load_plugin_file, validate_plugin_path};
+
+    #[test]
+    fn requested_path_comparison_only_normalizes_the_drive_prefix() {
+        for root in [r"C:\service\plugins", r"\\?\C:\service\plugins"] {
+            let root = Path::new(root);
+            for path in [
+                r"c:\service\plugins\approved.wasm",
+                r"\\?\C:\service\plugins\approved.wasm",
+            ] {
+                assert!(within_drive_root(Path::new(path), root));
+            }
+            for path in [
+                r"\\?\D:\service\plugins\approved.wasm",
+                r"C:\service\plugins-old\approved.wasm",
+                r"\\?\C:\other\plugins\approved.wasm",
+                r"C:service\plugins\approved.wasm",
+                r"\\other\service\plugins\approved.wasm",
+            ] {
+                assert!(!within_drive_root(Path::new(path), root), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn nested_disk_and_verbatim_paths_enforce_the_same_root() {

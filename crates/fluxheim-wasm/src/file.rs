@@ -216,7 +216,11 @@ fn validated_plugin_path(
             path: root.clone(),
             source,
         })?;
-        if path.starts_with(root) && plugin_canonical.starts_with(&root_canonical) {
+        #[cfg(windows)]
+        let within_root = crate::file_windows::within_drive_root(path, root);
+        #[cfg(not(windows))]
+        let within_root = path.starts_with(root);
+        if within_root && plugin_canonical.starts_with(&root_canonical) {
             let (file, metadata) =
                 open_plugin_file(&plugin_canonical, path, &root_canonical, open)?;
             return Ok(ValidatedPluginPath {
