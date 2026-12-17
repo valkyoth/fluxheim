@@ -101,6 +101,28 @@ fn reload_preserves_active_data_and_charges_draining_generations() {
 }
 
 #[test]
+fn pin_rejects_replacement_with_identical_size_and_modified_time() {
+    let _guard = LOAD.lock().unwrap();
+    let config = split_config();
+    let path = &config.databases[0].path;
+    let before = path.metadata().unwrap();
+    let replacement = database("GeoLite2-Country", b"\xe1\x47country\xe1\x48iso_code\x42FI");
+    std::fs::write(path, std::fs::read(replacement.path).unwrap()).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = path.metadata().unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    let error = GeoIpRuntime::from_config(&config, BOTH).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("SHA-256 mismatch"));
+}
+
+#[test]
 fn coverage_requires_usable_records_in_reachable_databases() {
     let _guard = LOAD.lock().unwrap();
     let mut config = split_config();

@@ -1,11 +1,15 @@
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(super) fn path_contains_symlink(path: &Path) -> io::Result<bool> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
+        // A Windows drive prefix is not a filesystem root until RootDir follows.
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata_is_symlink_or_reparse_point(&metadata) => return Ok(true),
             Ok(_) => {}

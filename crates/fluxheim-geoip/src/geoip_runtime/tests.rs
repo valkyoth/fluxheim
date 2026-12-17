@@ -75,6 +75,21 @@ fn aggregate_limit_rejects_database_exceeding_remaining_allowance() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+#[cfg(windows)]
+#[test]
+fn ordinary_and_verbatim_drive_paths_open_the_same_database() {
+    let bytes = b"fixture database";
+    let file = trusted_test_file("geoip-drive-paths", bytes);
+    let canonical = file.canonicalize().unwrap();
+    let name = canonical.to_str().unwrap();
+    let ordinary = std::path::Path::new(name.strip_prefix(r"\\?\").unwrap());
+    for path in [ordinary, canonical.as_path()] {
+        let verified = open_verified_mmdb(path, 64).unwrap();
+        let actual = read_verified_mmdb_with_post_read(verified, |_| {}).unwrap();
+        assert_eq!(actual, bytes);
+    }
+}
+
 #[test]
 fn runtime_boundary_rejects_excessive_database_count() {
     let config = GeoIpConfig {
@@ -114,6 +129,14 @@ fn rejects_writable_database_and_parent() {
 #[test]
 fn rejects_database_modified_during_read() {
     let path = trusted_test_file("geoip-read-change", b"first-database");
+    // Two writes can share a filesystem clock tick. Give the first write a
+    // distinct timestamp so the metadata-change check is deterministic.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     let verified = open_verified_mmdb(&path, 64).unwrap();
     let error = read_verified_mmdb_with_post_read(verified, |_| {
         std::fs::write(&path, b"other-database").unwrap();
