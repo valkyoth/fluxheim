@@ -43,28 +43,10 @@ impl DownstreamCertificateReloader {
 }
 
 #[cfg(feature = "acme-client")]
-async fn activate_installed_certificates(
-    enabled: bool,
-    reloader: Option<&DownstreamCertificateReloader>,
-) -> Result<Activation, Box<dyn Error + Send + Sync>> {
-    if !enabled {
-        return Ok(Activation::NotRequested);
-    }
-    let Some(reloader) = reloader else {
-        return Ok(Activation::Unavailable);
-    };
-    let reloader = reloader.clone();
-    tokio::task::spawn_blocking(move || reloader.reload()).await??;
-    Ok(Activation::Reloaded)
-}
-
+#[path = "runtime_acme_activation.rs"]
+mod activation;
 #[cfg(feature = "acme-client")]
-#[derive(Debug, PartialEq, Eq)]
-enum Activation {
-    NotRequested,
-    Unavailable,
-    Reloaded,
-}
+pub(super) use activation::ActivationMonitor;
 
 #[cfg(all(
     test,
@@ -79,7 +61,7 @@ mod activation_tests;
 pub(super) fn certificate_reload_control_service(
     task: fluxheim_runtime::BackgroundTaskSpec,
     control_plan: Option<&fluxheim_server::CertificateReloadControlPlan>,
-    reloader: Option<DownstreamCertificateReloader>,
+    reloader: Option<ActivationMonitor>,
 ) -> Result<
     Option<crate::background::FluxBackgroundService<CertificateReloadControlBackgroundService>>,
     Box<dyn Error + Send + Sync>,
@@ -107,7 +89,7 @@ pub(super) fn certificate_reload_control_service(
 #[cfg(all(feature = "acme-client", unix))]
 fn handle_certificate_reload_control_request(
     stream: &mut std::os::unix::net::UnixStream,
-    reloader: Option<&DownstreamCertificateReloader>,
+    reloader: Option<&ActivationMonitor>,
     read_timeout: std::time::Duration,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     use std::io::{Read as _, Write as _};
@@ -127,8 +109,8 @@ fn handle_certificate_reload_control_request(
         return Ok(());
     };
 
-    match reloader.reload() {
-        Ok(()) => {
+    match reloader.reload(true) {
+        Ok(_) => {
             stream.write_all(b"ok\n")?;
             log::info!("downstream TLS certificates reloaded by local control socket");
         }
@@ -143,7 +125,7 @@ fn handle_certificate_reload_control_request(
 #[cfg(all(feature = "acme-client", unix))]
 pub(super) struct CertificateReloadControlBackgroundService {
     listener: std::os::unix::net::UnixListener,
-    reloader: Option<DownstreamCertificateReloader>,
+    reloader: Option<ActivationMonitor>,
     semaphore: std::sync::Arc<tokio::sync::Semaphore>,
     read_timeout: std::time::Duration,
 }
@@ -367,7 +349,6 @@ fn record_cache_stale_purge_metrics(
 #[cfg(feature = "acme-client")]
 pub(super) struct AcmeRenewalBackgroundService {
     pub(super) config: crate::config::Config,
-    pub(super) certificate_reloader: Option<DownstreamCertificateReloader>,
 }
 
 #[cfg(feature = "metrics-otlp")]
@@ -407,6 +388,10 @@ impl crate::background::FluxBackgroundTask for AcmeRenewalBackgroundService {
         ready.notify_ready();
         let interval =
             std::time::Duration::from_secs(self.config.tls.acme.renewal.check_interval_secs);
+        log::info!(
+            "ACME renewal service enabled; interval={}s",
+            interval.as_secs()
+        );
         let mut renewals = fluxheim_acme::BackgroundRenewals::new(&self.config);
 
         loop {
@@ -417,7 +402,6 @@ impl crate::background::FluxBackgroundTask for AcmeRenewalBackgroundService {
             run_acme_renewal_tick(
                 &mut renewals,
                 self.config.tls.acme.renewal.reload_after_renewal,
-                self.certificate_reloader.as_ref(),
             )
             .await;
             if shutdown.sleep_or_shutdown(interval).await {
@@ -431,7 +415,6 @@ impl crate::background::FluxBackgroundTask for AcmeRenewalBackgroundService {
 async fn run_acme_renewal_tick(
     renewals: &mut fluxheim_acme::BackgroundRenewals<'_>,
     activate: bool,
-    reloader: Option<&DownstreamCertificateReloader>,
 ) {
     match renewals.tick(std::time::SystemTime::now()).await {
         Ok(run) if run.attempted == 0 => {
@@ -457,31 +440,8 @@ async fn run_acme_renewal_tick(
             }
             if renewed_count == 0 {
                 log::debug!("ACME renewal check completed without renewed certificates");
-            } else {
-                match activate_installed_certificates(activate, reloader).await {
-                    Ok(Activation::NotRequested) => log::info!(
-                        "ACME certificates installed; activation disabled by configuration"
-                    ),
-                    Err(_) => {
-                        log::error!("ACME certificates installed; downstream TLS reload failed");
-                        events::reload_outcome(false);
-                        #[cfg(feature = "metrics")]
-                        crate::metrics::record_acme_event("reload_failed");
-                    }
-                    Ok(Activation::Reloaded) => {
-                        events::reload_outcome(true);
-                        #[cfg(feature = "metrics")]
-                        crate::metrics::record_acme_event("reload_success");
-                        log::info!("downstream TLS certificates reloaded after ACME renewal");
-                    }
-                    Ok(Activation::Unavailable) => {
-                        #[cfg(feature = "metrics")]
-                        crate::metrics::record_acme_event("reload_unavailable");
-                        log::warn!(
-                            "ACME renewed certificates but no downstream TLS reload handle is available; restart or reload Fluxheim to use them"
-                        );
-                    }
-                }
+            } else if !activate {
+                log::info!("ACME certificates installed; activation disabled by configuration");
             }
         }
         Err(_) => {

@@ -19,7 +19,14 @@ pub(super) enum CertificateInstallPhase {
     Prepared,
     Publishing,
     Published,
+    PublishedReload,
     RolledBack,
+}
+
+impl CertificateInstallPhase {
+    fn published(self) -> bool {
+        matches!(self, Self::Published | Self::PublishedReload)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -107,9 +114,13 @@ pub(super) fn recover_interrupted_install(
     let key_backup = directory.join(".privkey.pem.previous");
 
     if journal.phase != CertificateInstallPhase::Prepared {
-        if journal.phase == CertificateInstallPhase::RolledBack && journal.identity.is_none() {
+        if matches!(
+            journal.phase,
+            CertificateInstallPhase::RolledBack | CertificateInstallPhase::PublishedReload
+        ) && journal.identity.is_none()
+        {
             return Err(AcmeCertificateInstallError::Transaction(
-                "missing restored certificate identity".into(),
+                "missing certificate transaction identity".into(),
             ));
         }
         let identity = pair_identity(
@@ -126,6 +137,15 @@ pub(super) fn recover_interrupted_install(
             return Err(AcmeCertificateInstallError::Transaction(
                 "certificate recovery identity mismatch".into(),
             ));
+        }
+        if journal.phase.published() {
+            activation::record(
+                directory,
+                &journal.transaction,
+                journal.phase,
+                owner,
+                directory_fd,
+            )?;
         }
         if journal.phase == CertificateInstallPhase::Publishing {
             restore_original(
@@ -162,6 +182,27 @@ pub(super) fn recover_interrupted_install(
     sync_directory(directory, directory_fd)?;
     cleanup_backup(directory, &journal_path, directory_fd)?;
     sync_directory(directory, directory_fd)
+}
+
+// A writer can exit after the durable commit but before replacing the
+// generation file. Never use an older generation over an unresolved journal.
+#[cfg(feature = "acme-client")]
+pub(super) fn journal_generation(
+    directory: &Path,
+) -> Result<Option<String>, AcmeCertificateInstallError> {
+    let path = directory.join(INSTALL_JOURNAL_FILE);
+    let Some(journal) = read_journal(&path)? else {
+        return Ok(None);
+    };
+    validate_transaction_id(&journal.transaction, &path)?;
+    if journal.phase == CertificateInstallPhase::PublishedReload
+        && journal.identity == Some(pair_identity(directory, journal.phase, true, true)?)
+    {
+        return Ok(Some(journal.transaction));
+    }
+    Err(AcmeCertificateInstallError::Transaction(
+        "certificate transaction needs recovery before activation".into(),
+    ))
 }
 
 fn restore_original(
@@ -235,7 +276,7 @@ fn pair_identity(
             } else {
                 MANAGED_FULLCHAIN_FILE
             },
-            cert || phase == CertificateInstallPhase::Published,
+            cert || phase.published(),
             MAX_CERTIFICATE_CHAIN_BYTES,
         )?,
         key: fingerprint(
@@ -244,7 +285,7 @@ fn pair_identity(
             } else {
                 MANAGED_PRIVATE_KEY_FILE
             },
-            key || phase == CertificateInstallPhase::Published,
+            key || phase.published(),
             MAX_PRIVATE_KEY_BYTES,
         )?,
     })

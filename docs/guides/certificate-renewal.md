@@ -541,6 +541,17 @@ resolver or callback so new handshakes can use the freshly installed files
 without restarting. If a TLS backend or listener shape cannot provide a reload
 handle, Fluxheim logs that a restart or process reload is required.
 
+Automatic activation does not depend on the renewal caller staying alive.
+The installer records a generation in the [certificate transaction](acme-recovery.md#install-recovery).
+Each gateway checks at startup, on local install notifications and every 30
+seconds, even if no certificate is due. It records a generation as loaded in
+memory only after a successful TLS reload. Failed attempts are retried.
+The companion still requests immediate reload over the Unix socket. A lost
+reply does not mean activation failed: check a fresh connection with the
+intended SNI. Install-only commands do not request automatic activation;
+as with any certificate file change, a later listener-wide reload or restart
+can load those files.
+
 ### Reload migration
 
 Before upgrading to 1.9, delete `zero_downtime_reload` from the main TOML and

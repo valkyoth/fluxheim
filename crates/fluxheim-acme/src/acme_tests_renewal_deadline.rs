@@ -45,7 +45,7 @@ fn preparation_timeout_never_installs_and_releases_the_challenge() {
     let (storage, target, store, order) = fixture();
     runtime().block_on(async {
         let started = tokio::time::Instant::now();
-        let error = renew_with_preparation(&storage, &target, async move |ownership| {
+        let error = renew_with_preparation(&storage, &target, true, async move |ownership| {
             *ownership = Some(order);
             std::future::pending().await
         })
@@ -61,20 +61,27 @@ fn preparation_timeout_never_installs_and_releases_the_challenge() {
 
 #[test]
 fn delayed_install_still_reports_the_published_pair() {
-    delayed_publication(false);
+    delayed_publication(false, false);
 }
 
 #[test]
 fn delayed_cleanup_cannot_turn_an_installed_pair_into_a_timeout() {
-    delayed_publication(true);
+    delayed_publication(true, false);
 }
 
-fn delayed_publication(stall_cleanup: bool) {
+#[test]
+fn cancelled_waiter_cannot_lose_install_or_cleanup_activation() {
+    delayed_publication(false, true);
+    delayed_publication(true, true);
+}
+
+fn delayed_publication(stall_cleanup: bool, cancel: bool) {
     let (storage, target, store, order) = fixture();
     runtime().block_on(async {
         let mut renewal = Box::pin(renew_with_preparation(
             &storage,
             &target,
+            true,
             async move |ownership| {
                 *ownership = Some(order);
                 Ok(prepared())
@@ -94,6 +101,23 @@ fn delayed_publication(stall_cleanup: bool) {
         assert!(store.load_key_authorization("token").unwrap().is_some());
         tokio::time::advance(Duration::from_secs(181)).await;
         assert!(futures::poll!(&mut renewal).is_pending());
+        if cancel {
+            drop(renewal);
+            release.send(()).unwrap();
+            blocked.await.unwrap().unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert!(
+                crate::certificate_reload_generation(&target.certificate)
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(
+                std::fs::read(&target.certificate.cert_path).unwrap(),
+                test_certificate_pem()
+            );
+            assert!(store.load_key_authorization("token").unwrap().is_none());
+            return;
+        }
         release.send(()).unwrap();
         blocked.await.unwrap().unwrap();
         let outcome = renewal.await.unwrap();
@@ -114,11 +138,31 @@ fn delayed_publication(stall_cleanup: bool) {
 }
 
 #[test]
+fn only_automatic_publications_request_a_new_generation() {
+    let (storage, target, _, order) = fixture();
+    order.finish().unwrap();
+    runtime().block_on(async {
+        let mut previous = None;
+        for reload in [true, true, false] {
+            renew_with_preparation(&storage, &target, reload, async |_| Ok(prepared()))
+                .await
+                .unwrap();
+            let current = crate::certificate_reload_generation(&target.certificate).unwrap();
+            assert_eq!(current.is_some(), reload);
+            assert_ne!(current, previous);
+            previous = current;
+        }
+    });
+    std::fs::remove_dir_all(storage).unwrap();
+}
+
+#[test]
 fn installation_failure_remains_a_failure_and_cleans_up() {
     let (storage, target, store, order) = fixture();
     let result = runtime().block_on(renew_with_preparation(
         &storage,
         &target,
+        true,
         async move |ownership| {
             *ownership = Some(order);
             let mut material = prepared();
@@ -130,6 +174,10 @@ fn installation_failure_remains_a_failure_and_cleans_up() {
         result,
         Err(AcmeRenewalError::CertificateInstall(_))
     ));
+    assert_eq!(
+        crate::certificate_reload_generation(&target.certificate).unwrap(),
+        None
+    );
     assert!(!target.certificate.cert_path.exists());
     assert!(!target.certificate.key_path.exists());
     assert!(store.load_key_authorization("token").unwrap().is_none());

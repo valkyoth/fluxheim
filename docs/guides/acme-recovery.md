@@ -33,6 +33,7 @@ it is not a forensic read-only command.
 | `accounts/<issuer-segment>/.credentials.deactivation.pending` | Quarantined credentials during deactivation | Ambiguous state requires investigation |
 | `certificates/<vhost-segment>/fullchain.pem` and `privkey.pem` | Installed site certificate/key | Treat as one coherent pair |
 | `.install.transaction` and `.revocation.transaction` in a certificate directory | Install/revocation phase records | Preserve with their referenced files; never hand-edit phases |
+| `.reload-generation` in a certificate directory | Latest automatic activation request, a random transaction ID | Preserve with the pair. Its presence does not prove a listener loaded it. |
 | `.fullchain.pem.previous`, `.privkey.pem.previous`, `.revoked-<transaction>-...` files | Recovery/incident material | Not arbitrary cache; private-key material remains sensitive |
 | `http-01/<vhost-segment>/` | HTTP-01 token responses | Temporary, but deletion can invalidate an active order |
 | `.alpn/s` | Private local publication socket | One gateway owns this endpoint. Restart starts with no challenge identities. |
@@ -98,7 +99,8 @@ supports recovery after an interrupted writer.
 | --- | --- |
 | `prepared` | Active files have not entered publication; remove transaction temporary/backup material |
 | `publishing` | Restore the old files where they existed; remove newly introduced active slots otherwise |
-| `published` | Keep the newly published pair and finish temporary/backup cleanup |
+| `published` | Keep the install-only pair, remove any earlier automatic activation request and finish cleanup |
+| `published-reload` | Verify the committed pair, restore its activation generation and finish cleanup |
 | `rolled-back` | Verify the restored pair and finish cleanup, even if one backup has already been removed |
 
 Recovery runs before another install and through `doctor` for managed targets, even with scheduling off:

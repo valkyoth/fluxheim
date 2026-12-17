@@ -293,12 +293,13 @@ pub(super) fn run_renew(
     #[cfg(feature = "tls-rustls-backend")]
     crate::tls::install_rustls_crypto_provider()?;
 
-    let config = load_validated_config(config_path)?;
+    let mut config = load_validated_config(config_path)?;
+    config.tls.acme.renewal.reload_after_renewal &= reload_after_renewal;
     if let Some(vhost) = vhost {
         require_named_target(fluxheim_acme::renewal_targets(&config), vhost)?;
     }
 
-    if reload_after_renewal && config.tls.acme.renewal.reload_after_renewal {
+    if config.tls.acme.renewal.reload_after_renewal {
         config.validate_certificate_reload_path()?;
     }
 
@@ -348,7 +349,7 @@ pub(super) fn run_renew(
     }
 
     if renewed_count > 0 {
-        if reload_after_renewal && config.tls.acme.renewal.reload_after_renewal {
+        if config.tls.acme.renewal.reload_after_renewal {
             request_certificate_reload(&config)?;
         } else {
             println!("certificate reload: not requested; certificates installed on disk");

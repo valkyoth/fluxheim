@@ -4,6 +4,56 @@ use super::super::fs_ops::open_safe_certificate_directory;
 use super::super::fs_ops::{ensure_safe_directory, managed_certificate_ownership};
 use super::*;
 
+#[cfg(feature = "acme-client")]
+#[test]
+fn published_reload_survives_exit_before_generation_write() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-reload-recovery");
+    let domains = vec!["site.example".into()];
+    let pair = rcgen::generate_simple_self_signed(domains.clone()).unwrap();
+    let install_only = || {
+        install_managed_certificate(
+            &storage,
+            "example",
+            pair.cert.pem().as_bytes(),
+            pair.signing_key.serialize_pem().as_bytes(),
+            &domains,
+        )
+        .unwrap()
+    };
+    let paths = install_only();
+    let directory = paths.cert_path.parent().unwrap();
+    let generation = || crate::certificate_reload_generation(&paths).unwrap();
+    assert_eq!(generation(), None);
+    let transaction = "0123456789abcdef0123456789abcdef";
+    let ownership = managed_certificate_ownership(&storage).unwrap();
+    #[cfg(unix)]
+    let fd = open_safe_certificate_directory(directory).unwrap();
+    #[cfg(unix)]
+    let fd = Some(&fd);
+    #[cfg(not(unix))]
+    let fd = None;
+    update_certificate_install_phase(
+        directory,
+        transaction,
+        false,
+        false,
+        CertificateInstallPhase::PublishedReload,
+        ownership.file_owner(),
+        fd,
+    )
+    .unwrap();
+    let expected = Some(transaction.as_bytes().try_into().unwrap());
+    assert_eq!(generation(), expected);
+    for _ in 0..2 {
+        recover_managed_certificate_transaction(&storage, "example").unwrap();
+        assert_eq!(generation(), expected);
+        assert!(!directory.join(INSTALL_JOURNAL_FILE).exists());
+    }
+    install_only();
+    assert_eq!(generation(), None);
+    fs::remove_dir_all(storage).unwrap();
+}
+
 #[test]
 fn restart_after_each_install_step_selects_only_a_complete_generation() {
     let domains = vec!["site.example".into()];
@@ -99,6 +149,7 @@ fn recovery_checks_both_identities_before_modifying_either_active_file() {
     for phase in [
         CertificateInstallPhase::Publishing,
         CertificateInstallPhase::Published,
+        CertificateInstallPhase::PublishedReload,
         CertificateInstallPhase::RolledBack,
     ] {
         for missing in [true, false] {
@@ -141,6 +192,8 @@ fn recovery_checks_both_identities_before_modifying_either_active_file() {
                 fs::write(target, b"replaced").unwrap();
             }
             for _ in 0..2 {
+                #[cfg(feature = "acme-client")]
+                assert!(crate::certificate_reload_generation(&paths).is_err());
                 assert!(recover_interrupted_install(dir, &paths, owner, directory_fd).is_err());
                 assert_eq!(fs::read(&paths.cert_path).unwrap(), b"active certificate");
                 assert!(dir.join(INSTALL_JOURNAL_FILE).is_file());

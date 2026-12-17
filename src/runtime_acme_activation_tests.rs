@@ -1,4 +1,4 @@
-use super::{Activation, DownstreamCertificateReloader, activate_installed_certificates};
+use super::{ActivationMonitor, DownstreamCertificateReloader};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -18,19 +18,24 @@ fn background_reload_policy_controls_real_tls_handshakes() {
 async fn check_activation() {
     crate::tls::install_rustls_crypto_provider().unwrap();
     let root = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
-    let key = tempfile::NamedTempFile::new_in(root.path())
-        .unwrap()
-        .into_temp_path();
+    let paths = fluxheim_acme::managed_certificate_paths(root.path(), "example");
+    let generation = paths.cert_path.with_file_name(".reload-generation");
     let files = fluxheim_config::StaticCertificateConfig {
-        cert_path: root.path().join("leaf.pem"),
-        key_path: key.to_path_buf(),
+        cert_path: paths.cert_path,
+        key_path: paths.key_path,
     };
     let pair = || rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let initial = pair();
     let next = pair();
     let install = |cert: &rcgen::CertifiedKey<rcgen::KeyPair>| {
-        std::fs::write(&files.cert_path, cert.cert.pem()).unwrap();
-        std::fs::write(&files.key_path, cert.signing_key.serialize_pem()).unwrap();
+        fluxheim_acme::install_managed_certificate(
+            root.path(),
+            "example",
+            cert.cert.pem().as_bytes(),
+            cert.signing_key.serialize_pem().as_bytes(),
+            &["localhost".to_owned()],
+        )
+        .unwrap();
     };
     install(&initial);
     let mut config = fluxheim_config::Config::default();
@@ -40,6 +45,27 @@ async fn check_activation() {
     let resolver =
         Arc::new(fluxheim_tls::RustlsDownstreamCertificateResolver::new(&selector).unwrap());
     let handle = DownstreamCertificateReloader::Rustls(resolver.clone());
+    config.tls.acme.enabled = true;
+    config.tls.acme.storage = Some(root.path().to_owned());
+    config.tls.acme.renewal.enabled = true;
+    config.vhosts.push(
+        toml::from_str(
+            r#"
+        name = "example"
+        hosts = ["localhost"]
+        [tls]
+        enabled = true
+        [tls.acme]
+        enabled = true
+    "#,
+        )
+        .unwrap(),
+    );
+    config.tls.acme.renewal.reload_after_renewal = false;
+    assert!(ActivationMonitor::new(&config, Some(handle.clone())).is_none());
+    config.tls.acme.renewal.reload_after_renewal = true;
+    assert!(ActivationMonitor::new(&config, None).is_none());
+    let monitor = ActivationMonitor::new(&config, Some(handle)).unwrap();
     let server = tokio_rustls::TlsAcceptor::from(Arc::new(
         rustls::ServerConfig::builder()
             .with_no_client_auth()
@@ -75,26 +101,28 @@ async fn check_activation() {
     };
     let (mut established, mut remote) = handshake().await;
     install(&next);
-    assert_eq!(
-        activate_installed_certificates(false, Some(&handle))
-            .await
-            .unwrap(),
-        Activation::NotRequested
-    );
-    assert_eq!(
-        activate_installed_certificates(true, None).await.unwrap(),
-        Activation::Unavailable
-    );
+    assert!(!monitor.reconcile().await.unwrap());
     assert_eq!(
         &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],
         initial.cert.der()
     );
-    assert_eq!(
-        activate_installed_certificates(true, Some(&handle))
-            .await
-            .unwrap(),
-        Activation::Reloaded
-    );
+    // No renewal outcome or in-process notification reaches this resolver.
+    std::fs::write(&generation, [b'a'; 32]).unwrap();
+    let supervisor = fluxheim_runtime::NativeBackgroundSupervisor::new();
+    let task = supervisor.spawn_service(fluxheim_runtime::background_service(
+        "ACME activation",
+        monitor.clone(),
+    ));
+    loop {
+        let (connection, _) = handshake().await;
+        if &connection.get_ref().1.peer_certificates().unwrap()[0] == next.cert.der() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(supervisor.shutdown());
+    task.join().await.unwrap();
+    assert!(!monitor.reconcile().await.unwrap());
     assert_eq!(
         &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],
         next.cert.der()
@@ -103,13 +131,18 @@ async fn check_activation() {
     established.flush().await.unwrap();
     assert_eq!(remote.read_u8().await.unwrap(), b'x');
     std::fs::write(&files.cert_path, initial.cert.pem()).unwrap();
-    assert!(
-        activate_installed_certificates(true, Some(&handle))
-            .await
-            .is_err()
-    );
+    std::fs::write(&generation, [b'b'; 32]).unwrap();
+    assert!(monitor.reconcile().await.is_err());
     assert_eq!(
         &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],
         next.cert.der()
     );
+    std::fs::write(&files.key_path, initial.signing_key.serialize_pem()).unwrap();
+    assert!(monitor.reconcile().await.unwrap());
+    assert_eq!(
+        &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],
+        initial.cert.der()
+    );
+    assert!(!monitor.reconcile().await.unwrap());
+    assert!(monitor.reload(true).unwrap());
 }

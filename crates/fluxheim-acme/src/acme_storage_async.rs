@@ -50,13 +50,21 @@ pub(super) async fn install(
     storage: &Path,
     target: &AcmeRenewalTarget,
     issued: AcmeIssuedCertificate,
+    reload: bool,
 ) -> Result<AcmeCertificatePaths, AcmeRenewalError> {
     let root = storage.to_owned();
     let vhost = target.vhost_name.clone();
     let domains = target.domains.clone();
     spawn_blocking(move || {
         issued.private_key_pem.with_secret(|private_key| {
-            install_managed_certificate(&root, &vhost, &issued.fullchain_pem, private_key, &domains)
+            acme_certificate_install::install_for_renewal(
+                &root,
+                &vhost,
+                &issued.fullchain_pem,
+                private_key,
+                &domains,
+                reload,
+            )
         })
     })
     .await

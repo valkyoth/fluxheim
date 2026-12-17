@@ -44,7 +44,7 @@ fn async_challenge_and_certificate_transactions_yield_and_finish() {
                 fullchain_pem: test_certificate_pem().to_vec(),
                 private_key_pem: sanitization::SecretVec::from_slice(test_private_key_pem()),
             };
-            let paths = assert_offloaded(install(&storage, &target, issued))
+            let paths = assert_offloaded(install(&storage, &target, issued, false))
                 .await
                 .unwrap();
             assert_eq!(

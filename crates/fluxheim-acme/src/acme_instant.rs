@@ -7,8 +7,8 @@ pub(super) struct PreparedRenewal {
     pub(super) published_challenges: usize,
 }
 
-/// The deadline covers preparation, not publication. Await the result to learn
-/// whether to reload: dropping this future cannot stop an install in progress.
+/// The deadline covers preparation, not publication. The blocking installer
+/// records automatic activation even if the caller drops the outcome.
 pub async fn execute_instant_acme_renewal(
     config: &Config,
     item: &AcmeRenewalItem,
@@ -28,15 +28,19 @@ pub async fn execute_instant_acme_renewal(
         .storage
         .as_deref()
         .ok_or(AcmeRenewalError::MissingStorage)?;
-    renew_with_preparation(storage, &item.target, async |ownership| {
-        prepare_renewal(config, item, storage, ownership).await
-    })
+    renew_with_preparation(
+        storage,
+        &item.target,
+        config.tls.acme.renewal.reload_after_renewal,
+        async |ownership| prepare_renewal(config, item, storage, ownership).await,
+    )
     .await
 }
 
 pub(super) async fn renew_with_preparation(
     storage: &Path,
     target: &AcmeRenewalTarget,
+    reload: bool,
     prepare: impl AsyncFnOnce(
         &mut Option<acme_order::Order>,
     ) -> Result<PreparedRenewal, AcmeRenewalError>,
@@ -55,7 +59,7 @@ pub(super) async fn renew_with_preparation(
     // A blocking installer may publish even after its waiter is dropped.
     // Always collect the commit result and clean up even on install failure.
     let result = match prepared {
-        Ok(prepared) => acme_storage_async::install(storage, target, prepared.issued)
+        Ok(prepared) => acme_storage_async::install(storage, target, prepared.issued, reload)
             .await
             .map(|certificate| AcmeRenewalOutcome {
                 vhost_name: target.vhost_name.clone(),

@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "acme_certificate_activation.rs"]
+pub(crate) mod activation;
 #[path = "acme_certificate_install_backup.rs"]
 mod backup;
 #[path = "acme_certificate_install_fs.rs"]
@@ -41,11 +43,29 @@ pub fn install_managed_certificate(
     private_key_pem: &[u8],
     expected_domains: &[String],
 ) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
+    install_for_renewal(
+        storage,
+        vhost_name,
+        fullchain_pem,
+        private_key_pem,
+        expected_domains,
+        false,
+    )
+}
+
+pub(crate) fn install_for_renewal(
+    storage: &Path,
+    vhost_name: &str,
+    fullchain_pem: &[u8],
+    private_key_pem: &[u8],
+    expected_domains: &[String],
+    reload: bool,
+) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
     validate_issued_material(fullchain_pem, private_key_pem, expected_domains)?;
 
     let paths = managed_certificate_paths(storage, vhost_name);
     let ownership = managed_certificate_ownership(storage)?;
-    install_certificate_files(&paths, fullchain_pem, private_key_pem, ownership)?;
+    install_certificate_files(&paths, fullchain_pem, private_key_pem, ownership, reload)?;
     Ok(paths)
 }
 
@@ -77,6 +97,7 @@ pub(super) fn install_certificate_files(
     fullchain_pem: &[u8],
     private_key_pem: &[u8],
     ownership: ManagedCertificateOwnership,
+    reload: bool,
 ) -> Result<(), AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     ensure_safe_directory(&directory, &ownership)?;
@@ -145,16 +166,22 @@ pub(super) fn install_certificate_files(
         rename_certificate_file(&directory, &cert_tmp, &paths.cert_path, directory_fd)?;
         rename_certificate_file(&directory, &key_tmp, &paths.key_path, directory_fd)?;
         fs_ops::sync_directory(&directory, directory_fd)?;
+        let published = if reload {
+            CertificateInstallPhase::PublishedReload
+        } else {
+            CertificateInstallPhase::Published
+        };
         update_certificate_install_phase(
             &directory,
             &transaction,
             cert_backed_up,
             key_backed_up,
-            CertificateInstallPhase::Published,
+            published,
             owner,
             directory_fd,
         )?;
-        cleanup_backup(&directory, &cert_backup, directory_fd)
+        activation::record(&directory, &transaction, published, owner, directory_fd)
+            .and_then(|()| cleanup_backup(&directory, &cert_backup, directory_fd))
             .and_then(|()| cleanup_backup(&directory, &key_backup, directory_fd))
             .and_then(|()| complete_certificate_install(&directory, directory_fd))
             .map_err(|_| AcmeCertificateInstallError::PublishedCleanupPending)?;

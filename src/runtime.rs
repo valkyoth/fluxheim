@@ -349,13 +349,22 @@ async fn run_native_runtime_async(
         }
     }
 
+    #[cfg(feature = "acme-client")]
+    let activation =
+        runtime_background::ActivationMonitor::new(&config, native_certificate_reloader);
+    #[cfg(feature = "acme-client")]
+    if let Some(monitor) = &activation {
+        let service = fluxheim_runtime::background_service("ACME activation", monitor.clone());
+        background_handles.push(background_readiness.spawn(&supervisor, service));
+    }
+
     #[cfg(all(feature = "acme-client", unix))]
     if let Some(task) =
         server_plan.background_task(fluxheim_runtime::BackgroundTaskKind::CertificateReload)
         && let Some(service) = certificate_reload_control_service(
             task,
             server_plan.certificate_reload_control(),
-            native_certificate_reloader.clone(),
+            activation,
         )?
     {
         background_handles.push(background_readiness.spawn(&supervisor, service.into_native()));
@@ -365,10 +374,6 @@ async fn run_native_runtime_async(
     if let Some(task) =
         server_plan.background_task(fluxheim_runtime::BackgroundTaskKind::AcmeRenewal)
     {
-        log::info!(
-            "ACME renewal service enabled; interval={}s",
-            config.tls.acme.renewal.check_interval_secs
-        );
         background_handles.push(
             background_readiness.spawn(
                 &supervisor,
@@ -376,7 +381,6 @@ async fn run_native_runtime_async(
                     task,
                     AcmeRenewalBackgroundService {
                         config: config.clone(),
-                        certificate_reloader: native_certificate_reloader.clone(),
                     },
                 )
                 .into_native(),

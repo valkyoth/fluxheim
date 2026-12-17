@@ -260,7 +260,7 @@ impl AcmeTlsAlpn01ChallengeStore {
         )?;
         let ownership =
             crate::acme_certificate_install::fs_ops::managed_certificate_ownership(&self.root)?;
-        install_certificate_files(&paths, fullchain_pem, private_key_pem, ownership)?;
+        install_certificate_files(&paths, fullchain_pem, private_key_pem, ownership, false)?;
         Ok(paths)
     }
 
