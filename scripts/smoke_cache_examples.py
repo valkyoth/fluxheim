@@ -375,13 +375,17 @@ def run_migration(parent):
         print("cache guide stop/start backend and layout migration: ok")
 
 
+def create_cache_state(root):
+    """Storage bins require a private root, independent of the runner's umask."""
+    for path in (root / "state", root / "state/cache"):
+        path.mkdir(mode=0o700)
+        protect_directory(path)
+
+
 def run_selection_case(parent):
     with origin_server() as (origin, count), private_fixture(parent) as directory:
         root = Path(directory)
-        for relative in ("state", "state/cache"):
-            path = root / relative
-            path.mkdir(mode=0o700)
-            protect_directory(path)
+        create_cache_state(root)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             public = reservation.getsockname()[1]

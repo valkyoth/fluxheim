@@ -93,9 +93,7 @@ def node(parent, upstream, tier, configured, peers, digest, secret=None):
     with cache.private_fixture(None if os.name == "nt" else parent) as directory:
         root = Path(directory)
         if digest is None:
-            for path in (root / "state", root / "state/cache"):
-                path.mkdir(mode=0o700)
-                cache.protect_directory(path)
+            cache.create_cache_state(root)
         config = root / "fluxheim.toml"
         if secret is not None:
             with os.fdopen(os.open(root / "peer.secret", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as stream:

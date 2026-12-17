@@ -86,14 +86,32 @@ mod tests {
                 assert!(!within_drive_root(Path::new(path), root), "{path}");
             }
         }
+        let short = Path::new(r"C:\Users\RUNNER~1\plugins");
+        let long = Path::new(r"\\?\C:\Users\runneradmin\plugins");
+        assert!(!within_drive_root(&long.join("approved.wasm"), short));
+        assert!(!within_drive_root(&short.join("approved.wasm"), long));
     }
 
     #[test]
     fn nested_disk_and_verbatim_paths_enforce_the_same_root() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("approved");
+        // TEMP can contain 8.3 aliases. Start both spellings from the same
+        // resolved directory so this test changes only the drive prefix.
+        let canonical_dir = directory.path().canonicalize().unwrap();
+        let disk_dir = Path::new(
+            canonical_dir
+                .to_str()
+                .unwrap()
+                .strip_prefix(r"\\?\")
+                .unwrap(),
+        );
+        assert!(matches!(
+            disk_dir.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        ));
+        let root = disk_dir.join("approved");
         let nested = root.join("policy versions");
-        let sibling = directory.path().join("approved-previous");
+        let sibling = disk_dir.join("approved-previous");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::create_dir(&sibling).unwrap();
         let plugin = nested.join("access.wasm");

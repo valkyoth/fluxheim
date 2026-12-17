@@ -115,9 +115,7 @@ def recovered(public, count, backend):
 def run_case(parent, backend, disk_only, digest):
     with origin() as (upstream, count), cache.private_fixture(None if os.name == "nt" else parent) as directory:
         root = Path(directory)
-        for path in (root / "state", root / "state/cache"):
-            path.mkdir()
-            cache.protect_directory(path)
+        cache.create_cache_state(root)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             public = reservation.getsockname()[1]
