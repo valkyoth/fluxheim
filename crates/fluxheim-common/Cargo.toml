@@ -11,6 +11,7 @@ description = "Shared internal Fluxheim primitives."
 test-support = ["dep:windows-permissions"]
 
 [dependencies]
+fluxheim-protocol = { path = "../fluxheim-protocol" }
 thiserror = "2.0.21"
 
 [target.'cfg(target_os = "linux")'.dependencies]

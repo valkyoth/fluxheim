@@ -108,6 +108,35 @@ compile_error!(
     "privacy-mode cannot be combined with otel-otlp; zero-retention builds must not compile trace export"
 );
 
+/// The shipped executables require verified protection on Linux. Other
+/// platforms explicitly delegate to the host's independent collector policy.
+#[must_use]
+pub fn dump_policy_allows_startup(
+    result: std::io::Result<fluxheim_common::fatal::MemoryDumpProtection>,
+) -> bool {
+    use fluxheim_common::fatal::MemoryDumpProtection;
+    match result {
+        Ok(MemoryDumpProtection::Enforced) => true,
+        Ok(MemoryDumpProtection::OperatorPolicyRequired) => !cfg!(target_os = "linux"),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn executable_dump_policy_never_treats_an_error_as_operator_policy() {
+    use fluxheim_common::fatal::MemoryDumpProtection;
+    assert!(dump_policy_allows_startup(Ok(
+        MemoryDumpProtection::Enforced
+    )));
+    assert_eq!(
+        dump_policy_allows_startup(Ok(MemoryDumpProtection::OperatorPolicyRequired)),
+        !cfg!(target_os = "linux")
+    );
+    assert!(!dump_policy_allows_startup(Err(
+        std::io::ErrorKind::Unsupported.into()
+    )));
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     cli::run_from_env()
 }

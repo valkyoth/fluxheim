@@ -5,7 +5,7 @@
 )]
 
 fn main() {
-    if fluxheim_common::fatal::disable_memory_dumps().is_err() {
+    if !fluxheim::dump_policy_allows_startup(fluxheim_common::fatal::disable_memory_dumps()) {
         // Still potentially dumpable: never block on diagnostics before exit.
         std::process::exit(1);
     }

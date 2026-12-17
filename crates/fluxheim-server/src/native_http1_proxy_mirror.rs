@@ -166,9 +166,7 @@ fn acquire_native_traffic_mirror_slot(
 }
 
 fn native_traffic_mirror_url(base_url: &str, path_and_query: &str) -> Option<String> {
-    if path_and_query.contains('#')
-        || !fluxheim_common::path_safety::safe_forward_path_and_query(path_and_query)
-    {
+    if !fluxheim_common::path_safety::safe_forward_path_and_query(path_and_query) {
         return None;
     }
     let mut url = base_url.trim_end_matches('/').to_owned();
@@ -379,7 +377,25 @@ fn mirror_header_forwardable(request: &NativeHttp1Request, name: &str) -> bool {
 mod tests {
     use super::{
         native_traffic_mirror_marker_signature, native_traffic_mirror_marker_signature_matches,
+        native_traffic_mirror_url,
     };
+
+    #[test]
+    fn mirror_only_appends_valid_origin_targets_without_rewriting_query_data() {
+        let base = "https://shadow.test/";
+        for target in [
+            "/safe?x=\r\n",
+            "/safe?x=\\admin",
+            "/safe?x=%zz",
+            "/safe#frag",
+        ] {
+            assert!(native_traffic_mirror_url(base, target).is_none());
+        }
+        assert_eq!(
+            native_traffic_mirror_url(base, "/safe?x=%23&x=a/b?c").as_deref(),
+            Some("https://shadow.test/safe?x=%23&x=a/b?c")
+        );
+    }
 
     #[test]
     fn native_mirror_marker_signature_uses_sanitization_constant_time_match() {

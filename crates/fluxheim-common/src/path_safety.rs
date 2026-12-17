@@ -1,22 +1,26 @@
-pub fn safe_forward_path_and_query(path_and_query: &str) -> bool {
-    let path = path_and_query
-        .split_once('?')
-        .map_or(path_and_query, |(path, _)| path);
-    safe_forward_path(path)
+use fluxheim_protocol::{Http1RequestTarget, http1_request_target};
+
+const MAX_FORWARD_TARGET_BYTES: usize = 16 * 1024;
+
+/// Check the complete origin-form target without normalizing its query.
+/// Only the path is subject to recursive segment decoding.
+pub fn safe_forward_path_and_query(target: &str) -> bool {
+    if target.len() > MAX_FORWARD_TARGET_BYTES || !target.starts_with('/') {
+        return false;
+    }
+    // GET selects the parser's ordinary request-target grammar. Never
+    // accept absolute, authority or asterisk forms for path forwarding.
+    let Ok(Http1RequestTarget::Origin { path, .. }) = http1_request_target("GET", target) else {
+        return false;
+    };
+    !path.contains("//") && path.split('/').all(safe_forward_path_segment)
 }
 
+/// Check a path component, not a path with an attached query.
 pub fn safe_forward_path(path: &str) -> bool {
-    if !path.starts_with('/')
-        || path.chars().any(char::is_control)
-        || path.as_bytes().contains(&b'\\')
-    {
-        return false;
-    }
-    if path.len() > 1 && path.contains("//") {
-        return false;
-    }
-
-    path.split('/').all(safe_forward_path_segment)
+    path.len() <= MAX_FORWARD_TARGET_BYTES
+        && !path.contains('?')
+        && safe_forward_path_and_query(path)
 }
 
 fn safe_forward_path_segment(segment: &str) -> bool {
@@ -85,6 +89,52 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{safe_forward_path, safe_forward_path_and_query};
+
+    #[test]
+    fn forwarding_checks_the_entire_request_target() {
+        for target in [
+            "/safe?x=\r\nX-Injected: true",
+            "/safe?x=\\..\\admin",
+            "/safe#fragment",
+            "/safe?x=1#fragment",
+            "/safe?x=first?second\\",
+            "/safe?x=\0",
+            "/safe?x=\u{85}",
+            "/safe?x=raw space",
+            "/safe?x=%",
+            "/safe?x=%0g",
+            "https://example.test/safe?x=1",
+            "//example.test/safe?x=1",
+            "/%252e%252e/admin?x=1",
+        ] {
+            assert!(!safe_forward_path_and_query(target), "{target:?}");
+        }
+        assert!(!safe_forward_path("/safe#fragment"));
+        assert!(!safe_forward_path("/safe?x=1"));
+    }
+
+    #[test]
+    fn forwarding_preserves_valid_query_data_without_path_decoding() {
+        for target in [
+            "/safe?",
+            "/safe?next=https://example.test/a/b?c=d&tag=a&tag=b",
+            "/safe?x=%23%20%3F%2F%25&lang=%C3%A9",
+            "/safe?path=../images//logo",
+            "/file%23name?x=%252e",
+        ] {
+            assert!(safe_forward_path_and_query(target), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn forwarding_bounds_the_path_and_query_together() {
+        let target = format!("/?{}", "a".repeat(16 * 1024 - 2));
+        assert!(safe_forward_path_and_query(&target));
+        assert!(!safe_forward_path_and_query(&format!("{target}b")));
+        let path = format!("/{}", "a".repeat(16 * 1024 - 1));
+        assert!(safe_forward_path(&path));
+        assert!(!safe_forward_path(&format!("{path}b")));
+    }
 
     #[test]
     fn rejects_multi_encoded_parent_segments() {

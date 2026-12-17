@@ -103,8 +103,13 @@ in-process code from re-enabling dumps. Exec and credential changes can reset
 the flag: each Fluxheim executable reapplies it, but external programs such as
 managed PHP-FPM need their own policy. Library embedders must call
 `fluxheim_common::fatal::disable_memory_dumps()` before loading secrets or
-starting workers themselves; the executable entrypoints provide this guarantee,
-not arbitrary library calls. Windows/macOS do not implement this Linux control.
+starting workers themselves. Check the returned state, not just whether the call
+succeeded. Only `MemoryDumpProtection::Enforced` confirms kernel protection.
+On Windows, macOS and other non-Linux targets the result is
+`MemoryDumpProtection::OperatorPolicyRequired`: the executables continue under
+host policy without applying or verifying a process-level restriction. If your
+deployment requires verified process protection, refuse startup on that result.
+All three executables exit on any error or unverified Linux result.
 
 The packaged server and ACME systemd units set `LimitCORE=0` (both limits).
 Shipped Compose examples set `ulimits.core.soft` and `hard` to zero; direct

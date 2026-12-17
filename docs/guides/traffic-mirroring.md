@@ -51,6 +51,11 @@ means roughly ten percent of keys, not every tenth request: repeated requests
 to one URL can all be selected or all skipped. Restart can change the set.
 Use 1000 for small deterministic tests, not as a traffic-budget guarantee.
 
+The mirror skips targets longer than 16 KiB (path and query together), even
+if the listener allows larger requests. The target must be an origin-form
+path with an optional query. Raw fragments, backslashes, controls and malformed
+percent escapes are rejected. Valid query data is copied without decoding.
+
 Mirroring is scheduled after ordinary authorization and before origin/cache
 dispatch, so it can also run on cache hits. Static/PHP actions and WebSocket
 takeover do not pass through this hook. Work is asynchronous, without a durable

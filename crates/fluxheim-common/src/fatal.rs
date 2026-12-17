@@ -16,12 +16,21 @@ static WATCHDOG: OnceLock<io::Result<Thread>> = OnceLock::new();
 static TERMINATING: AtomicBool = AtomicBool::new(false);
 const DIAGNOSTIC_GRACE: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use = "operator-managed dump policy is not verified process protection"]
+pub enum MemoryDumpProtection {
+    /// The kernel confirmed that process memory dumps are disabled.
+    Enforced,
+    /// No in-process protection was applied or verified on this platform.
+    OperatorPolicyRequired,
+}
+
 /// Disable Linux kernel memory dumps, including delivery to piped collectors.
 /// Call before loading configuration/secrets or starting threads; failure must
 /// reject startup. Other platforms still require operator-managed dump policy.
 /// This does not protect against privileged inspection or code in this process
 /// deliberately re-enabling dumps. Exec/credential changes may reset the flag.
-pub fn disable_memory_dumps() -> io::Result<()> {
+pub fn disable_memory_dumps() -> io::Result<MemoryDumpProtection> {
     #[cfg(target_os = "linux")]
     {
         use rustix::process::{DumpableBehavior, dumpable_behavior, set_dumpable_behavior};
@@ -33,8 +42,12 @@ pub fn disable_memory_dumps() -> io::Result<()> {
                 "process remained dumpable",
             ));
         }
+        Ok(MemoryDumpProtection::Enforced)
     }
-    Ok(())
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(MemoryDumpProtection::OperatorPolicyRequired)
+    }
 }
 
 /// Start once before serving, including when no crash file is configured.

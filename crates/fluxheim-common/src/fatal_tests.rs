@@ -16,8 +16,14 @@ fn memory_dump_policy_is_effective_and_inherited_by_threads() {
     const CHILD: &str = "FLUXHEIM_DUMP_POLICY_TEST";
     if std::env::var_os(CHILD).is_some() {
         // Keep the test harness process unchanged; only this child is hardened.
-        disable_memory_dumps().unwrap();
-        disable_memory_dumps().unwrap();
+        assert_eq!(
+            disable_memory_dumps().unwrap(),
+            MemoryDumpProtection::Enforced
+        );
+        assert_eq!(
+            disable_memory_dumps().unwrap(),
+            MemoryDumpProtection::Enforced
+        );
         assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
         thread::spawn(|| {
             assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
@@ -37,6 +43,15 @@ fn memory_dump_policy_is_effective_and_inherited_by_threads() {
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn memory_dump_policy_does_not_claim_enforcement_on_other_platforms() {
+    assert_eq!(
+        disable_memory_dumps().unwrap(),
+        MemoryDumpProtection::OperatorPolicyRequired
+    );
 }
 
 fn block_real_stderr() {
@@ -66,7 +81,12 @@ fn block_real_stderr() {
 #[test]
 fn termination_is_bounded_with_real_full_stderr_and_stalled_crash_sink() {
     if let Ok(mode) = std::env::var(CHILD) {
-        disable_memory_dumps().unwrap();
+        let expected = if cfg!(target_os = "linux") {
+            MemoryDumpProtection::Enforced
+        } else {
+            MemoryDumpProtection::OperatorPolicyRequired
+        };
+        assert_eq!(disable_memory_dumps().unwrap(), expected);
         #[cfg(unix)]
         rustix::process::setrlimit(
             rustix::process::Resource::Core,
