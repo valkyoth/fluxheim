@@ -9,9 +9,20 @@ pub enum EventFormat {
 
 /// Owned queue-ready bytes including exactly one terminating newline.
 /// The size includes text framing; callers must not add an unaccounted envelope.
-#[derive(Debug)]
 pub struct EncodedEvent {
-    bytes: Box<[u8]>,
+    bytes: Vec<u8>,
+}
+
+impl Drop for EncodedEvent {
+    fn drop(&mut self) {
+        sanitization::wipe::vec(&mut self.bytes);
+    }
+}
+
+impl std::fmt::Debug for EncodedEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EncodedEvent([REDACTED])")
+    }
 }
 
 impl EncodedEvent {
@@ -52,7 +63,9 @@ impl StructuredEvent {
     ) -> Result<EncodedEvent, EncodingError> {
         let limit = limit.min(MAX_EVENT_BYTES);
         let mut writer = BoundedWriter {
-            bytes: Vec::with_capacity(limit),
+            event: EncodedEvent {
+                bytes: Vec::with_capacity(limit),
+            },
             limit,
             exceeded: false,
         };
@@ -68,25 +81,23 @@ impl StructuredEvent {
             return Err(EncodingError::SizeLimit);
         }
         result.map_err(|_| EncodingError::Serialization)?;
-        Ok(EncodedEvent {
-            bytes: writer.bytes.into_boxed_slice(),
-        })
+        Ok(writer.event)
     }
 }
 
 struct BoundedWriter {
-    bytes: Vec<u8>,
+    event: EncodedEvent,
     limit: usize,
     exceeded: bool,
 }
 
 impl io::Write for BoundedWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+        if bytes.len() > self.limit.saturating_sub(self.event.bytes.len()) {
             self.exceeded = true;
             return Err(io::Error::other("event byte limit"));
         }
-        self.bytes.extend_from_slice(bytes);
+        self.event.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -106,14 +117,16 @@ mod tests {
             "\u{00e9}".repeat(MAX_EVENT_BYTES),
         ] {
             let mut writer = BoundedWriter {
-                bytes: Vec::with_capacity(MAX_EVENT_BYTES),
+                event: EncodedEvent {
+                    bytes: Vec::with_capacity(MAX_EVENT_BYTES),
+                },
                 limit: MAX_EVENT_BYTES,
                 exceeded: false,
             };
             assert!(serde_json::to_writer(&mut writer, &text).is_err());
             assert!(writer.exceeded);
-            assert!(writer.bytes.len() <= MAX_EVENT_BYTES);
-            assert_eq!(writer.bytes.capacity(), MAX_EVENT_BYTES);
+            assert!(writer.event.bytes.len() <= MAX_EVENT_BYTES);
+            assert_eq!(writer.event.bytes.capacity(), MAX_EVENT_BYTES);
         }
     }
 }

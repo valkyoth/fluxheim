@@ -388,10 +388,11 @@ limits. These bounds are not a promise that every long request reaches routing.
 | Mutation error after work began | Do not blindly retry; inspect state because the operation may already have completed |
 
 Authenticated mutations reserve bounded audit capacity before work. Failure to
-admit an event rejects the operation. Queue admission is **not durable audit
-persistence**: a process crash or later sink failure can lose an admitted event.
-Post-mutation enqueue failure is reported as potentially completed. These are
-documented boundaries, not a transactional rollback guarantee; see
+admit an event rejects the operation. After work, the server waits up to 250 ms
+for the audit writer to confirm write and flush (including data sync for file
+output). A failure or timeout returns 503 `audit_delivery_failed` with
+`operation_may_have_completed: true`. Inspect the current state before retrying:
+the operation is not rolled back, and the record may arrive late. See
 [logging](logging.md) and [snapshots](config-snapshots.md).
 
 ## Verification And Implementation

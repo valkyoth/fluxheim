@@ -5,6 +5,9 @@ use std::sync::{Condvar, Mutex};
 #[path = "operational_audit_tests.rs"]
 mod audit_reservation;
 
+#[path = "operational_security_tests.rs"]
+mod security_limits;
+
 fn security() -> EventData {
     EventData::Security {
         reason: SecurityReason::HostRejected,
@@ -181,8 +184,7 @@ fn public_flood_is_rejected_before_encoding_and_cannot_spend_audit_capacity() {
     );
     assert_eq!(status.security.written, 0);
     // Even a contended security budget cannot contend with an authenticated audit.
-    let held = dispatcher.lanes[1].budget.lock().unwrap();
-    dispatcher.try_emit_at(security(), now);
+    let held = dispatcher.lanes[1].counters.security.states.lock().unwrap();
     dispatcher.try_emit_at(audit(), now);
     wait_until(|| dispatcher.status().audit.written == 1);
     drop(held);
@@ -253,7 +255,7 @@ fn filtering_precedes_admission_and_only_selected_format_is_written() {
         .unwrap();
         dispatcher.try_emit(security());
         assert_eq!(dispatcher.status().security.filtered, 1);
-        assert!(dispatcher.lanes[1].budget.lock().unwrap().is_none());
+        assert_eq!(dispatcher.status().security.accepted, 0);
         dispatcher.try_emit(error());
         dispatcher.shutdown(Duration::from_millis(500));
         assert_eq!(dispatcher.status().ordinary.encoded, 1);

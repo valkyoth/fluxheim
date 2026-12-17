@@ -476,7 +476,14 @@ impl crate::background::FluxBackgroundTask for AdminApp {
             if shutdown.sleep_or_shutdown(interval).await {
                 break;
             }
-            if let Some(response) = self.enforce_self_healing_deadline() {
+            let app = self.clone();
+            let Ok(result) =
+                tokio::task::spawn_blocking(move || app.enforce_self_healing_deadline()).await
+            else {
+                log::error!("self-healing watchdog worker failed");
+                continue;
+            };
+            if let Some(response) = result {
                 if response.status.is_success() {
                     log::warn!("self-healing watchdog applied expired validation rollback");
                 } else {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unix live proof: a full stderr pipe cannot block runtime log producers."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -138,9 +139,16 @@ root = "{directory / 'public'}"
             assert counters["security"]["encoded"] == 1, counters
             assert counters["security"]["written"] == 0, counters
             assert counters["audit"]["accepted"] == 0, counters
-            assert request(admin, "POST", "/_fluxheim/snapshot", auth=True)[0] == 201
+            def expect_receipt_timeout(path):
+                status, body = request(admin, "POST", path, auth=True)
+                assert status == 503 and json.loads(body) == {
+                    "error": "audit_delivery_failed", "operation_may_have_completed": True
+                }, (status, body)
+
+            expect_receipt_timeout("/_fluxheim/snapshot")
             counters = json.loads(request(admin, "GET", "/_fluxheim/status", auth=True)[1])["operational_events"]
             assert counters["audit"]["accepted"] == 1, counters
+            assert counters["audit"]["pending"] == 1 and counters["audit"]["written"] == 0, counters
             assert counters["audit"]["queue_full"] == counters["audit"]["rate_limited"] == 0, counters
             assert request(public, "GET", "/") == (200, b"healthy\n")
             if recover:
@@ -148,15 +156,12 @@ root = "{directory / 'public'}"
                 # blocked lane must reject a new snapshot BEFORE changing the store.
                 before = request(admin, "GET", "/_fluxheim/snapshots", auth=True)
                 assert before[0] == 200, before
-                deadline = time.monotonic() + 10
-                while counters["audit"]["accepted"] < 128:
-                    status, body = request(admin, "POST", "/_fluxheim/rollback?to=missing", auth=True)
-                    assert status in (400, 404, 503), (status, body)
-                    assert time.monotonic() < deadline, counters
-                    if status == 503:
-                        assert json.loads(body)["error"] == "audit_unavailable", body
-                        time.sleep(0.05)
-                    counters = json.loads(request(admin, "GET", "/_fluxheim/status", auth=True)[1])["operational_events"]
+                # Each timed-out receipt must continue to consume one slot until
+                # the sink drains. Keep concurrent waiters below the admin cap.
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    list(pool.map(expect_receipt_timeout, ["/_fluxheim/rollback?to=missing"] * 127))
+                counters = json.loads(request(admin, "GET", "/_fluxheim/status", auth=True)[1])["operational_events"]
+                assert counters["audit"]["pending"] == counters["audit"]["accepted"] == 128, counters
                 time.sleep(1.1)  # Prove queue exhaustion independently of rate limiting.
                 status, body = request(admin, "POST", "/_fluxheim/snapshot", auth=True)
                 assert status == 503 and json.loads(body)["error"] == "audit_unavailable", (status, body)
@@ -185,6 +190,8 @@ root = "{directory / 'public'}"
                 drain.join(timeout=5)
                 assert not drain.is_alive()
                 events = [json.loads(line) for line in captured.splitlines() if line.startswith(b"{")]
+                assert any(event.get("suppressed", 0) > 0 and
+                           event.get("data", {}).get("kind") == "security" for event in events)
                 audits = [event for event in events if event.get("data", {}).get("kind") == "audit"]
                 assert len(audits) == 129, audits
                 assert sum(event["data"]["operation"] == "snapshot" for event in audits) == 2

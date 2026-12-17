@@ -12,26 +12,29 @@ use crate::event::{
 pub const QUEUE_CAPACITY: usize = 128;
 #[path = "operational_audit.rs"]
 mod audit;
+#[path = "operational_security.rs"]
+mod security;
 pub use audit::{AuditPermit, AuditUnavailable};
 pub type EventFilter = Arc<dyn Fn(EventData) -> bool + Send + Sync>;
 type Writer = Box<dyn Write + Send>;
 
 // No strings or arbitrary heap-backed payloads can enter a queue.
-#[derive(Clone, Copy)]
 struct Pending {
     data: EventData,
     timestamp: u64,
     correlation: PendingCorrelation,
     access_context: Option<AccessContext>,
     policy: CapturePolicy,
+    delivered: Option<SyncSender<()>>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct PendingCorrelation {
-    request: [u8; 128],
-    request_len: u8,
-    trace: [u8; 32],
-    span: [u8; 16],
+sanitization::secure_drop_struct! {
+    pub(super) struct PendingCorrelation {
+        request: [u8; 128],
+        request_len: u8,
+        trace: [u8; 32],
+        span: [u8; 16],
+    }
 }
 
 impl Default for PendingCorrelation {
@@ -90,6 +93,7 @@ impl PendingCorrelation {
 
 #[derive(Default)]
 struct Counters {
+    security: security::SecurityBudget,
     accepted: AtomicU64,
     filtered: AtomicU64,
     rate_limited: AtomicU64,
@@ -143,18 +147,24 @@ struct Lane {
     counters: Arc<Counters>,
 }
 
+fn within_budget(budget: &mut Option<(Instant, u32)>, now: Instant) -> bool {
+    let (start, count) = budget.get_or_insert((now, 0));
+    if now.saturating_duration_since(*start) >= Duration::from_secs(1) {
+        *start = now;
+        *count = 0;
+    }
+    if *count == 100 {
+        return false;
+    }
+    *count += 1;
+    true
+}
+
 impl Lane {
     fn admit(&self, now: Instant) -> bool {
-        if let Ok(mut budget) = self.budget.try_lock() {
-            let (start, count) = budget.get_or_insert((now, 0));
-            if now.saturating_duration_since(*start) >= Duration::from_secs(1) {
-                *start = now;
-                *count = 0;
-            }
-            if *count < 100 {
-                *count += 1;
-                return true;
-            }
+        let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
+        if within_budget(&mut budget, now) {
+            return true;
         }
         increment(&self.counters.rate_limited);
         false
@@ -200,7 +210,9 @@ impl Dispatcher {
             let worker_counters = counters.clone();
             std::thread::Builder::new()
                 .name(format!("fluxheim-events-{index}"))
-                .spawn(move || writer_loop(receiver, writer, format, worker_counters))?;
+                .spawn(move || {
+                    writer_loop(receiver, writer, format, worker_counters, index == 1)
+                })?;
             lanes.push(Lane {
                 sender,
                 counters,
@@ -269,7 +281,11 @@ impl Dispatcher {
             increment(&c.unavailable);
             return;
         }
-        if !lane.admit(now) {
+        let admitted = match data {
+            EventData::Security { reason } => c.security.admit(reason, now, c),
+            _ => lane.admit(now),
+        };
+        if !admitted {
             return;
         }
         let audit = matches!(data, EventData::Audit { .. });
@@ -282,12 +298,16 @@ impl Dispatcher {
             correlation: PendingCorrelation::capture(correlation, policy),
             access_context: access_context
                 .filter(|_| policy.include_resource && matches!(data, EventData::Access { .. }))
-                .copied(),
+                .cloned(),
             policy,
+            delivered: None,
         };
         match lane.sender.try_send(pending) {
             Ok(()) => increment(&c.accepted),
             Err(error) => {
+                if let EventData::Security { reason } = data {
+                    c.security.release(reason);
+                }
                 if audit {
                     c.audit_slots.fetch_add(1, Ordering::Relaxed);
                 }
@@ -338,6 +358,7 @@ fn writer_loop(
     mut writer: Writer,
     format: EventFormat,
     c: Arc<Counters>,
+    security_lane: bool,
 ) {
     struct Alive(Arc<Counters>);
     impl Drop for Alive {
@@ -346,7 +367,15 @@ fn writer_loop(
         }
     }
     let _alive = Alive(c.clone());
+    let mut last_report = Instant::now();
     loop {
+        if security_lane && last_report.elapsed() >= Duration::from_secs(1) {
+            if c.security.report(&mut writer, format).is_err() {
+                sink_failed(&c, &receiver);
+                return;
+            }
+            last_report = Instant::now();
+        }
         let pending = match receiver.recv_timeout(Duration::from_millis(10)) {
             Ok(pending) => pending,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -357,6 +386,9 @@ fn writer_loop(
                 continue;
             }
         };
+        if let EventData::Security { reason } = pending.data {
+            c.security.release(reason);
+        }
         let encoded = StructuredEvent::capture(
             pending.timestamp,
             pending.data,
@@ -384,19 +416,30 @@ fn writer_loop(
             c.audit_slots.fetch_add(1, Ordering::Release);
         }
         if result.is_err() {
-            increment(&c.sink_errors);
-            c.alive.store(false, Ordering::Release);
-            // Never recursively log or retry a failed sink; account for queued losses.
-            for pending in receiver.try_iter() {
-                if matches!(pending.data, EventData::Audit { .. }) {
-                    c.audit_slots.fetch_add(1, Ordering::Release);
-                }
-                increment(&c.discarded);
-                increment(&c.completed);
-            }
-            break;
+            sink_failed(&c, &receiver);
+            return;
         }
         increment(&c.written);
+        if let Some(delivered) = pending.delivered {
+            // A timed-out caller never blocks the worker or reclaims its slot.
+            let _ = delivered.try_send(());
+        }
+    }
+    if security_lane && c.security.report(&mut writer, format).is_err() {
+        increment(&c.sink_errors);
+    }
+}
+
+fn sink_failed(c: &Counters, receiver: &Receiver<Pending>) {
+    increment(&c.sink_errors);
+    c.alive.store(false, Ordering::Release);
+    // Never recursively log or retry a failed sink; account for queued losses.
+    for pending in receiver.try_iter() {
+        if matches!(pending.data, EventData::Audit { .. }) {
+            c.audit_slots.fetch_add(1, Ordering::Release);
+        }
+        increment(&c.discarded);
+        increment(&c.completed);
     }
 }
 

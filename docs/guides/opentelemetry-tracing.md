@@ -178,7 +178,7 @@ and rejects enabled tracing configuration.
   HTTP heads or incomplete uploads, do not get fabricated correlated outcomes.
 
 Exactly-once completion does not promise delivery. Access records share the
-bounded ordinary dispatcher: admission-lock contention, rate limiting, a full
+bounded ordinary dispatcher: rate limiting, a full
 queue or sink failure can drop records. Inspect authenticated status counters;
 do not use access logs as a lossless audit journal.
 

@@ -14,7 +14,7 @@ fn rename_delete_and_truncate_keep_whole_records_and_release_handles() {
     let path = directory.path().join("events.log");
     let rotated = directory.path().join("events.old");
     let mut first = Sink::new(&path, true, None).unwrap();
-    let mut second = first.clone();
+    let mut second = first.audit_writer();
     let counters = first.counters().unwrap();
     first.write_all(b"before\n").unwrap();
     std::fs::rename(&path, &rotated).unwrap();

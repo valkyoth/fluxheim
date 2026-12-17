@@ -142,17 +142,27 @@ PACKAGE_VERSION marker is substituted with the compiled version by the test.
 ## Operational Dispatch And Remaining Work
 
 Typed events use three independent lanes: ordinary, security and audit. Each
-has its own admission mutex, 100-record/second fixed window, 128-entry bounded
-channel and one writer thread. Public security events cannot consume audit
-quota, hold its admission lock or occupy its queue. Boundary-adjacent bursts
-can total 200 per lane. Contention/poisoning, rate exhaustion and full queues
-drop without waiting for capacity. Admission precedes capture/encoding and I/O.
+has its own 128-entry bounded channel and one writer thread. Ordinary and audit
+each allow 100 records per one-second fixed window. Security allows 100 per
+reason per window and reserves one queue slot per reason. Boundary-adjacent
+bursts can total 200 per budget. Producers briefly serialize bookkeeping but
+never wait for queue space. No I/O occurs under the budget lock.
+
+The security worker drains separate saturating counters once per second and
+at shutdown. Summary records carry the original reason, a top-level
+`suppressed` count of rate and capacity losses and no request identifiers.
+They do not consume queue space or count as accepted or written decisions.
+Filtering happens before admission, so filtered decisions produce no summary.
 
 Finite `EventData`, a timestamp, policy, fixed-capacity validated correlation
 and optional fixed-capacity access context enter a channel, without heap-backed
 strings. A pending record is tested to fit in 1024 bytes. Queue payload storage is
 `128 * size_of::<Pending>()` per lane plus
-fixed channel bookkeeping. Each worker retains at most one in-flight event and
+fixed channel bookkeeping. Reserved outcomes additionally carry a bounded
+one-shot receipt. Sanitization clears owned correlation fields, access labels,
+addresses and encoded buffers on drop, including failed encodes. This does not
+erase old compiler copies, sink buffers or memory after an abrupt abort.
+Each worker retains at most one in-flight event and
 encodes only the configured format, with the existing 8 KiB limit. Exactly three
 threads are created at initialization, not per event. Their stacks and the
 encoder's temporary allocation are additional bounded overhead, not queue bytes.
@@ -164,7 +174,7 @@ admission and waits at most 500 ms total. An OS-blocked write cannot be forcibly
 cancelled safely; its fixed worker may remain blocked until process exit.
 
 Authenticated `GET /_fluxheim/status` includes `operational_events`: independent
-accepted, filtered, rate_limited (including admission contention), queue_full,
+accepted, filtered, rate_limited, queue_full,
 unavailable, encoded, written, sink_errors, discarded, pending and worker_alive
 fields, plus reserved credits and queue capacities. Null means no dispatcher is installed, not zero
 loss. Counters saturate and snapshots are approximate across concurrent updates;
@@ -179,7 +189,7 @@ Completion consumes the single-use permit without a second rate/filter check.
 Dropping an unused permit returns capacity, not rate quota. `reserved` counts
 held permits and is separate from accepted/pending records.
 
-Missing/failed/stopping dispatch, disabled outcomes, contention, exhausted rate
+Missing/failed/stopping dispatch, disabled outcomes, exhausted rate
 or capacity return HTTP 503 `audit_unavailable` **before mutation**. Automatic
 deadline rollback also reserves first; unavailable auditing leaves recovery
 pending and cannot be bypassed by confirming the candidate. Read-only requests
@@ -190,11 +200,12 @@ use `RUST_LOG=warn,fluxheim::event::audit=info`. A global `warn`/`off` filter or
 message-regex filter excluding an audit outcome blocks mutations deliberately;
 logging filters are not silently bypassed. Default INFO logging permits audits.
 
-This is **memory admission**, not a durable journal. A sink may fail after a
-reservation or successful enqueue; a crash can lose queued records. If completion
-detects a failed/stopping worker, the API returns 503 `audit_delivery_failed` with
-`operation_may_have_completed: true`. Inspect state before retrying. An enqueued
-event can still fail later without changing the already returned response.
+After enqueue, the permit waits up to 250 ms for successful encoding, write and
+flush. File-backed audits also require data sync under the handle lock. Failure
+or timeout returns 503 `audit_delivery_failed` with
+`operation_may_have_completed: true`. Inspect state before retrying. Timeout
+neither cancels the writer nor releases the queued credit early; a late record
+may still be written. The receipt is not a remote collector acknowledgement.
 Background ACME events remain best effort. Durable pre-mutation intent, append-only
 integrity protection and independent persistence are not implemented; do not
 treat this as military-grade or compliance auditing. Public security traffic

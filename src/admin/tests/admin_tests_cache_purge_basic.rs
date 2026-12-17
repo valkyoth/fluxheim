@@ -4,14 +4,14 @@ use super::*;
 #[cfg(feature = "cache")]
 #[tokio::test]
 async fn cancelling_indexed_purge_waiter_does_not_release_running_worker() {
-    use super::super::bounded_indexed_purge;
+    use super::super::bounded_admin_work;
     use fluxheim_server::NativeHttp1Response;
     use std::time::Duration;
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let runtime_thread = std::thread::current().id();
-    let task = tokio::spawn(bounded_indexed_purge(&SLOT, move || {
+    let task = tokio::spawn(bounded_admin_work(&SLOT, move || {
         assert_ne!(std::thread::current().id(), runtime_thread);
         started.send(()).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -24,7 +24,7 @@ async fn cancelling_indexed_purge_waiter_does_not_release_running_worker() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(
-        bounded_indexed_purge(&SLOT, || panic!("unadmitted"))
+        bounded_admin_work(&SLOT, || panic!("unadmitted"))
             .await
             .status(),
         503

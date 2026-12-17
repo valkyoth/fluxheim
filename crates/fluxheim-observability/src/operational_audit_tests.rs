@@ -49,9 +49,11 @@ fn reserved_queued_and_inflight_audits_share_a_hard_capacity_bound() {
     assert_eq!(dispatcher.status().audit.accepted, 127);
     assert_eq!(dispatcher.status().audit.reserved, 1);
     assert!(reserve(&dispatcher, now + Duration::from_secs(5)).is_err());
-    permit.commit(AuditOutcome::Succeeded).unwrap();
+    assert!(permit.commit(AuditOutcome::Succeeded).is_err());
     assert_eq!(dispatcher.status().audit.accepted, 128);
     assert_eq!(dispatcher.status().audit.pending, 128);
+    assert_eq!(dispatcher.status().audit.reserved, 0);
+    assert!(reserve(&dispatcher, now + Duration::from_secs(6)).is_err());
     gate.release();
     wait_until(|| dispatcher.status().audit.written == 128);
     drop(reserve(&dispatcher, now + Duration::from_secs(6)).unwrap());
@@ -141,7 +143,7 @@ fn failed_audit_sink_rejects_new_and_previously_reserved_work() {
     reserve(&dispatcher, now)
         .unwrap()
         .commit(AuditOutcome::Succeeded)
-        .unwrap();
+        .unwrap_err();
     wait_until(|| !dispatcher.status().audit.worker_alive);
     assert!(reserve(&dispatcher, now).is_err());
     assert!(held.commit(AuditOutcome::Failed).is_err());
@@ -173,7 +175,7 @@ fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
                     let time = now + Duration::from_secs(second);
                     if thread % 2 == 0 {
                         if let Ok(permit) = reserve(dispatcher, time) {
-                            permit.commit(AuditOutcome::Rejected).unwrap();
+                            drop(permit);
                         }
                     } else {
                         dispatcher.try_emit_at(audit(), time);
@@ -183,9 +185,12 @@ fn concurrent_reservations_and_background_audits_cannot_steal_a_held_credit() {
         }
     });
     assert!(dispatcher.status().audit.accepted <= 127);
-    held.commit(AuditOutcome::Succeeded).unwrap();
+    let before = dispatcher.status().audit.accepted;
+    let completion = std::thread::spawn(move || held.commit(AuditOutcome::Succeeded));
+    wait_until(|| dispatcher.status().audit.accepted > before);
     let accepted = dispatcher.status().audit.accepted;
     gate.release();
+    completion.join().unwrap().unwrap();
     wait_until(|| dispatcher.status().audit.written == accepted);
     assert_eq!(dispatcher.status().audit.reserved, 0);
     assert_eq!(

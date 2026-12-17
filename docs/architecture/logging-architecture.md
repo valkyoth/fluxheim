@@ -23,7 +23,8 @@ worker health. See the [structured event contract](structured-events.md) and
 [security remediation evidence](../evidence/observability-03-security.md).
 Admin mutations now [reserve audit admission before execution](../evidence/observability-03-audit-admission.md)
 and fail closed when unavailable; disabled audit outcomes also block mutations.
-This is not a durable audit journal. Runtime `log` calls now use a fourth,
+Outcome delivery requires a bounded writer acknowledgement, including data
+sync on file output. This is not a durable audit journal. Runtime `log` calls use a fourth,
 independent worker. File output now shares one protected, record-serialized
 handle across those four workers, with automatic reopen checks on worker writes.
 See the [file lifecycle guide](../guides/logging.md) and

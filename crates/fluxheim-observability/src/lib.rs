@@ -113,9 +113,15 @@ mod tests {
 
     #[test]
     fn json_escape_escapes_log_fields() {
-        assert_eq!(json_escape("line\n\"x\""), "line\\n\\\"x\\\"");
-        assert_eq!(json_escape("a\u{0001}b"), "a\\u0001b");
-        assert_eq!(json_escape("tab\tcr\rslash\\"), "tab\\tcr\\rslash\\\\");
+        assert_eq!(json_escape("line\n\"x\"").unwrap(), "line\\n\\\"x\\\"");
+        assert_eq!(json_escape("a\u{0001}b").unwrap(), "a\\u0001b");
+        assert_eq!(
+            json_escape("tab\tcr\rslash\\").unwrap(),
+            "tab\\tcr\\rslash\\\\"
+        );
+        assert_eq!(json_escape(&"\0".repeat(4096)).unwrap().len(), 4096 * 6);
+        assert!(json_escape(&"a".repeat(4097)).is_err());
+        assert!(json_escape(&"\u{e9}".repeat(2049)).is_err());
     }
 
     #[test]

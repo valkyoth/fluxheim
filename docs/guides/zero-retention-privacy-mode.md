@@ -228,8 +228,8 @@ policy decision, not a no-retention operation. Follow [admin](admin.md) and
 [snapshot/recovery](config-snapshots.md) guidance, including current corrections.
 
 Do not set logging to off to bypass auditing: audited admin operations can
-fail closed when required audit admission is unavailable. Audit enqueue success
-is not durable persistence, and stdout/stderr collectors may retain a record
+fail closed when required audit admission is unavailable. A successful audit
+flush does not prove durable persistence, and stdout/stderr collectors may retain a record
 outside the process. Neither property is a tamper-proof audit guarantee.
 
 ## Where Data Can Remain

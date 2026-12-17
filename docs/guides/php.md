@@ -511,8 +511,10 @@ for a custom no-store signal and [fill locks](cache.md#protect-the-origin).
   traceparent and tracestate are not passed to PHP on a shared page fill.
 - When PHP runs, it receives the normal `REMOTE_ADDR`, `REMOTE_PORT` and
   policy-approved headers, including User-Agent. Client addresses and
-  browser identifiers do not split public pages by default. Existing PHP
-  entries start cold after the upgrade.
+  browser identifiers do not split public pages by default. A public page
+  must not echo or branch on User-Agent or forwarding headers without
+  declaring the corresponding `Vary` fields. Existing PHP entries start
+  cold after the upgrade.
 - If PHP selects a public layout by browser, return `Vary: User-Agent` or
   add `vary_request_headers = ["User-Agent"]` to the same cache table.
   This caches each distinct value separately, which

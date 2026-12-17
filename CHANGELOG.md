@@ -11,10 +11,18 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Protected admin mutations wait up to 250 ms for the audit writer to confirm
+  the outcome. [File logging](docs/guides/logging.md) syncs audit data before
+  confirmation. Check state before retrying a 503 `audit_delivery_failed`.
+  Security logs now have per-reason limits and report suppressed counts.
+  OTLP drops spans with malformed or unrecognized fields before export.
 - Apply request-header policy to fallback PHP. [PHP page caching](docs/guides/php.md#cache-public-php-pages)
   preserves normal client information when PHP runs and requires an explicit
   `Cache-Control: public` or positive `s-maxage` response to share a page.
   Existing PHP entries start cold. Expiry hints respect existing cache policy.
+  Expect fewer hits if you relied on a configured TTL or `X-Accel-Expires`
+  alone: these pages now bypass shared caching. The WordPress preset does
+  not opt pages into sharing.
 - Share IPv6 rate buckets by /64. At capacity, new identities share
   [one overflow bucket per shard](docs/guides/rate-and-concurrency-limits.md).
 - Admit streaming gRPC calls after authorization and limit calls per client.

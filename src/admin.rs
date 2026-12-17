@@ -301,15 +301,14 @@ fn indexed_purge_route(method: &str, path: &str) -> bool {
         )
 }
 
-#[cfg(feature = "cache")]
-async fn bounded_indexed_purge(
+async fn bounded_admin_work(
     slots: &'static tokio::sync::Semaphore,
     work: impl FnOnce() -> fluxheim_server::NativeHttp1Response + Send + 'static,
 ) -> fluxheim_server::NativeHttp1Response {
     let Ok(permit) = slots.try_acquire() else {
         return admin_native_http1_response(error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            "cache purge busy",
+            "admin worker busy",
         ));
     };
     // A disconnected client must not free the slot while its mutation runs.
@@ -321,7 +320,7 @@ async fn bounded_indexed_purge(
     .unwrap_or_else(|_| {
         admin_native_http1_response(error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "cache purge worker failed",
+            "admin worker failed",
         ))
     })
 }
@@ -334,7 +333,6 @@ impl fluxheim_server::NativeHttp1Handler for AdminApp {
         Box<dyn std::future::Future<Output = fluxheim_server::NativeHttp1Response> + Send + 'a>,
     > {
         Box::pin(async move {
-            #[cfg(feature = "cache")]
             let path = native_admin_target_parts(&request.target).0;
             #[cfg(feature = "cache")]
             if indexed_purge_route(&request.method, path)
@@ -348,7 +346,17 @@ impl fluxheim_server::NativeHttp1Handler for AdminApp {
             {
                 let app = self.clone();
                 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-                return bounded_indexed_purge(&SLOTS, move || app.native_http1_response(request))
+                return bounded_admin_work(&SLOTS, move || app.native_http1_response(request))
+                    .await;
+            }
+            // Even a read can trigger a pending automatic rollback. Never wait
+            // for its audit receipt on an async worker.
+            if self.self_healing_enabled
+                || operational_events::operation(&request.method, path).is_some()
+            {
+                let app = self.clone();
+                static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+                return bounded_admin_work(&SLOTS, move || app.native_http1_response(request))
                     .await;
             }
             self.native_http1_response(request)

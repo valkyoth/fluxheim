@@ -42,7 +42,7 @@ fn json_log_record_escapes_fields() {
 #[test]
 fn json_escape_escapes_control_characters() {
     assert_eq!(
-        fluxheim_observability::json_escape("a\u{0001}b"),
+        fluxheim_observability::json_escape("a\u{0001}b").unwrap(),
         "a\\u0001b"
     );
 }

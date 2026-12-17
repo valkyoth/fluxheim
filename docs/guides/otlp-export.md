@@ -89,7 +89,7 @@ not sample all traffic; see [tracing](opentelemetry-tracing.md).
 
 | Resource | Limit / behavior |
 | --- | --- |
-| Trace batch | One completed span per export HTTP request (a logical application request can produce server and client spans); at most 256 bytes per string field before JSON encoding |
+| Trace batch | One completed span per export HTTP request; invalid spans are dropped before encoding. Nonzero hex IDs, fixed span names, method and outcome labels, configured identities up to 64 bytes, ordered timestamps and finite nonnegative durations are required where present. |
 | Metrics batch | One cumulative snapshot; preflight rejects oversized input before building a second JSON tree |
 | Metrics preflight | At most 1024 families; names 256 bytes, descriptions 1024; 16 labels per point, label names 128/value 256; 128 histogram buckets; aggregate weighted input budget 512 KiB |
 | Queued trace items | `queue_size`, 1..1,000,000; default 8192, subject also to the byte ceiling |

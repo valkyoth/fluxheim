@@ -33,7 +33,7 @@ impl AccessLog {
     }
 
     pub(super) fn snapshot(&self) -> Option<AccessContext> {
-        self.fields.lock().ok().map(|fields| *fields)
+        self.fields.lock().ok().map(|fields| fields.clone())
     }
 }
 

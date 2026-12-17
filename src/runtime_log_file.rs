@@ -64,7 +64,7 @@ impl Drop for State {
 }
 
 #[derive(Clone)]
-pub(super) struct Sink(Arc<Mutex<State>>);
+pub(super) struct Sink(Arc<Mutex<State>>, bool);
 
 impl Sink {
     pub(super) fn new(path: &Path, append: bool, crash: Option<&File>) -> io::Result<Self> {
@@ -78,13 +78,20 @@ impl Sink {
         }
         let counters = Arc::new(Counters::default());
         counters.open.store(true, Ordering::Release);
-        Ok(Self(Arc::new(Mutex::new(State {
-            path,
-            file,
-            crash: crash.map(File::try_clone).transpose()?,
-            next_check: Instant::now() + CHECK_INTERVAL,
-            counters,
-        }))))
+        Ok(Self(
+            Arc::new(Mutex::new(State {
+                path,
+                file,
+                crash: crash.map(File::try_clone).transpose()?,
+                next_check: Instant::now() + CHECK_INTERVAL,
+                counters,
+            })),
+            false,
+        ))
+    }
+
+    pub(super) fn audit_writer(&self) -> Self {
+        Self(self.0.clone(), true)
     }
 
     pub(super) fn counters(&self) -> io::Result<Arc<Counters>> {
@@ -151,13 +158,18 @@ impl Write for Sink {
                 use std::io::{Seek, SeekFrom};
                 state.file.seek(SeekFrom::End(0))?;
             }
-            state.file.write_all(bytes)
+            state.file.write_all(bytes)?;
+            // Pin the same handle through audit sync, including across rotation.
+            if self.1 {
+                state.file.sync_data()?;
+            }
+            Ok(())
         })();
         finish_write(result, &state.counters)?;
         Ok(bytes.len())
     }
 
-    // File has no userspace buffering. This is not a durable sync guarantee.
+    // Files are unbuffered. Audit sync already ran under the handle lock.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }

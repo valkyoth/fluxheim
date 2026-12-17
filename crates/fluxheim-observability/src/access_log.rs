@@ -18,8 +18,16 @@ pub fn access_log_status_class(status: u16) -> &'static str {
     }
 }
 
-pub fn json_escape(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
+/// Escape one bounded field. Never truncate input or return partial JSON.
+pub fn json_escape(value: &str) -> Result<String, &'static str> {
+    if value.len() > 4096 {
+        return Err("access-log field exceeds limit");
+    }
+    // Each input byte expands to at most six bytes (\u0000).
+    let mut escaped = String::new();
+    escaped
+        .try_reserve_exact(value.len() * 6)
+        .map_err(|_| "access-log allocation failed")?;
     for character in value.chars() {
         match character {
             '"' => escaped.push_str("\\\""),
@@ -28,12 +36,12 @@ pub fn json_escape(value: &str) -> String {
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
             character if character.is_control() => {
-                let _ = write!(escaped, "\\u{:04x}", character as u32);
+                write!(escaped, "\\u{:04x}", character as u32).map_err(|_| "escaping failed")?;
             }
             character => escaped.push(character),
         }
     }
-    escaped
+    Ok(escaped)
 }
 
 pub fn access_log_request_id_valid(value: &str) -> bool {

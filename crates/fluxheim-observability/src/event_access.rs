@@ -2,10 +2,16 @@
 use serde::{Serialize, Serializer};
 use std::net::IpAddr;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Label<const N: usize> {
     bytes: [u8; N],
     len: u16,
+}
+
+impl<const N: usize> Drop for Label<N> {
+    fn drop(&mut self) {
+        sanitization::wipe::array(&mut self.bytes);
+    }
 }
 
 impl<const N: usize> Label<N> {
@@ -40,9 +46,34 @@ impl<const N: usize> Serialize for Label<N> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ClientIp {
+    V4([u8; 4]),
+    V6([u8; 16]),
+}
+
+impl Drop for ClientIp {
+    fn drop(&mut self) {
+        match self {
+            Self::V4(bytes) => sanitization::wipe::array(bytes),
+            Self::V6(bytes) => sanitization::wipe::array(bytes),
+        }
+    }
+}
+
+impl Serialize for ClientIp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::V4(bytes) => IpAddr::from(*bytes),
+            Self::V6(bytes) => IpAddr::from(*bytes),
+        }
+        .serialize(serializer)
+    }
+}
+
 /// Set only from configured identities, the resolved client and internal cache metadata.
 /// Actual client addresses and parsed paths require separate operator choices.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AccessContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     vhost: Option<Label<64>>,
@@ -57,7 +88,7 @@ pub struct AccessContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     client_ip_family: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    client_ip: Option<IpAddr>,
+    client_ip: Option<ClientIp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_path: Option<Label<256>>,
     #[serde(skip)]
@@ -104,7 +135,10 @@ impl AccessContext {
 
     pub fn set_client(&mut self, client: IpAddr, include_address: bool) {
         self.client_ip_family = Some(if client.is_ipv4() { "ipv4" } else { "ipv6" });
-        self.client_ip = include_address.then_some(client);
+        self.client_ip = include_address.then(|| match client {
+            IpAddr::V4(ip) => ClientIp::V4(ip.octets()),
+            IpAddr::V6(ip) => ClientIp::V6(ip.octets()),
+        });
     }
 
     pub fn set_cache_phase(&mut self, phase: &str) {

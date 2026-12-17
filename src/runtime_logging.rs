@@ -79,7 +79,7 @@ pub(super) fn init_logging(
         [
             Box::new(file.clone()) as Box<dyn Write + Send>,
             Box::new(file.clone()),
-            Box::new(file.clone()),
+            Box::new(file.audit_writer()),
             Box::new(file),
         ]
     } else {
@@ -148,9 +148,9 @@ pub(super) fn init_logging(
 pub(super) fn log_record_json(timestamp: &str, level: &str, target: &str, message: &str) -> String {
     format!(
         "{{\"timestamp\":\"{}\",\"level\":\"{}\",\"target\":\"{}\",\"message\":\"{}\"}}",
-        fluxheim_observability::json_escape(timestamp),
-        fluxheim_observability::json_escape(level),
-        fluxheim_observability::json_escape(target),
-        fluxheim_observability::json_escape(message),
+        fluxheim_observability::json_escape(timestamp).unwrap(),
+        fluxheim_observability::json_escape(level).unwrap(),
+        fluxheim_observability::json_escape(target).unwrap(),
+        fluxheim_observability::json_escape(message).unwrap(),
     )
 }

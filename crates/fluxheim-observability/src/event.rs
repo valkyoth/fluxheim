@@ -11,6 +11,7 @@
 //! let data = EventData::Error { reason: error, attempt: None };
 //! ```
 
+use crate::trace_context::valid_hex_id;
 use serde::Serialize;
 
 #[path = "event_access.rs"]
@@ -74,14 +75,22 @@ impl std::fmt::Debug for CorrelationInput<'_> {
     }
 }
 
-#[derive(Debug, Default, Serialize)]
-struct Correlation {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    request_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trace_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    span_id: Option<String>,
+sanitization::secure_drop_struct! {
+    #[derive(Default, Serialize)]
+    struct Correlation {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trace_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        span_id: Option<String>,
+    }
+}
+
+impl std::fmt::Debug for Correlation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Correlation([REDACTED])")
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +106,8 @@ pub struct StructuredEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     access_context: Option<AccessContext>,
     correlation: Correlation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suppressed: Option<u64>,
     redacted: bool,
     truncated: bool,
 }
@@ -123,6 +134,7 @@ impl StructuredEvent {
             resource: None,
             access_context: None,
             correlation: Correlation::default(),
+            suppressed: None,
             redacted: false,
             truncated: false,
         };
@@ -170,6 +182,11 @@ impl StructuredEvent {
         Some(event)
     }
 
+    pub(crate) fn with_suppressed(mut self, count: u64) -> Self {
+        self.suppressed = Some(count);
+        self
+    }
+
     pub(crate) fn with_access_context(mut self, context: Option<AccessContext>) -> Self {
         if let Some(context) = context
             && matches!(self.data, EventData::Access { .. })
@@ -186,12 +203,6 @@ impl StructuredEvent {
     pub fn admission_class(&self) -> AdmissionClass {
         self.data.admission_class()
     }
-}
-
-fn valid_hex_id(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value.bytes().all(|b| b.is_ascii_hexdigit())
-        && value.bytes().any(|b| b != b'0')
 }
 
 #[cfg(test)]

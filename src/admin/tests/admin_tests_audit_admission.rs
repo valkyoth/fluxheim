@@ -160,12 +160,38 @@ fn automatic_recovery_keeps_pending_state_when_audit_is_unavailable() {
 
 #[test]
 fn completion_failure_never_claims_success_or_safe_retry() {
+    struct FlushFailure;
+    impl std::io::Write for FlushFailure {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let dispatcher = Dispatcher::new(
+        EventFormat::Json,
+        Arc::new(|_| true),
+        [
+            Box::new(std::io::sink()),
+            Box::new(std::io::sink()),
+            Box::new(FlushFailure),
+        ],
+    )
+    .unwrap();
+    assert_completion_failure(&dispatcher, false);
     let app = app();
     let dispatcher = app.audit_dispatcher.as_ref().unwrap();
+    assert_completion_failure(dispatcher, true);
+}
+
+fn assert_completion_failure(dispatcher: &Dispatcher, shutdown: bool) {
     let permit = dispatcher
         .try_reserve_audit(AuditOperation::Snapshot, ActorClass::AdminToken)
         .unwrap();
-    dispatcher.shutdown(std::time::Duration::from_millis(500));
+    if shutdown {
+        dispatcher.shutdown(std::time::Duration::from_millis(500));
+    }
     let response = super::super::operational_events::complete(
         Some(permit),
         AuditOutcome::Succeeded,

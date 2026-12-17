@@ -73,7 +73,7 @@ impl Dispatcher {
 }
 
 /// Single-use credit. Queue fullness and subsequent rate-limit exhaustion cannot
-/// steal it. This is memory reservation, not durable intent or delivery acknowledgment.
+/// steal it. Reservation alone is not a durable intent.
 #[must_use = "hold the permit across the operation and commit its outcome"]
 pub struct AuditPermit {
     sender: SyncSender<Pending>,
@@ -84,6 +84,8 @@ pub struct AuditPermit {
 }
 
 impl AuditPermit {
+    /// Wait up to 250 ms for the writer to finish and flush the outcome.
+    /// Run off async executors. Failure does not imply the mutation was undone.
     pub fn commit(mut self, outcome: AuditOutcome) -> Result<(), AuditUnavailable> {
         crate::operational::metrics::record(crate::operational::metrics::Measurement::Event(data(
             self.operation,
@@ -96,12 +98,14 @@ impl AuditPermit {
             return Err(AuditUnavailable);
         }
         let data = data(self.operation, outcome, self.actor);
+        let (delivered, receipt) = mpsc::sync_channel(1);
         let pending = Pending {
             data,
             timestamp: u64::try_from(crate::unix_time_nanos()).unwrap_or(u64::MAX),
             correlation: Default::default(),
             access_context: None,
             policy: Default::default(),
+            delivered: Some(delivered),
         };
         match self.sender.try_send(pending) {
             Ok(()) => {
@@ -110,7 +114,13 @@ impl AuditPermit {
                 increment(&c.accepted);
                 #[cfg(feature = "test-support")]
                 crate::event_test_support::capture(data);
-                Ok(())
+                // Ownership transfers at enqueue, even if acknowledgement times out.
+                receipt
+                    .recv_timeout(Duration::from_millis(250))
+                    .map_err(|_| {
+                        increment(&c.unavailable);
+                        AuditUnavailable
+                    })
             }
             Err(error) => {
                 match error {

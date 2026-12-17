@@ -208,11 +208,16 @@ not turn arbitrary third-party log text into audited, secret-free output.
 | --- | --- | --- |
 | Legacy logs | 128 outstanding records, 8 concurrent capture calls; 4096-byte message, 1024-byte target, 8192-byte encoded line | Drop/count full, busy, oversized, recursive or unavailable records; no producer-side sink wait |
 | Ordinary typed events (access/error) | 128 queue entries, at most 100 admissions per one-second window | Drop/count; access and errors share this lane |
-| Security events | Separate 128 entries and 100 admissions/window | Independent admission; still shares the file sink if configured |
-| Audit events | Separate 128 capacity including reservations and 100 admissions/window | Reserved admission for gated mutations; no durable acknowledgement |
+| Security events | Separate 128 entries and 100 admissions per reason per one-second window | One slot reserved per reason, remaining slots shared |
+| Audit events | Separate 128 capacity including reservations and 100 admissions/window | Protected mutations require a writer receipt within 250 ms |
 
-Rate admission also fails on budget-lock contention; 100 is a ceiling, not a
-delivery guarantee. Typed encoded records are capped at 8192 bytes including
+The security worker reports dropped events by reason roughly once per second
+and on drain. A record with a top-level `suppressed` count summarizes dropped
+decisions; do not count it as another decision. These counts use separate
+fixed storage, not queue slots. A blocked or failed sink can still delay or
+lose the summary. Check the lane counters even if no summary appears.
+
+Typed encoded records are capped at 8192 bytes including
 text framing/newline. Text typed events are a level/kind prefix followed by the
 same JSON model; legacy text is timestamp/level/target/message with controls
 escaped. Text mode is not a conventional combined access-log format.
@@ -320,8 +325,9 @@ Prefer rename and retain the old file until the reopen succeeds.
 - **Worker behavior:** existing bounded queues and loss counters still apply.
   A lane encountering the failed sink stops; other lanes discover failure on
   their next write. Do not treat an idle lane's worker flag as sink health.
-  Normal HTTP service remains independent of log I/O. Admin mutations continue
-  to depend on the existing audit-admission rules, not durable sink completion.
+  Normal HTTP service remains independent of log I/O. The file worker calls
+  `sync_data` on the same handle for each audit record before acknowledging it.
+  A sync error latches the file failure just like a write error.
 - **Shutdown:** stop admissions and perform the existing bounded drain. File
   handles close after the final worker releases them; status counters alone do
   not retain them. An OS write that never returns cannot be cancelled by this
@@ -446,10 +452,11 @@ and [fatal diagnostics](../../crates/fluxheim-common/src/fatal.rs).
 
 ## Assurance Boundary
 
-This is bounded best-effort logging, not a durable journal: no per-record fsync,
-integrity chain, replay spool or external acknowledgement is added. An audit
-mutation may finish before its queued outcome reaches the sink. A crash, disk
-failure or saturation can lose records. Same-identity/root attackers remain
+Protected admin mutations wait for the outcome write and flush. A timeout or
+failure returns [an uncertain result](admin.md), not a rollback. A successful
+stdout/stderr flush does not confirm storage by an external collector. No
+pre-mutation intent, integrity chain or independent journal is written. A crash
+between mutation and logging can still lose the record. Same-identity/root attackers remain
 outside the filesystem trust boundary; directory checks are not protection from
 a compromised privileged administrator. See the
 [qualification record](../evidence/observability-05.md) for tests and platform gaps.

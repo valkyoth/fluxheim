@@ -8,6 +8,13 @@ const TRACEPARENT_LEN: usize = 2 + 1 + TRACE_ID_HEX_LEN + 1 + SPAN_ID_HEX_LEN + 
 const SAMPLED_FLAG: u8 = 0x01;
 const RANDOM_ID_ATTEMPTS: usize = 8;
 
+#[cfg(any(feature = "structured-events", feature = "otlp-trace"))]
+pub(crate) fn valid_hex_id(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value.bytes().all(|b| b.is_ascii_hexdigit())
+        && value.bytes().any(|b| b != b'0')
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct TraceContext {
     trace_id: [u8; 16],

@@ -9,7 +9,7 @@ description = "Internal Fluxheim observability and trace context boundary."
 
 [features]
 default = []
-structured-events = ["dep:serde", "dep:serde_json", "dep:tokio"]
+structured-events = ["dep:serde", "dep:serde_json", "dep:tokio", "dep:sanitization"]
 test-support = ["structured-events"]
 privacy-mode = []
 metrics-secret = ["dep:fluxheim-config", "dep:sanitization", "dep:zeroize"]

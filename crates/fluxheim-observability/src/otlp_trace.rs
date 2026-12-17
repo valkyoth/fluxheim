@@ -56,24 +56,56 @@ impl TraceExporter {
 }
 
 fn bounded_span(span: &TraceSpan) -> bool {
-    let required = [
-        &span.trace_id,
-        &span.span_id,
-        &span.name,
-        &span.method,
-        &span.vhost,
-    ];
-    let optional = [
-        &span.parent_span_id,
-        &span.route,
-        &span.load_balancer_upstream_alias,
-        &span.cache_phase,
-        &span.compression_encoding,
-        &span.php_runtime,
-        &span.php_outcome,
-    ];
-    required.into_iter().all(|v| v.len() <= 256)
-        && optional.into_iter().flatten().all(|v| v.len() <= 256)
+    use crate::trace_context::valid_hex_id;
+    valid_hex_id(&span.trace_id, 32)
+        && valid_hex_id(&span.span_id, 16)
+        && span
+            .parent_span_id
+            .as_deref()
+            .is_none_or(|id| valid_hex_id(id, 16))
+        && crate::metrics_method_bucket(&span.method) == span.method
+        && (matches!(span.name.as_str(), "HTTP request" | "Upstream attempt")
+            || span.name.strip_prefix("HTTP ") == Some(span.method.as_str()))
+        && (span.vhost.is_empty() || safe_low_cardinality_name(&span.vhost))
+        && span.route.as_deref().is_none_or(safe_low_cardinality_name)
+        && span
+            .load_balancer_upstream_alias
+            .as_deref()
+            .is_none_or(safe_low_cardinality_name)
+        && span.status_code.is_none_or(|s| (100..=599).contains(&s))
+        && span.start_time_unix_nanos <= span.end_time_unix_nanos
+        && u64::try_from(span.end_time_unix_nanos).is_ok()
+        && [
+            span.cache_lookup_duration_ms,
+            span.cache_lock_wait_duration_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|v| v.is_finite() && v >= 0.0)
+        && matches!(
+            span.cache_phase.as_deref(),
+            None | Some(
+                "hit"
+                    | "miss"
+                    | "bypass"
+                    | "revalidated"
+                    | "expired"
+                    | "stale"
+                    | "stale-updating"
+                    | "peer-hit"
+            )
+        )
+        && matches!(
+            span.compression_encoding.as_deref(),
+            None | Some("gzip" | "br" | "zstd" | "identity")
+        )
+        && matches!(span.php_runtime.as_deref(), None | Some("php-fpm"))
+        && matches!(
+            span.php_outcome.as_deref(),
+            None | Some(
+                "response" | "timeout" | "error" | "cancelled" | "transport_error" | "transport_ok"
+            )
+        )
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -300,122 +332,5 @@ fn safe_low_cardinality_name(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::OtlpHttpEndpoint as HttpEndpoint;
-
-    #[test]
-    fn parses_http_otlp_endpoint() {
-        let endpoint = HttpEndpoint::parse("http://127.0.0.1:4318/v1/traces").unwrap();
-
-        assert_eq!(endpoint.host, "127.0.0.1");
-        assert_eq!(endpoint.port, 4318);
-        assert_eq!(endpoint.path, "/v1/traces");
-    }
-
-    #[test]
-    fn parses_https_otlp_endpoint() {
-        let endpoint = HttpEndpoint::parse("https://collector.example.test/v1/traces").unwrap();
-
-        assert_eq!(endpoint.host, "collector.example.test");
-        assert_eq!(endpoint.port, 443);
-        assert_eq!(endpoint.path, "/v1/traces");
-    }
-
-    #[test]
-    fn trace_payload_contains_required_otlp_fields() {
-        let payload = build_trace_payload(
-            TraceSpan {
-                client: false,
-                attempt: None,
-                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
-                span_id: "00f067aa0ba902b7".to_owned(),
-                parent_span_id: None,
-                name: "HTTP GET".to_owned(),
-                method: "GET".to_owned(),
-                vhost: "example.test".to_owned(),
-                route: Some("root".to_owned()),
-                status_code: Some(200),
-                error: false,
-                start_time_unix_nanos: 1,
-                end_time_unix_nanos: 2,
-                request_body_bytes: Some(0),
-                response_body_bytes: Some(42),
-                load_balancer_upstream_alias: Some("origin-a".to_owned()),
-                load_balancer_retries: Some(2),
-                cache_phase: Some("hit".to_owned()),
-                cache_lookup_duration_ms: Some(1.5),
-                cache_lock_wait_duration_ms: Some(0.25),
-                compression_encoding: Some("gzip".to_owned()),
-                php_runtime: Some("php-fpm".to_owned()),
-                php_outcome: Some("response".to_owned()),
-            },
-            "fluxheim",
-        );
-
-        assert!(payload.contains(r#""resourceSpans""#));
-        assert!(payload.contains(r#""traceId":"4bf92f3577b34da6a3ce929d0e0e4736""#));
-        assert!(payload.contains(r#""name":"HTTP GET""#));
-        assert!(payload.contains(r#""key":"fluxheim.vhost""#));
-        assert!(payload.contains(r#""key":"fluxheim.load_balancer.upstream""#));
-        assert!(payload.contains(r#""stringValue":"origin-a""#));
-        assert!(payload.contains(r#""key":"fluxheim.load_balancer.retries""#));
-        assert!(payload.contains(r#""key":"fluxheim.cache.phase""#));
-        assert!(payload.contains(r#""key":"fluxheim.cache.lookup.duration_ms""#));
-        assert!(payload.contains(r#""key":"fluxheim.compression.encoding""#));
-        assert!(payload.contains(r#""key":"fluxheim.cache.lock_wait.duration_ms""#));
-        assert!(payload.contains(r#""key":"fluxheim.php.runtime""#));
-        assert!(payload.contains(r#""key":"fluxheim.php.outcome""#));
-        assert!(payload.contains(r#""intValue":"200""#));
-        let decoded: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        let span = &decoded["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-        let expected: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/observability/trace-span.json"
-        ))
-        .unwrap();
-        assert_eq!(span, &expected);
-    }
-
-    #[test]
-    fn trace_payload_rejects_raw_load_balancer_upstream_attribute() {
-        let payload = build_trace_payload(
-            TraceSpan {
-                client: false,
-                attempt: None,
-                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
-                span_id: "00f067aa0ba902b7".to_owned(),
-                parent_span_id: None,
-                name: "HTTP GET".to_owned(),
-                method: "GET".to_owned(),
-                vhost: String::new(),
-                route: Some("secret-canary/path".to_owned()),
-                status_code: Some(200),
-                error: false,
-                start_time_unix_nanos: 1,
-                end_time_unix_nanos: 2,
-                request_body_bytes: None,
-                response_body_bytes: None,
-                load_balancer_upstream_alias: Some(
-                    "http://secret-canary:password@10.0.0.5:8080".to_owned(),
-                ),
-                load_balancer_retries: Some(0),
-                cache_phase: None,
-                cache_lookup_duration_ms: None,
-                cache_lock_wait_duration_ms: None,
-                compression_encoding: None,
-                php_runtime: None,
-                php_outcome: None,
-            },
-            "fluxheim",
-        );
-
-        assert!(!payload.contains("http://10.0.0.5:8080"));
-        assert!(!payload.contains("secret-canary"));
-        assert!(!payload.contains("password"));
-        assert!(!payload.contains("fluxheim.vhost"));
-        assert!(!payload.contains("fluxheim.route"));
-        assert!(!payload.contains("body.size"));
-        assert!(!payload.contains(r#""key":"fluxheim.load_balancer.upstream""#));
-        assert!(payload.contains(r#""key":"fluxheim.load_balancer.retries""#));
-    }
-}
+#[path = "otlp_trace_tests.rs"]
+mod tests;
