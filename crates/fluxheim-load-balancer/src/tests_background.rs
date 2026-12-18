@@ -180,3 +180,51 @@ fn stays_disabled_without_load_balanced_upstreams() {
     assert!(without_upstreams.is_none());
     assert!(single_upstream.is_none());
 }
+
+#[tokio::test]
+async fn dynamic_readiness_follows_first_probe() {
+    install_test_crypto_provider();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (pool, service) = UpstreamLoadBalancer::background_service_from_proxy_config(
+        "test",
+        "test",
+        None,
+        &ProxyConfig {
+            upstreams: vec![listener.local_addr().unwrap().to_string()],
+            upstream_dns_refresh_secs: Some(10),
+            upstream_dns_allow_private_backends: true,
+            load_balance: LoadBalanceConfig {
+                health_check: LoadBalanceHealthCheckConfig {
+                    enabled: true,
+                    protocol: LoadBalanceHealthCheckProtocol::Tcp,
+                    consecutive_success: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pool.runtime_stats().ready_backend_count, 0);
+    let (stop, shutdown) = watch::channel(false);
+    let (tx, mut rx) = watch::channel(0);
+    let task = tokio::spawn(async move {
+        service
+            .start(
+                crate::background::FluxShutdown::new(shutdown),
+                crate::background::FluxBackgroundReady::new(move || {
+                    tx.send_replace(pool.runtime_stats().ready_backend_count);
+                }),
+            )
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(3), rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*rx.borrow(), 1);
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}

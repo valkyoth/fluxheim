@@ -393,7 +393,7 @@ async fn run_native_runtime_async(
         &server_plan,
         native_router_reloader,
         #[cfg(feature = "load-balancer")]
-        native_load_balancer_admin_pools,
+        native_load_balancer_admin_pools.clone(),
     )
     .await?;
     if let Some(admin_runtime) = &mut admin_runtime
@@ -465,6 +465,12 @@ async fn run_native_runtime_async(
         drain_timeout.as_secs()
     );
     let result = runtime_tasks.drain(drain_timeout).await;
+    // Include static pools without background services and changes made
+    // by requests that completed after the health workers stopped.
+    #[cfg(feature = "load-balancer")]
+    for pool in native_load_balancer_admin_pools {
+        pool.load_balancer.flush_after_shutdown().await;
+    }
     #[cfg(any(feature = "metrics-otlp", feature = "otel-otlp"))]
     let _ = tokio::task::spawn_blocking(fluxheim_observability::shutdown_exports).await;
     result

@@ -389,8 +389,9 @@ impl FluxLoadBalancerRuntime {
                 next_update = checked_next_wake(now, self.update_frequency.unwrap_or(NEVER));
             }
 
-            ready.notify_ready();
-
+            if self.update_frequency.is_none() {
+                ready.notify_ready();
+            }
             if next_health_check <= now {
                 tokio::select! {
                     biased;
@@ -401,6 +402,9 @@ impl FluxLoadBalancerRuntime {
                     checked_next_wake(now, self.health_check_frequency.unwrap_or(NEVER));
             }
 
+            if self.update_frequency.is_some() {
+                ready.notify_ready();
+            }
             if self.update_frequency.is_none() && self.health_check_frequency.is_none() {
                 return;
             }

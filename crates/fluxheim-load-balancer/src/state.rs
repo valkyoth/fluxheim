@@ -16,13 +16,14 @@ use super::selection_hash::fnv1a64_with_seed;
 
 #[derive(Debug)]
 pub struct LoadBalancedConnectionPermit {
-    counter: Arc<AtomicUsize>,
+    counter: Arc<BackendCapacity>,
     available: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for LoadBalancedConnectionPermit {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
+        self.counter.active.fetch_sub(1, Ordering::AcqRel);
+        self.counter.available.notify_one();
         self.available.notify_one();
     }
 }
@@ -359,16 +360,67 @@ impl SlowStartState {
     }
 }
 
+#[derive(Debug, Default)]
+struct BackendCapacity {
+    active: AtomicUsize,
+    available: Arc<tokio::sync::Notify>,
+}
+
+type CapacityWait = std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>;
+
 #[derive(Default)]
 pub(super) struct BackendConnectionCounters {
     pub(super) available: Arc<tokio::sync::Notify>,
     pub(super) retry_leader: tokio::sync::Mutex<()>,
-    counters: Mutex<std::collections::HashMap<u64, Arc<AtomicUsize>>>,
+    counters: Arc<Mutex<std::collections::HashMap<u64, Arc<BackendCapacity>>>>,
+    waits: Option<Mutex<std::collections::HashMap<u64, CapacityWait>>>,
 }
 
 impl BackendConnectionCounters {
+    // Each queued attempt shares the real counters but owns its subscriptions.
+    // Register before reading capacity, including the final permit CAS race.
+    pub(super) fn watching(&self) -> Self {
+        Self {
+            counters: self.counters.clone(),
+            available: self.available.clone(),
+            waits: Some(Mutex::default()),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn into_waits(self) -> Vec<CapacityWait> {
+        self.waits
+            .map(|w| {
+                w.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .into_values()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn watch(&self, backend: &impl BackendIdentity, counter: &BackendCapacity) {
+        if let Some(waits) = &self.waits {
+            waits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(backend_key(backend))
+                .or_insert_with(|| {
+                    let mut wait = Box::pin(counter.available.clone().notified_owned());
+                    wait.as_mut().enable();
+                    wait
+                });
+        }
+    }
+
+    pub(super) fn has_capacity(&self, backend: &impl BackendIdentity, limit: usize) -> bool {
+        let counter = self.counter(backend);
+        self.watch(backend, &counter);
+        counter.active.load(Ordering::Acquire) < limit
+    }
+
     pub(super) fn count(&self, backend: &impl BackendIdentity) -> usize {
-        self.counter(backend).load(Ordering::Acquire)
+        self.counter(backend).active.load(Ordering::Acquire)
     }
 
     pub(super) fn count_existing(&self, backend: &impl BackendIdentity) -> usize {
@@ -376,7 +428,7 @@ impl BackendConnectionCounters {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&backend_key(backend))
-            .map(|counter| counter.load(Ordering::Acquire))
+            .map(|counter| counter.active.load(Ordering::Acquire))
             .unwrap_or(0)
     }
 
@@ -386,14 +438,21 @@ impl BackendConnectionCounters {
         max_in_flight: Option<usize>,
     ) -> Option<LoadBalancedConnectionPermit> {
         let counter = self.counter(backend);
-        let mut current = counter.load(Ordering::Acquire);
+        if max_in_flight.is_some() {
+            self.watch(backend, &counter);
+        }
+        let mut current = counter.active.load(Ordering::Acquire);
         loop {
             if max_in_flight.is_some_and(|limit| current >= limit) {
                 return None;
             }
             let next = current.checked_add(1)?;
-            match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
-            {
+            match counter.active.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => {
                     return Some(LoadBalancedConnectionPermit {
                         counter,
@@ -405,22 +464,21 @@ impl BackendConnectionCounters {
         }
     }
 
-    fn counter(&self, backend: &impl BackendIdentity) -> Arc<AtomicUsize> {
+    fn counter(&self, backend: &impl BackendIdentity) -> Arc<BackendCapacity> {
         let mut counters = self
             .counters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        counters
-            .entry(backend_key(backend))
-            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
-            .clone()
+        counters.entry(backend_key(backend)).or_default().clone()
     }
 
     pub(super) fn prune_stale(&self, live_keys: &std::collections::HashSet<u64>) {
         self.counters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|key, counter| live_keys.contains(key) || counter.load(Ordering::Acquire) > 0);
+            .retain(|key, counter| {
+                live_keys.contains(key) || counter.active.load(Ordering::Acquire) > 0
+            });
     }
 }
 

@@ -240,6 +240,14 @@ pub(super) fn background_maglev_service_for(
 }
 
 fn configured_backends(config: &ProxyConfig) -> FluxResult<FluxBackendSet> {
+    if config.upstreams.len() > fluxheim_config::config_proxy::MAX_PROXY_UPSTREAMS
+        || (!config.upstream_weights.is_empty()
+            && config.upstream_weights.len() != config.upstreams.len())
+    {
+        return Err(FluxError::InvalidInput(
+            "invalid static upstream count or weight count",
+        ));
+    }
     let mut backends = FluxBackendSet::default();
     for (index, upstream) in config.upstreams.iter().enumerate() {
         let weight = config.upstream_weights.get(index).copied().unwrap_or(1);

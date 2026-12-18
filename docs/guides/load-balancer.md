@@ -206,8 +206,10 @@ The MySQL monitor reads the greeting without completing authentication.
 Repeated probes may count toward `max_connect_errors` and block the proxy
 host. Prefer a credentialed readiness command or a separate readiness endpoint
 when host blocking is enabled. Check the database host cache before restoring
-traffic. Exec probes should run in the foreground: cancellation stops the child
-and, on Unix, its process group, not descendants that detach from it.
+traffic. Run exec probes in the foreground. Fluxheim terminates the probe's
+Unix process group or Windows Job Object on success, failure, timeout and
+cancellation. Unix descendants that detach from the group are outside this
+cleanup boundary.
 
 The Redis/MySQL/PostgreSQL monitors currently reject `upstream_tls = true`;
 their probes are not TLS-enabled database clients.
@@ -350,7 +352,8 @@ the ramp when otherwise no member is available.
 
 Queueing is disabled by default. Set **both** `max_waiting` and `timeout_ms` to
 positive values to wait briefly when no member can be selected. The queue is
-bounded per pool. Releasing a backend permit wakes one waiter. One waiter at a
+bounded per pool. A permit release can wake both a waiter restricted to that
+member and a general pool waiter. Both must reacquire capacity. One waiter at a
 time also checks for health changes at `retry_interval_ms`. The queue does not
 reserve a backend permit while waiting, guarantee FIFO fairness, or replace
 application capacity planning. If admission/waiting fails, the first selection
@@ -491,8 +494,9 @@ ttl_secs = 300
 table_max_entries = 4096
 ```
 
-- `source-ip`: groups IPv6 clients by /64 and treats IPv4-mapped addresses
-  like IPv4. Clients behind NAT or on a shared prefix can share one key.
+- `source-ip`: uses the complete address, treating IPv4-mapped addresses
+  like IPv4. Clients sharing one NAT address can still share a key. IPv6
+  clients previously grouped by /64 get new assignments on upgrade.
 - `header`: change mode to `"header"` and add `header = "x-session"`.
 - `cookie`: change mode to `"cookie"` and add `cookie = "session"`; the
   application must already provide the request cookie.
@@ -503,6 +507,13 @@ table_max_entries = 4096
 Remove the previous mode's `header`/`cookie` fields when switching. Missing or
 unusable keys fall back to normal selection. Table entries are not authenticated
 user sessions; `least-sessions` measures these routing entries only.
+
+The first request creates a provisional mapping. Reusing the key protects it
+from one-off traffic without extending its TTL. A full table reclaims expired
+entries first, then the earliest-expiring provisional entry. At least one slot
+stays available for provisional entries, so a one-slot table has no protected
+tier. Returning clients can still displace each other. Size the table for the
+expected number of active sessions.
 
 Managed cookies default to Secure, HttpOnly and SameSite=Lax. Use HTTPS in a
 browser; the loopback HTTP demo is not a browser cookie deployment recipe.
@@ -579,7 +590,10 @@ backend-set edits are for static mutable pools, not discovery or static-ring
 pools. They are not written back to the TOML file. With active health enabled,
 new runtime members and discovered members (including the initial discovery)
 must pass the configured success threshold before receiving traffic. Statically
-configured members retain their startup behavior.
+configured members retain their startup behavior. Dynamic pools with active
+checks run the first probe round before reporting startup readiness. Readiness
+does not guarantee a healthy member: failures and higher success thresholds can
+still require additional rounds.
 
 To allow administrators to add or retarget members to private or loopback
 addresses, opt in only for pools where the control operator may select those
@@ -606,9 +620,21 @@ prevents pool construction. Do not use shared writable temporary directories.
 
 Version 2 stores keyed digests, not raw IPs, cookies or headers. Version 1
 administrative overrides are imported, but old affinity rows are discarded.
-Retire legacy copies and backups containing raw values. Request-driven writes
-are coalesced at one-second intervals; a sudden stop can lose recent mappings.
-Only the 65,536 latest-expiring entries are considered for each checkpoint.
+Retire legacy copies and backups containing raw values. New checkpoints encode
+digests as unpadded base64url and still read earlier version 2 byte arrays.
+The writer batches request-driven changes for 30 seconds by default. To trade
+more disk writes for a shorter recovery gap, set a shorter interval:
+
+```toml
+[proxy.load_balance]
+runtime_state_file = "/var/lib/fluxheim/load-balancer/app.json"
+checkpoint_secs = 10 # 5-3600 seconds
+```
+
+Admin changes wake the writer early. Success confirms an in-memory change,
+not a completed disk write. A sudden stop can lose pending changes. Checkpoints
+consider up to 65,536 entries, returning sessions first, then provisional
+entries, latest expiry first within each group.
 Counts may briefly include expired entries while bounded cleanup catches up.
 Do not treat affinity as authentication. Fluxheim sanitizes its owned secret
 buffers; HTTP-library header copies and provider-owned key schedules have

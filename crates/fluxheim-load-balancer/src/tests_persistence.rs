@@ -133,6 +133,15 @@ fn managed_cookie_persistence_reuses_selected_backend() {
         Some(LoadBalancerPersistenceOutcome::Hit)
     );
     assert!(third.managed_affinity_cookie().is_none());
+    for _ in 0..100 {
+        balancer.select(&request(), None).unwrap();
+    }
+    let returning = balancer.select(&persisted_request, None).unwrap();
+    assert_eq!(
+        returning.persistence_outcome(),
+        Some(LoadBalancerPersistenceOutcome::Hit)
+    );
+    assert_eq!(backend_key(&returning.backend), first_backend);
 }
 
 #[test]

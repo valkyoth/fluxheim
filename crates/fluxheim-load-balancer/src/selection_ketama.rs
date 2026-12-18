@@ -7,6 +7,7 @@ use fluxheim_common::{FluxError, FluxResult};
 use super::backend::BackendIdentity;
 
 const NGINX_KETAMA_POINT_MULTIPLE: usize = 160;
+const MAX_POINTS: usize = (u16::MAX as usize) * NGINX_KETAMA_POINT_MULTIPLE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct NginxKetamaPoint {
@@ -25,8 +26,20 @@ impl NginxKetamaTable {
         I: IntoIterator<Item = &'a B>,
         B: BackendIdentity + 'a,
     {
-        let mut points = Vec::new();
+        let mut members = Vec::new();
+        let mut total = 0usize;
         for backend in backends {
+            let weight = backend.weight();
+            if !(1..=crate::MAX_RUNTIME_BACKEND_WEIGHT).contains(&weight) {
+                return Err(FluxError::InvalidInput("invalid Ketama backend weight"));
+            }
+            let count = weight
+                .checked_mul(NGINX_KETAMA_POINT_MULTIPLE)
+                .ok_or(FluxError::InvalidInput("Ketama point overflow"))?;
+            total = total
+                .checked_add(count)
+                .filter(|n| *n <= MAX_POINTS)
+                .ok_or(FluxError::InvalidInput("Ketama point limit exceeded"))?;
             let authority = backend.authority();
             let address = authority.parse::<SocketAddr>().map_err(|error| {
                 FluxError::io(
@@ -34,7 +47,14 @@ impl NginxKetamaTable {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, error),
                 )
             })?;
-            push_nginx_ketama_points(&mut points, address, backend.key(), backend.weight());
+            members.push((address, backend.key(), count));
+        }
+        let mut points = Vec::new();
+        points
+            .try_reserve_exact(total)
+            .map_err(|_| FluxError::InvalidInput("Ketama ring allocation failed"))?;
+        for (address, key, count) in members {
+            push_nginx_ketama_points(&mut points, address, key, count);
         }
         if points.is_empty() {
             return Err(FluxError::InvalidInput(
@@ -65,7 +85,10 @@ impl NginxKetamaTable {
             Err(index) if index == self.points.len() => 0,
             Err(index) => index,
         };
-        let limit = max_iterations.max(1).min(self.points.len());
+        let limit = max_iterations
+            .max(1)
+            .min(self.points.len())
+            .min(fluxheim_config::config_proxy::MAX_PROXY_UPSTREAMS);
         let mut keys = Vec::new();
         let mut seen = HashSet::with_capacity(limit);
         for offset in 0..self.points.len() {
@@ -85,7 +108,7 @@ fn push_nginx_ketama_points(
     points: &mut Vec<NginxKetamaPoint>,
     address: SocketAddr,
     backend_key: u64,
-    weight: usize,
+    point_count: usize,
 ) {
     let mut base = Vec::new();
     base.extend_from_slice(address.ip().to_string().as_bytes());
@@ -93,7 +116,6 @@ fn push_nginx_ketama_points(
     base.extend_from_slice(address.port().to_string().as_bytes());
 
     let mut previous_hash = 0u32;
-    let point_count = weight.max(1).saturating_mul(NGINX_KETAMA_POINT_MULTIPLE);
     for _ in 0..point_count {
         let mut hasher = Crc32Hasher::new();
         hasher.update(&base);
@@ -102,4 +124,14 @@ fn push_nginx_ketama_points(
         points.push(NginxKetamaPoint { hash, backend_key });
         previous_hash = hash;
     }
+}
+
+#[test]
+fn ring_rejects_invalid_or_excessive_weights_before_allocating_points() {
+    let mut backend = crate::backend::FluxBackend::new_with_weight("127.0.0.1:80", 1000).unwrap();
+    assert!(NginxKetamaTable::from_backend_identities(std::iter::repeat_n(&backend, 66)).is_err());
+    backend.weight = usize::MAX;
+    assert!(NginxKetamaTable::from_backend_identities([&backend]).is_err());
+    backend.weight = 0;
+    assert!(NginxKetamaTable::from_backend_identities([&backend]).is_err());
 }

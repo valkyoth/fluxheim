@@ -3,7 +3,7 @@ use std::time::Instant;
 
 pub(super) type Key = [u8; 32];
 const MAINTENANCE_BATCH: usize = 32;
-// Even worst-case decimal JSON byte arrays leave room for all policy overrides.
+// Bound time spent copying rows and leave space for policy overrides.
 pub(super) const CHECKPOINT_ROWS: usize = 65536;
 
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +15,9 @@ pub(super) struct Entry {
 #[derive(Default, Debug)]
 pub(super) struct Table {
     entries: HashMap<Key, Entry>,
-    expiry: BTreeSet<(Instant, Key)>,
+    protected_limit: usize,
+    confirmed: BTreeSet<(Instant, Key)>,
+    probation: BTreeSet<(Instant, Key)>,
     by_backend: HashMap<u64, BTreeSet<Key>>,
 }
 
@@ -26,7 +28,8 @@ impl Table {
 
     fn remove(&mut self, key: &Key) {
         if let Some(old) = self.entries.remove(key) {
-            self.expiry.remove(&(old.expires_at, *key));
+            self.confirmed.remove(&(old.expires_at, *key));
+            self.probation.remove(&(old.expires_at, *key));
             if let Some(bucket) = self.by_backend.get_mut(&old.backend_key) {
                 bucket.remove(key);
                 if bucket.is_empty() {
@@ -39,6 +42,17 @@ impl Table {
     pub(super) fn lookup(&mut self, key: &Key, now: Instant) -> Option<u64> {
         let entry = self.entries.get(key)?;
         if entry.expires_at > now {
+            // A second observation protects a session from one-hit churn.
+            // Reserve a probation slot even when all clients return.
+            let row = (entry.expires_at, *key);
+            if self.protected_limit > 0 && self.probation.remove(&row) {
+                if self.confirmed.len() >= self.protected_limit
+                    && let Some(old) = self.confirmed.pop_first()
+                {
+                    self.probation.insert(old);
+                }
+                self.confirmed.insert(row);
+            }
             return Some(entry.backend_key);
         }
         self.remove(key);
@@ -49,26 +63,45 @@ impl Table {
         if capacity == 0 {
             return false;
         }
+        self.protected_limit = capacity.saturating_sub(1);
         let fresh = !self.entries.contains_key(&key);
         if !fresh {
             self.remove(&key);
-        } else if self.len() >= capacity
-            && let Some((_, old)) = self.expiry.first().copied()
-        {
+        } else if self.len() >= capacity {
+            let victim = self
+                .earliest()
+                .filter(|(expiry, _)| *expiry <= Instant::now())
+                .or_else(|| self.probation.first().copied());
+            let Some((_, old)) = victim else {
+                return false;
+            };
             self.remove(&old);
         }
-        self.expiry.insert((entry.expires_at, key));
+        self.probation.insert((entry.expires_at, key));
+
         self.by_backend
             .entry(entry.backend_key)
             .or_default()
             .insert(key);
         self.entries.insert(key, entry);
+        if !fresh {
+            self.lookup(&key, Instant::now());
+        }
         fresh
+    }
+
+    fn earliest(&self) -> Option<(Instant, Key)> {
+        self.confirmed
+            .first()
+            .into_iter()
+            .chain(self.probation.first())
+            .min()
+            .copied()
     }
 
     fn expire(&mut self, now: Instant) {
         for _ in 0..MAINTENANCE_BATCH {
-            let Some(&(expiry, key)) = self.expiry.first() else {
+            let Some((expiry, key)) = self.earliest() else {
                 break;
             };
             if expiry > now {
@@ -103,13 +136,23 @@ impl Table {
         }
     }
 
-    pub(super) fn recent(&self, now: Instant) -> impl Iterator<Item = (&Key, &Entry)> {
-        self.expiry
+    pub(super) fn recent(&self, now: Instant) -> impl Iterator<Item = (Key, Entry, bool)> {
+        self.confirmed
             .iter()
             .rev()
-            .take(CHECKPOINT_ROWS)
             .take_while(move |(deadline, _)| *deadline > now)
-            .filter_map(|(_, key)| self.entries.get(key).map(|entry| (key, entry)))
+            .map(|(_, key)| (key, true))
+            .chain(
+                self.probation
+                    .iter()
+                    .rev()
+                    .take_while(move |(deadline, _)| *deadline > now)
+                    .map(|(_, key)| (key, false)),
+            )
+            .take(CHECKPOINT_ROWS)
+            .filter_map(|(key, confirmed)| {
+                self.entries.get(key).map(|entry| (*key, *entry, confirmed))
+            })
     }
 }
 
@@ -127,11 +170,39 @@ fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
     table.insert([3; 32], entry(3, 40), 2);
     assert_eq!(table.lookup(&[2; 32], now), None);
     assert_eq!(table.counts(None), (2, HashMap::from([(2, 1), (3, 1)])));
-    assert_eq!(table.expiry.len(), 2);
+    assert_eq!(table.probation.len() + table.confirmed.len(), 2);
     for id in 4..70 {
         table.insert([id; 32], entry(3, 10), 100);
     }
     table.expire(entry(1, 60).expires_at);
     assert_eq!(table.len(), 68 - MAINTENANCE_BATCH);
-    assert_eq!(table.expiry.len(), table.len());
+    assert_eq!(table.probation.len() + table.confirmed.len(), table.len());
+}
+
+#[test]
+fn returning_sessions_survive_churn_but_still_expire() {
+    let now = Instant::now();
+    let mut table = Table::default();
+    for id in 1..=100 {
+        table.insert(
+            [id; 32],
+            Entry {
+                backend_key: id.into(),
+                expires_at: now + std::time::Duration::from_secs(id.into()),
+            },
+            3,
+        );
+        if id <= 2 {
+            assert_eq!(table.lookup(&[id; 32], now), Some(id.into()));
+        }
+    }
+    assert_eq!(table.len(), 3);
+    assert_eq!(table.lookup(&[1; 32], now), Some(1));
+    assert_eq!(table.lookup(&[2; 32], now), Some(2));
+    assert_eq!(
+        table.lookup(&[1; 32], now + std::time::Duration::from_secs(1)),
+        None
+    );
+    table.expire(now + std::time::Duration::from_secs(101));
+    assert_eq!(table.counts(None), (0, HashMap::new()));
 }

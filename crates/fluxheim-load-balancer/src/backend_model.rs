@@ -29,6 +29,11 @@ impl FluxBackend {
     }
 
     pub(super) fn new_with_weight(authority: &str, weight: usize) -> FluxResult<Self> {
+        if !(1..=crate::MAX_RUNTIME_BACKEND_WEIGHT).contains(&weight) {
+            return Err(FluxError::InvalidInput(
+                "backend weight must be between 1 and 1000",
+            ));
+        }
         let address = authority.parse::<SocketAddr>().map_err(|error| {
             FluxError::io(
                 "load-balancer backend authority is not a socket address",
@@ -97,6 +102,14 @@ impl FluxBackendSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_weight_bounds_are_checked_before_construction() {
+        for weight in [0, 1001, usize::MAX] {
+            assert!(FluxBackend::new_with_weight("127.0.0.1:80", weight).is_err());
+        }
+        assert!(FluxBackend::new_with_weight("127.0.0.1:80", 1000).is_ok());
+    }
 
     #[test]
     fn flux_backend_preserves_authority_weight_and_key() {

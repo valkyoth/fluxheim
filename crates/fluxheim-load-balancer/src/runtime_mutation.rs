@@ -71,7 +71,7 @@ impl UpstreamLoadBalancer {
                 slow_start.reset_at(key, Instant::now());
             }
         }
-        self.save_runtime_state_if_configured("member_state");
+        self.schedule_admin_checkpoint("member_state");
         Ok(LoadBalancerRuntimeBackendMutation {
             member: member.to_owned(),
             state,
@@ -111,7 +111,7 @@ impl UpstreamLoadBalancer {
                 "load balancer runtime override table is full",
             ));
         }
-        self.save_runtime_state_if_configured("member_weight");
+        self.schedule_admin_checkpoint("member_weight");
         Ok(LoadBalancerRuntimeBackendWeightMutation {
             member: member.to_owned(),
             configured_weight: backend.weight,
@@ -141,7 +141,7 @@ impl UpstreamLoadBalancer {
         let key = backend_key(&backend);
         self.validate_member_change(None, &backend, None)?;
         let backend_count = self.inner.add_runtime_backend(backend.clone())?;
-        self.save_runtime_state_if_configured_in_background("member_add");
+        self.schedule_admin_checkpoint("member_add");
         Ok(LoadBalancerRuntimeBackendSetMutation {
             member: backend.addr.to_string(),
             operation: LoadBalancerRuntimeBackendSetOperation::Added,
@@ -193,7 +193,7 @@ impl UpstreamLoadBalancer {
         }
         self.clear_removed_backend_state(key);
         self.prune_stale_backend_state();
-        self.save_runtime_state_if_configured_in_background("member_remove");
+        self.schedule_admin_checkpoint("member_remove");
         Ok(LoadBalancerRuntimeBackendSetMutation {
             member: backend.addr.to_string(),
             operation: LoadBalancerRuntimeBackendSetOperation::Removed,
@@ -273,7 +273,7 @@ impl UpstreamLoadBalancer {
             self.clear_removed_backend_state(current_key);
         }
         self.prune_stale_backend_state();
-        self.save_runtime_state_if_configured_in_background("member_update");
+        self.schedule_admin_checkpoint("member_update");
         Ok(LoadBalancerRuntimeBackendSetMutation {
             member: current.addr.to_string(),
             operation: LoadBalancerRuntimeBackendSetOperation::Updated,
@@ -298,7 +298,7 @@ impl UpstreamLoadBalancer {
             .as_ref()
             .map_or(0, |persistence| persistence.clear());
         if cleared > 0 {
-            self.save_runtime_state_if_configured("persistence_clear");
+            self.schedule_admin_checkpoint("persistence_clear");
         }
         cleared
     }

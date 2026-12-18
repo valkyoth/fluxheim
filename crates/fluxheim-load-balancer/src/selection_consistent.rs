@@ -184,10 +184,12 @@ fn consistent_hash_candidates(
 fn consistent_backend_score(key: u64, backend_key: u64, weight: usize) -> f64 {
     // Weighted rendezvous: one exponential sample per backend, independent
     // of weight. SplitMix64 finalization and a midpoint keep U strictly in (0,1).
-    let mut hash = key ^ backend_key;
-    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    hash ^= hash >> 31;
+    fn mix(mut hash: u64) -> u64 {
+        hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        hash ^ (hash >> 31)
+    }
+    let hash = mix(key ^ mix(backend_key));
     let u = ((hash >> 12) as f64 + 0.5) / (1_u64 << 52) as f64;
     weight.max(1) as f64 / -u.ln()
 }

@@ -79,6 +79,7 @@ These fields belong to `[proxy.load_balance]`:
 | `all_down_status` | `502` | HTTP 500-599 returned when first selection cannot obtain a member |
 | `bounded_load_factor_per_mille` | `1250` | 1000-10000; a nondefault value requires bounded-load consistent selection |
 | `runtime_state_file` | Omitted | Protected local state file; supported overrides/persistence only, not backend-set edits or managed-cookie signing keys |
+| `checkpoint_secs` | `30` | 5-3600 seconds to batch affinity changes when a state file is configured; admin changes wake the writer early |
 | `runtime_allow_private_backends` | `false` | Allow adding or retargeting runtime members to restricted addresses, including private and loopback IPs |
 
 | Canonical selector(s) | Aliases / requirements |
@@ -231,7 +232,7 @@ Fields under `[proxy.load_balance.persistence]`; see the
 | Field | Default | Meaning and constraints |
 | --- | --- | --- |
 | `enabled` | `false` | Enable local affinity table; unavailable with privacy-mode |
-| `mode` | `"source-ip"` | `source-ip`, `header`, `cookie`, `managed-cookie` |
+| `mode` | `"source-ip"` | `source-ip` (full canonical IP), `header`, `cookie`, `managed-cookie` |
 | `header` | Omitted | Required valid header name for `header` mode only |
 | `cookie` | Omitted | Required valid cookie-name token for `cookie`/`managed-cookie` only |
 | `ttl_secs` | `300` | 1-86400; local entry lifetime |

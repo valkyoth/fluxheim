@@ -131,10 +131,28 @@ fn runtime_state_file_restores_configured_balancer_state() {
         .unwrap();
     assert_eq!(first.backend.addr.to_string(), "127.0.0.1:3000");
     drop(first);
-    balancer
-        .set_runtime_backend_state("127.0.0.1:3001", LoadBalancerRuntimeBackendState::Disabled)
-        .unwrap();
-    assert!(state_file.exists());
+    // Admin mutations must return even while another writer owns the disk lock.
+    let guard = balancer.runtime_state_save_lock.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pool = balancer.clone();
+    let worker = std::thread::spawn(move || {
+        pool.set_runtime_backend_state("127.0.0.1:3001", LoadBalancerRuntimeBackendState::Disabled)
+            .unwrap();
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    worker.join().unwrap();
+    assert!(!state_file.exists());
+    drop(guard);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !state_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "admin checkpoint did not wake the writer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(balancer.runtime_state_save_lock.lock().unwrap());
 
     let restored = UpstreamLoadBalancer::from_proxy_config(&config)
         .unwrap()
@@ -179,6 +197,8 @@ async fn affinity_burst_flushes_on_shutdown_without_plaintext() {
         pool.select(&request(), Some(Ipv4Addr::new(192, 0, 2, i).into()))
             .unwrap();
     }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(!path.exists());
     pool.flush_after_shutdown().await;
     let snapshot = super::state_file::load_runtime_state_file(&path)
         .unwrap()

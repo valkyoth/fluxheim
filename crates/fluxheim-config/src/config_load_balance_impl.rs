@@ -46,6 +46,9 @@ impl LoadBalanceConfig {
         if let Some(allow) = fragment.runtime_allow_private_backends {
             self.runtime_allow_private_backends = allow;
         }
+        if let Some(secs) = fragment.checkpoint_secs {
+            self.checkpoint_secs = secs;
+        }
         if let Some(path) = fragment.runtime_state_file {
             self.runtime_state_file = Some(path);
         }
@@ -116,6 +119,11 @@ impl LoadBalanceConfig {
             });
         }
 
+        if !(5..=3600).contains(&self.checkpoint_secs) {
+            return Err(ConfigError::InvalidLoadBalanceSelection {
+                reason: "proxy.load_balance.checkpoint_secs must be between 5 and 3600",
+            });
+        }
         self.health_check.validate()?;
         self.passive_health.validate()?;
         self.slow_start.validate()?;

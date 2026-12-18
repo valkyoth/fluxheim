@@ -100,7 +100,7 @@ impl BackendSelectionPolicy {
             && self
                 .max_in_flight
                 .get(&key)
-                .is_none_or(|limit| counters.count(backend) < *limit)
+                .is_none_or(|limit| counters.has_capacity(backend, *limit))
     }
 
     pub(super) fn priority_groups(&self) -> &[u16] {

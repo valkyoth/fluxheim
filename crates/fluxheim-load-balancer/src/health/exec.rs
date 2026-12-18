@@ -41,24 +41,27 @@ impl FluxHealthCheck for FluxExecHealthCheck {
             .stderr(Stdio::null());
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(not(windows))]
         let mut child = command
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| FluxError::io("spawn exec health check command", error))?;
+        #[cfg(windows)]
+        let mut child = {
+            use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+            CommandWrap::from(command)
+                .wrap(KillOnDrop)
+                .wrap(JobObject)
+                .spawn()
+                .map_err(|error| FluxError::io("spawn exec health check job", error))?
+        };
+        #[cfg(windows)]
+        // Wait for the leader only. Dropping the outer job closes it on every exit.
+        let result = tokio::time::timeout(self.timeout, child.inner_mut().wait()).await;
         #[cfg(unix)]
-        let mut group = ProbeGroup(
-            child
-                .id()
-                .and_then(|id| rustix::process::Pid::from_raw(id as i32)),
-        );
+        let result = tokio::time::timeout(self.timeout, wait_group(&mut child)).await;
+        #[cfg(not(any(windows, unix)))]
         let result = tokio::time::timeout(self.timeout, child.wait()).await;
-        // Never signal a PID after reaping the leader.
-        #[cfg(unix)]
-        if result.is_ok() {
-            group.0 = None;
-        } else {
-            drop(group);
-        }
         match result {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(status)) => Err(FluxError::io(
@@ -70,6 +73,7 @@ impl FluxHealthCheck for FluxExecHealthCheck {
             )),
             Ok(Err(error)) => Err(FluxError::io("wait for exec health check command", error)),
             Err(_) => {
+                #[cfg(not(windows))]
                 let _ = child.kill().await;
                 Err(FluxError::timeout(
                     "exec health check timed out",
@@ -94,6 +98,36 @@ impl FluxHealthCheck for FluxExecHealthCheck {
 
 #[cfg(unix)]
 struct ProbeGroup(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+async fn wait_group(child: &mut tokio::process::Child) -> io::Result<std::process::ExitStatus> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let pid = child
+        .id()
+        .and_then(|id| Pid::from_raw(id as i32))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let mut group = ProbeGroup(Some(pid));
+    // Keep the leader waitable until the group is signalled. Reaping first
+    // would allow an unrelated process to reuse its process-group ID.
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(_)) => break,
+            Ok(None) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => {
+                if error == rustix::io::Errno::CHILD {
+                    group.0 = None;
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    drop(group);
+    child.wait().await
+}
 
 #[cfg(unix)]
 impl Drop for ProbeGroup {

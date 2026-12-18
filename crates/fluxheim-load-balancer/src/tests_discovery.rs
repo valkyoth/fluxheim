@@ -200,3 +200,17 @@ fn builds_round_robin_from_dns_refreshed_proxy_upstreams() {
     assert_eq!(stats.ready_backend_count, 0);
     assert!(balancer.select(&request(), None).is_none());
 }
+
+#[test]
+fn rejects_invalid_static_weights_without_config_validation() {
+    for weights in [vec![1], vec![0, 1], vec![1001, 1], vec![usize::MAX, 1]] {
+        assert!(
+            UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
+                upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+                upstream_weights: weights,
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+}

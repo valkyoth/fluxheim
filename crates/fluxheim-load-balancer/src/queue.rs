@@ -65,16 +65,28 @@ impl UpstreamLoadBalancer {
         let deadline = queued_at + Duration::from_millis(self.queue_policy.timeout_ms);
         loop {
             // Register before checking capacity to avoid losing releases.
-            let available = self.counters.available.notified();
-            tokio::pin!(available);
+            let mut available = Box::pin(self.counters.available.notified());
             available.as_mut().enable();
-            if let Some(selected) = self.select(request, client_ip) {
+            let counters = self.counters.watching();
+            if let Some(selected) = self.select_using(request, client_ip, &counters) {
                 return LoadBalancerSelectionResult {
                     selected: Some(selected),
                     queue_outcome: Some(LoadBalancerQueueOutcome::Waited),
                     queue_wait: Some(queued_at.elapsed()),
                 };
             }
+            // A restricted candidate set must not consume the pool wake
+            // intended for another backend. Unrestricted waiters share one queue.
+            let waits = counters.into_waits();
+            let capacity = async {
+                if waits.is_empty() || waits.len() == self.inner.backend_count() {
+                    drop(waits);
+                    available.await;
+                } else {
+                    drop(available);
+                    futures::future::select_all(waits).await;
+                }
+            };
             // Only one waiter per pool polls for changes without a permit
             // release (e.g. active-health recovery). Cancellation hands off.
             let retry = async {
@@ -85,7 +97,7 @@ impl UpstreamLoadBalancer {
                 .await;
             };
             let wake = async {
-                tokio::select! { _ = available => (), _ = retry => () }
+                tokio::select! { _ = capacity => (), _ = retry => () }
             };
             if tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), wake)
                 .await

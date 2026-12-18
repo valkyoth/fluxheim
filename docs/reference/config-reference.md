@@ -632,7 +632,8 @@ when slow-start is configured. `normal` clears only runtime overrides; static
 changes. Runtime member state is in-memory unless
 `proxy.load_balance.runtime_state_file` is configured for that pool. Mutation
 responses include `"persistent": true` when the pool has a local runtime state
-file and `"persistent": false` otherwise. The response also includes
+file and `"persistent": false` otherwise. This reports configuration, not
+confirmation of a completed disk write. The response also includes
 `scope = "vhost"` or `"route"` so operators can audit which pool was changed.
 In `privacy-mode`, member mutation responses and structured mutation logs omit
 backend addresses just like status output. Member fields use configured aliases
@@ -2312,8 +2313,9 @@ Stored backends are reused while they remain ready, not
 drained/disabled/forced-down, not passively ejected, and below their in-flight
 cap. If the stored backend is no longer selectable, Fluxheim falls back to the
 normal load-balancing algorithm and refreshes the table with the new backend.
-`table_max_entries` bounds memory use; expired entries are pruned and the oldest
-expiry is evicted when the table is full. Without
+`table_max_entries` bounds memory use. A second lookup protects an assignment
+from single-use keys. New keys evict expired entries first, then the
+earliest-expiring provisional assignment. Without
 `proxy.load_balance.runtime_state_file`, persistence is local to one Fluxheim
 process and is reset by process restart, runtime rebuild, or the authenticated
 persistence-clear admin operation. It is rejected in `privacy-mode` builds
@@ -2329,8 +2331,10 @@ Corrupt, oversized, incompatible, or stale state is ignored and rebuilt instead
 of poisoning the pool. The file is local to one Fluxheim process and does not
 share managed-cookie signing keys across nodes.
 
-Version 2 stores keyed affinity digests. Source-IP persistence groups IPv6
-addresses by /64 and canonicalizes IPv4-mapped addresses. Protect the adjacent
+Version 2 stores keyed affinity digests. Source-IP persistence uses complete
+IPv6 addresses and canonicalizes IPv4-mapped addresses.
+`proxy.load_balance.checkpoint_secs` (5-3600, default 30) batches affinity
+writes. Admin changes request an earlier asynchronous save. Protect the adjacent
 `.affinity-key` file with the snapshot. See [migration and checkpoint limits](../guides/load-balancer.md#operate-a-pool).
 Adding or retargeting a runtime member to a restricted IP requires
 `proxy.load_balance.runtime_allow_private_backends = true` (default false).

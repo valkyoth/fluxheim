@@ -117,3 +117,53 @@ async fn load_balancer_queue_reports_full_and_timeout() {
     assert!(timed_out.selected.is_none());
     assert_eq!(balancer.runtime_stats().queue.waiting, 0);
 }
+
+#[tokio::test]
+async fn release_wakes_the_matching_hash_waiter_before_polling() {
+    install_test_crypto_provider();
+    let pool = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+        upstream_max_in_flight: vec![1, 1],
+        load_balance: LoadBalanceConfig {
+            selection: LoadBalanceSelection::NginxConsistentHeaderHash,
+            hash_header: Some("x-session".into()),
+            max_iterations: 1,
+            queue: LoadBalanceQueueConfig {
+                max_waiting: 2,
+                timeout_ms: 2000,
+                retry_interval_ms: 2000,
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    let sample = |id: usize| {
+        let mut r = request();
+        r.insert_header("x-session", format!("session-{id}"))
+            .unwrap();
+        r
+    };
+    let first = sample(0);
+    let held_a = pool.select(&first, None).unwrap();
+    let (second, held_b) = (1..128)
+        .find_map(|id| {
+            let r = sample(id);
+            pool.select(&r, None).map(|s| (r, s))
+        })
+        .unwrap();
+    let mut a = Box::pin(pool.select_or_wait(&first, None));
+    let mut b = Box::pin(pool.select_or_wait(&second, None));
+    assert!(futures::poll!(&mut a).is_pending());
+    assert!(futures::poll!(&mut b).is_pending());
+    drop(held_b);
+    assert!(futures::poll!(&mut a).is_pending());
+    let selected = tokio::time::timeout(Duration::from_millis(500), b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(selected.backend.addr, held_a.backend.addr);
+    drop(a);
+    assert_eq!(pool.runtime_stats().queue.waiting, 0);
+}

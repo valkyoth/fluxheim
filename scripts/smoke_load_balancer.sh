@@ -168,6 +168,11 @@ selection = "round-robin"
 max_iterations = 256
 all_down_status = 503
 runtime_state_file = "$TMP_DIR/sticky-lb-state.json"
+checkpoint_secs = 3600
+
+# No periodic worker: the restart below must flush pending affinity after drain.
+[vhosts.routes.proxy.load_balance.health_check]
+enabled = false
 
 [vhosts.routes.proxy.load_balance.persistence]
 enabled = true

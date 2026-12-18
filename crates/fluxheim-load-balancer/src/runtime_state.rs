@@ -12,6 +12,7 @@ pub(super) const LOAD_BALANCER_RUNTIME_STATE_VERSION: u16 = 2;
 pub(super) struct Checkpoint {
     dirty: bool,
     running: bool,
+    urgent: bool,
 }
 
 impl Checkpoint {
@@ -133,11 +134,11 @@ impl UpstreamLoadBalancer {
         }
     }
 
-    pub(super) fn save_runtime_state_if_configured(&self, reason: &str) {
-        self.checkpoint_now(reason, false);
+    pub(super) fn schedule_admin_checkpoint(&self, reason: &'static str) {
+        self.schedule_checkpoint(reason, true);
     }
 
-    fn checkpoint_now(&self, reason: &str, only_dirty: bool) {
+    fn checkpoint_now(&self, reason: &str) {
         let Some(path) = &self.runtime_state_file else {
             return;
         };
@@ -147,31 +148,35 @@ impl UpstreamLoadBalancer {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Consume dirty only after acquiring the writer lock. Updates arriving
         // during serialization schedule one follow-up, not a task per key.
-        let dirty = std::mem::take(
-            &mut self
-                .checkpoint
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .dirty,
-        );
-        if only_dirty && !dirty {
-            return;
+        {
+            let mut slot = self.checkpoint.lock().unwrap_or_else(|e| e.into_inner());
+            if !std::mem::take(&mut slot.dirty) {
+                return;
+            }
+            slot.urgent = false;
+            self.checkpoint_wake.notify_one();
         }
         let snapshot = self.runtime_state_snapshot();
         write_runtime_state_snapshot(path, &snapshot, reason);
     }
 
     pub(super) fn save_runtime_state_if_configured_in_background(&self, reason: &'static str) {
+        self.schedule_checkpoint(reason, false);
+    }
+
+    fn schedule_checkpoint(&self, reason: &'static str, urgent: bool) {
         if self.runtime_state_file.is_none() {
             return;
         }
-        if !self
-            .checkpoint
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .schedule()
         {
-            return;
+            let mut slot = self.checkpoint.lock().unwrap_or_else(|e| e.into_inner());
+            slot.urgent |= urgent;
+            if !slot.schedule() {
+                if urgent {
+                    self.checkpoint_wake.notify_one();
+                }
+                return;
+            }
         }
         let balancer = self.clone();
         // A single short-lived writer also supports synchronous library callers.
@@ -179,8 +184,20 @@ impl UpstreamLoadBalancer {
             .name("fluxheim-lb-state".into())
             .spawn(move || {
                 loop {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    balancer.checkpoint_now(reason, true);
+                    // Allow an admin change or a completed shutdown flush to
+                    // interrupt the longer affinity coalescing interval.
+                    let slot = balancer
+                        .checkpoint
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let (slot, _) = balancer
+                        .checkpoint_wake
+                        .wait_timeout_while(slot, balancer.checkpoint_interval, |slot| {
+                            slot.dirty && !slot.urgent
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    drop(slot);
+                    balancer.checkpoint_now(reason);
                     if !balancer
                         .checkpoint
                         .lock()
@@ -200,11 +217,13 @@ impl UpstreamLoadBalancer {
         }
     }
 
-    pub(super) async fn flush_after_shutdown(&self) {
+    /// Wait for pending best-effort writes after request processing stops.
+    /// Pools without a discovery or health service also need this final flush.
+    pub async fn flush_after_shutdown(&self) {
         if self.runtime_state_file.is_some() {
             let pool = self.clone();
             if let Err(error) =
-                tokio::task::spawn_blocking(move || pool.checkpoint_now("shutdown", true)).await
+                tokio::task::spawn_blocking(move || pool.checkpoint_now("shutdown")).await
             {
                 log::warn!("load-balancer final checkpoint failed: {error}");
             }

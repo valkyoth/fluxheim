@@ -122,6 +122,8 @@ pub struct UpstreamLoadBalancer {
     health_check_protocol: Option<LoadBalanceHealthCheckProtocol>,
     runtime_state_file: Option<Arc<PathBuf>>,
     runtime_state_save_lock: Arc<std::sync::Mutex<()>>,
+    checkpoint_interval: std::time::Duration,
+    checkpoint_wake: Arc<std::sync::Condvar>,
     checkpoint: Arc<std::sync::Mutex<runtime_state::Checkpoint>>,
     membership_lock: Arc<std::sync::Mutex<()>>,
     runtime_allow_private_backends: bool,
@@ -149,6 +151,15 @@ impl UpstreamLoadBalancer {
     where
         R: LoadBalancerRequestView,
     {
+        self.select_using(request, client_ip, &self.counters)
+    }
+
+    fn select_using<R: LoadBalancerRequestView>(
+        &self,
+        request: &R,
+        client_ip: Option<IpAddr>,
+        counters: &BackendConnectionCounters,
+    ) -> Option<SelectedUpstream> {
         let persistence_key = self
             .persistence
             .as_ref()
@@ -160,11 +171,12 @@ impl UpstreamLoadBalancer {
                 .inner
                 .backend_by_policy_key(backend_key)
                 .and_then(|backend| {
-                    self.backend_available_for_persistence(&backend)
+                    self.backend_available_for_persistence(&backend, counters)
                         .then_some(backend)
                 })
                 .and_then(|backend| {
                     self.prepare_selected(
+                        counters,
                         SelectedUpstream::new(backend),
                         Some(LoadBalancerPersistenceOutcome::Hit),
                     )
@@ -173,6 +185,7 @@ impl UpstreamLoadBalancer {
                 return Some(selected);
             }
             return self.select_fresh(
+                counters,
                 request,
                 client_ip,
                 persistence_key.as_ref(),
@@ -181,6 +194,7 @@ impl UpstreamLoadBalancer {
         }
 
         self.select_fresh(
+            counters,
             request,
             client_ip,
             persistence_key.as_ref(),
@@ -192,6 +206,7 @@ impl UpstreamLoadBalancer {
 
     fn select_fresh<R>(
         &self,
+        counters: &BackendConnectionCounters,
         request: &R,
         client_ip: Option<IpAddr>,
         persistence_key: Option<&persistence_table::Key>,
@@ -220,7 +235,7 @@ impl UpstreamLoadBalancer {
                 max_iterations: self.max_iterations,
                 passive_health: self.passive_health.as_deref(),
                 slow_start: self.slow_start.as_deref(),
-                counters: &self.counters,
+                counters,
                 backend_policy: &self.backend_policy,
                 persistence_entry_counts: &persistence_entry_counts,
                 round_robin_cursor: &self.round_robin_cursor,
@@ -230,7 +245,7 @@ impl UpstreamLoadBalancer {
             Some(key) => key.with_secret(|bytes| select(Some(bytes))),
             None => select(None),
         }?;
-        let selected = self.prepare_selected(selected, persistence_outcome)?;
+        let selected = self.prepare_selected(counters, selected, persistence_outcome)?;
         if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key) {
             persistence.record(key, backend_key(&selected.backend));
             self.save_runtime_state_if_configured_in_background("persistence_record");
@@ -257,10 +272,11 @@ impl UpstreamLoadBalancer {
 
     fn prepare_selected(
         &self,
+        counters: &BackendConnectionCounters,
         mut selected: SelectedUpstream,
         persistence_outcome: Option<LoadBalancerPersistenceOutcome>,
     ) -> Option<SelectedUpstream> {
-        selected.permit = Some(self.counters.permit(
+        selected.permit = Some(counters.permit(
             &selected.backend,
             self.backend_policy.max_in_flight(&selected.backend),
         )?);
@@ -281,7 +297,11 @@ impl UpstreamLoadBalancer {
         Some(selected)
     }
 
-    fn backend_available_for_persistence(&self, backend: &Backend) -> bool {
+    fn backend_available_for_persistence(
+        &self,
+        backend: &Backend,
+        counters: &BackendConnectionCounters,
+    ) -> bool {
         let key = backend_key(backend);
         self.inner.backend_ready(backend)
             && !self
@@ -300,7 +320,7 @@ impl UpstreamLoadBalancer {
                     ignore_slow_start: false,
                     ignore_locality: false,
                 },
-                &self.counters,
+                counters,
             )
             && !self.backend_policy.disabled(key)
             && !self.backend_policy.drained(key)
@@ -347,6 +367,10 @@ impl UpstreamLoadBalancer {
                 runtime_state_file: config.load_balance.runtime_state_file.clone().map(Arc::new),
                 runtime_state_save_lock: Arc::new(std::sync::Mutex::new(())),
                 checkpoint: Arc::default(),
+                checkpoint_wake: Arc::default(),
+                checkpoint_interval: std::time::Duration::from_secs(
+                    config.load_balance.checkpoint_secs.clamp(5, 3600),
+                ),
                 membership_lock: Arc::default(),
                 runtime_allow_private_backends: config.load_balance.runtime_allow_private_backends,
                 round_robin_cursor: Arc::new(AtomicUsize::new(0)),

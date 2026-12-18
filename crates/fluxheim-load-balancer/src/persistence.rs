@@ -54,9 +54,59 @@ impl PreparedLoadBalancerPersistenceSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct LoadBalancerPersistenceEntrySnapshot {
+    #[serde(with = "key_b64")]
     pub(crate) key: Key,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) confirmed: bool,
     pub(crate) backend_key: u64,
     pub(crate) ttl_remaining_secs: u64,
+}
+
+mod key_b64 {
+    use super::Key;
+    use sanitization::SecureSanitize;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    const WIDTH: usize = 43;
+    pub(super) fn serialize<S: Serializer>(key: &Key, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut encoded = [0u8; WIDTH];
+        let result = base64_ng::URL_SAFE_NO_PAD
+            .encode_slice(key, &mut encoded)
+            .map_err(serde::ser::Error::custom)
+            .and_then(|_| std::str::from_utf8(&encoded).map_err(serde::ser::Error::custom))
+            .and_then(|value| serializer.serialize_str(value));
+        encoded.secure_sanitize();
+        result
+    }
+
+    struct Digest;
+    impl<'de> de::Visitor<'de> for Digest {
+        type Value = Key;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a 32-byte affinity digest")
+        }
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Key, E> {
+            let mut key = [0; 32];
+            if value.len() == WIDTH
+                && base64_ng::URL_SAFE_NO_PAD
+                    .decode_slice(value.as_bytes(), &mut key)
+                    .ok()
+                    == Some(key.len())
+            {
+                return Ok(key);
+            }
+            key.secure_sanitize();
+            Err(E::custom("invalid affinity digest"))
+        }
+        // Earlier version 2 checkpoints used JSON byte arrays.
+        fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Key, A::Error> {
+            Key::deserialize(de::value::SeqAccessDeserializer::new(seq))
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Key, D::Error> {
+        deserializer.deserialize_any(Digest)
+    }
 }
 
 impl LoadBalancerPersistenceState {
@@ -113,7 +163,7 @@ impl LoadBalancerPersistenceState {
         let raw = match self.mode {
             LoadBalancePersistenceMode::SourceIp => client_ip.map(|ip| match ip.to_canonical() {
                 IpAddr::V4(ip) => ip.octets().to_vec(),
-                IpAddr::V6(ip) => ip.octets()[..8].to_vec(),
+                IpAddr::V6(ip) => ip.octets().to_vec(),
             }),
             LoadBalancePersistenceMode::Header => self
                 .header
@@ -187,27 +237,24 @@ impl LoadBalancerPersistenceState {
         live_backend_keys: &std::collections::HashSet<u64>,
     ) -> LoadBalancerPersistenceSnapshot {
         let now = Instant::now();
-        let table = self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut entries = table
-            .recent(now)
-            .filter(|(_, entry)| {
-                entry.expires_at > now && live_backend_keys.contains(&entry.backend_key)
-            })
-            .map(|(key, entry)| LoadBalancerPersistenceEntrySnapshot {
-                key: *key,
-                backend_key: entry.backend_key,
-                ttl_remaining_secs: entry
-                    .expires_at
-                    .saturating_duration_since(now)
-                    .as_secs()
-                    .max(1)
-                    .min(self.ttl.as_secs()),
-            })
+        let rows: Vec<_> = self.lock().recent(now).collect();
+        let mut entries = rows
+            .into_iter()
+            .filter(|(_, entry, _)| live_backend_keys.contains(&entry.backend_key))
+            .map(
+                |(key, entry, confirmed)| LoadBalancerPersistenceEntrySnapshot {
+                    key,
+                    confirmed,
+                    backend_key: entry.backend_key,
+                    ttl_remaining_secs: entry
+                        .expires_at
+                        .saturating_duration_since(now)
+                        .as_secs()
+                        .max(1)
+                        .min(self.ttl.as_secs()),
+                },
+            )
             .collect::<Vec<_>>();
-        drop(table);
         entries.sort_by(|left, right| {
             left.backend_key
                 .cmp(&right.backend_key)
@@ -258,6 +305,9 @@ impl LoadBalancerPersistenceState {
                 return Err("load balancer persistence snapshot has duplicate keys");
             }
         }
+        for row in snapshot.entries.iter().filter(|row| row.confirmed) {
+            next.lookup(&row.key, now);
+        }
         Ok(PreparedLoadBalancerPersistenceSnapshot { entries: next })
     }
 
@@ -294,7 +344,7 @@ mod tests {
         let request = crate::tests_support::request();
         let key = |s: &str| state.key(&request, Some(s.parse().unwrap())).unwrap();
         assert_eq!(key("192.0.2.1"), key("::ffff:192.0.2.1"));
-        assert_eq!(key("2001:db8::1"), key("2001:db8::2"));
+        assert_ne!(key("2001:db8::1"), key("2001:db8::2"));
         assert_ne!(key("2001:db8::1"), key("2001:db8:1::1"));
         let cookie = LoadBalancerPersistenceState::from_config(&LoadBalancePersistenceConfig {
             mode: LoadBalancePersistenceMode::Cookie,
@@ -356,7 +406,9 @@ mod tests {
         state.record(&state.digest(b"client-b"), 20);
 
         let live_keys = [10].into_iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(state.lookup(&state.digest(b"client-a")), Some(10));
         let snapshot = state.snapshot(&live_keys);
+        assert!(snapshot.entries[0].confirmed);
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.entries[0].key, state.digest(b"client-a"));
 
@@ -367,6 +419,9 @@ mod tests {
             ..LoadBalancePersistenceConfig::default()
         });
         assert_eq!(restored.restore_snapshot(&snapshot, &live_keys).unwrap(), 1);
+        for client in 0..32 {
+            restored.record(&restored.digest(&[client]), 10);
+        }
         assert_eq!(restored.lookup(&restored.digest(b"client-a")), Some(10));
         assert_eq!(restored.lookup(&restored.digest(b"client-b")), None);
     }
@@ -386,6 +441,7 @@ mod tests {
             entries: vec![LoadBalancerPersistenceEntrySnapshot {
                 key: state.digest(b"client-b"),
                 backend_key: 10,
+                confirmed: false,
                 ttl_remaining_secs: 0,
             }],
         };
@@ -394,4 +450,23 @@ mod tests {
         assert_eq!(state.lookup(&state.digest(b"client-a")), Some(10));
         assert_eq!(state.lookup(&state.digest(b"client-b")), None);
     }
+}
+
+#[test]
+fn compact_checkpoint_reads_legacy_rows_and_rejects_bad_digests() {
+    let legacy = serde_json::json!({"key":vec![255u8;32],"backend_key":1,"ttl_remaining_secs":4});
+    let row: LoadBalancerPersistenceEntrySnapshot = serde_json::from_value(legacy).unwrap();
+    let json = serde_json::to_string(&row).unwrap();
+    assert!(json.len() < 100);
+    assert_eq!(
+        serde_json::from_str::<LoadBalancerPersistenceEntrySnapshot>(&json).unwrap(),
+        row
+    );
+    let value = serde_json::to_value(&row).unwrap();
+    assert_eq!(
+        serde_json::from_value::<LoadBalancerPersistenceEntrySnapshot>(value).unwrap(),
+        row
+    );
+    let malformed = json.replace(&"_".repeat(42), &"!".repeat(42));
+    assert!(serde_json::from_str::<LoadBalancerPersistenceEntrySnapshot>(&malformed).is_err());
 }

@@ -151,3 +151,59 @@ async fn dropping_exec_probe_stops_child_and_descendant() {
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     assert!(!leaked.exists());
 }
+
+// Use the test binary as a portable probe and descendant, including on Windows.
+#[test]
+fn exec_tree_fixture() {
+    let Some(dir) = std::env::args_os()
+        .last()
+        .filter(|_| std::env::var_os("FLUXHEIM_HEALTH_BACKEND_ADDR").is_some())
+    else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    if dir.join("leader").exists() {
+        std::fs::write(dir.join("started"), []).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        std::fs::write(dir.join("leaked"), []).unwrap();
+        return;
+    }
+    std::fs::write(dir.join("leader"), []).unwrap();
+    #[allow(clippy::zombie_processes)] // Intentionally outlives the probe leader.
+    let _child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .unwrap();
+    for _ in 0..300 {
+        if dir.join("started").exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("descendant did not start");
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn completed_probe_reaps_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = super::exec::FluxExecHealthCheck {
+        command: std::env::current_exe().unwrap().display().to_string(),
+        args: vec![
+            "exec_tree_fixture".into(),
+            "--skip".into(),
+            dir.path().display().to_string(),
+        ]
+        .into(),
+        timeout: Duration::from_secs(8),
+        consecutive_failure: 1,
+        consecutive_success: 1,
+    };
+    check
+        .check(&Backend::new("127.0.0.1:8080").unwrap())
+        .await
+        .unwrap();
+    assert!(dir.path().join("started").exists());
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(!dir.path().join("leaked").exists());
+}
