@@ -61,7 +61,7 @@ pub(super) fn configured_router(
     let process_dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
     let process_path = |name: &str| serde_json::to_string(&process_dir.path().join(name)).unwrap();
     let text = format!(
-        "[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri','x-forwarded-uri','x-auth-request-redirect','x-forwarded-proto','x-forwarded-host','x-real-ip','x-forwarded-for','x-test-context','x-fluxheim-peer-fill-context','x-fluxheim-mirror']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
+        "[headers.request]\nadditional_identity_headers=['X-Vendor-IP']\n[server.process]\npid_file={}\nupgrade_sock={}\ncertificate_reload_sock={}\n{prefix}[{scope}]\nupstreams=[{members}]\nwebsocket=true\n[{scope}.load_balance.health_check]\nenabled=false\n[{scope}.auth_request]\nenabled=true\nurl='http://{auth}/auth'\nforward_headers=['x-original-uri','x-forwarded-uri','x-auth-request-redirect','x-forwarded-proto','x-forwarded-host','x-real-ip','x-forwarded-for','x-test-context','x-vendor-ip','x-fluxheim-peer-fill-context','x-fluxheim-mirror']\nallow_response_headers=['x-auth-request-user']\nmax_response_bytes='16B'\nmax_in_flight=1\nconnect_timeout_secs=1\nread_timeout_secs=1\n",
         process_path("test.pid"),
         process_path("test.upgrade"),
         process_path("test.reload"),

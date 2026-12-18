@@ -5,6 +5,43 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[tokio::test]
+async fn h2_forbidden_request_fields_reject_only_the_affected_stream() {
+    let (server_io, client_io) = tokio::io::duplex(4096);
+    let server = tokio::spawn(serve_native_http2_connection_until_idle(
+        server_io,
+        DownstreamHttp2Policy::default(),
+        Arc::new(|_: NativeHttp2Request| async { NativeHttp2Response::no_content() }),
+        Duration::from_secs(2),
+    ));
+    let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
+    let driver = tokio::spawn(connection);
+    for (in_head, in_trailer, expected) in
+        [(true, false, 400), (false, true, 400), (false, false, 204)]
+    {
+        let mut builder = http::Request::builder().uri("https://native.test/");
+        if in_head {
+            builder = builder.header("http2-settings", "AA");
+        }
+        client = client.ready().await.unwrap();
+        let (response, mut stream) = client
+            .send_request(builder.body(()).unwrap(), !in_trailer)
+            .unwrap();
+        if in_trailer {
+            let mut fields = http::HeaderMap::new();
+            fields.insert("http2-settings", http::HeaderValue::from_static("AA"));
+            stream.send_trailers(fields).unwrap();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(2), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    driver.abort();
+    server.abort();
+}
+
+#[tokio::test]
 async fn native_http2_route_adapter_serves_native_http1_handler() {
     let (server_io, client_io) = tokio::io::duplex(4096);
     let observed = Arc::new(Mutex::new(None));

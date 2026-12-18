@@ -196,6 +196,12 @@ behavior when the change improves security or project direction.
   now adds the observed proxy instead of repeating the client. A trusted
   listener PROXY source takes priority over HTTP claims.
 
+- External authorization now receives the resolved client IP, not the load
+  balancer address, when forwarding a trusted client identity. Review
+  [auth allowlists](docs/guides/external-authorization.md) before upgrading.
+  Use `headers.request.additional_identity_headers` for custom inbound claims.
+- Validate connection fields before HTTP/2 conversion, ignore bounded empty
+  HTTP/1 Connection entries, and preserve quoted Set-Cookie Path attributes.
 - Reject malformed or oversized examined X-Forwarded-For suffixes from
   trusted peers instead of using the proxy as the client. Built-in identity
   stripping also applies to untrusted requests with header generation off.

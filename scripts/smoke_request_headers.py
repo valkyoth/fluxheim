@@ -101,11 +101,18 @@ def main():
     with origin() as upstream:
         with gateway(source, upstream) as port:
             checks(port)
+            for value in ("", "close, ", ", keep-alive", "close, , x-hop"):
+                assert request(port, extra={"Connection": value})[0] == 200
+            assert request(port, extra={"Connection": "close, , X-Real-IP"})[0] == 400
         disabled = replace_once(source, "[headers.request]\nenabled = true", "[headers.request]\nenabled = false")
         with gateway(disabled, upstream) as port:
             fields = capture(port, extra={"X-Real-IP": "198.51.100.90", "X-Internal-User": "spoof"})["headers"]
             assert "x-real-ip" not in fields and fields["x-internal-user"] == ["spoof"]
             assert "x-public-host" not in fields
+        protected = replace_once(disabled, "[headers.request]\n", '[headers.request]\nadditional_identity_headers = ["X-Vendor-IP"]\n')
+        with gateway(protected, upstream) as port:
+            fields = capture(port, extra={"X-Vendor-Ip": "192.0.2.55"})["headers"]
+            assert "x-vendor-ip" not in fields
         variables = replace_once(source, '[headers.request.add]',
             '[headers.request.add]\nx-copy-agent = "{http.user-agent}"\nx-absent = "prefix-{http.user-agent}"\nx-cert = "{tls.client_cert_sha256}"\nx-organization = "{tls.client_cert_organization}"\nx-cipher = "{tls.cipher}"')
         with gateway(variables, upstream) as port:

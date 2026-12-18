@@ -1269,6 +1269,7 @@ version = "1.9.0"
 dependencies = [
  "fluxheim-config",
  "fluxheim-protocol",
+ "log",
 ]
 
 [[package]]

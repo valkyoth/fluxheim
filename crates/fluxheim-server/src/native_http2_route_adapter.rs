@@ -175,6 +175,8 @@ fn native_http2_request_to_http1(
         trailers,
     } = request;
     let authority = uri.authority()?.as_str().to_owned();
+    // This adapter can also be called directly, outside the H2 connection driver.
+    crate::native_http2_stack::validate_request_fields(&headers).ok()?;
     let mut owned_headers = Vec::with_capacity(headers.len().saturating_add(1));
     for (name, value) in &headers {
         if name == http::header::HOST {
@@ -211,6 +213,7 @@ fn native_http2_headers_to_native(
         return Some(Vec::new());
     };
     let mut owned = Vec::with_capacity(headers.len());
+    crate::native_http2_stack::validate_request_fields(headers).ok()?;
     for (name, value) in headers {
         owned.push((name.as_str().to_owned(), value.to_str().ok()?.to_owned()));
     }
@@ -345,6 +348,43 @@ mod tests {
 
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].1, "public.test");
+    }
+
+    #[test]
+    fn h2_adapter_checks_protocol_before_mapping_to_http1() {
+        for (name, value, accepted) in [
+            ("te", "trailers", true),
+            ("te", "gzip", false),
+            ("connection", "close", false),
+            ("transfer-encoding", "chunked", false),
+            ("http2-settings", "AA", false),
+        ] {
+            let mut fields = http::HeaderMap::new();
+            fields.append(name, http::HeaderValue::from_static(value));
+            for in_trailers in [false, true] {
+                let request = NativeHttp2Request {
+                    method: http::Method::GET,
+                    uri: "https://native.test/".parse().unwrap(),
+                    headers: if in_trailers {
+                        http::HeaderMap::new()
+                    } else {
+                        fields.clone()
+                    },
+                    body: crate::NativeHttp1RequestBody::empty(),
+                    trailers: in_trailers.then(|| fields.clone()),
+                };
+                assert_eq!(
+                    native_http2_request_to_http1(
+                        request,
+                        None,
+                        &NativeHttp1RequestContext::default()
+                    )
+                    .is_some(),
+                    accepted,
+                    "{name} in trailers: {in_trailers}"
+                );
+            }
+        }
     }
 
     #[test]

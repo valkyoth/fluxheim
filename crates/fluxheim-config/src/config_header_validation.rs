@@ -218,6 +218,48 @@ pub fn validate_header_add_aliases(
     Ok(())
 }
 
+pub(crate) fn validate_identity_headers(names: &[String]) -> Result<(), ConfigError> {
+    let field = "headers.request.additional_identity_headers";
+    validate_header_mutation_len(field, "strip", names.len(), MAX_HEADER_MUTATION_NAMES)?;
+    let mut seen = BTreeSet::new();
+    for name in names {
+        validate_header_name(field, name)?;
+        let lower = name.to_ascii_lowercase();
+        if name.len() > 128
+            || matches!(
+                lower.as_str(),
+                "host"
+                    | "connection"
+                    | "keep-alive"
+                    | "upgrade"
+                    | "http2-settings"
+                    | "proxy-connection"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "content-length"
+                    | "content-type"
+                    | "authorization"
+                    | "proxy-authorization"
+                    | "cookie"
+                    | "expect"
+                    | "x-forwarded-for"
+                    | "x-real-ip"
+                    | "forwarded"
+            )
+            || lower.starts_with("sec-websocket-")
+            || lower.starts_with("x-fluxheim-")
+            || !seen.insert(lower)
+        {
+            return Err(ConfigError::InvalidHeaderName {
+                field,
+                name: name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_header_name(field: &'static str, name: &str) -> Result<(), ConfigError> {
     let normalized = name.trim();
     if normalized != name || !valid_http_header_name(name) {

@@ -152,13 +152,18 @@ sensitive even when sent to an internal service.
 | `x-original-uri`, `x-forwarded-uri`, `x-auth-request-redirect` | Current target at the proxy hook, not an absolute login URL |
 | `x-forwarded-host` | Current request Host (HTTP/2 authority); omitted if absent, blank or ambiguous. This is a requested hostname, not proof of identity. |
 | `x-forwarded-proto` | Actual downstream TLS flag, `http` or `https` |
-| `x-forwarded-for`, `x-real-ip` | Direct socket peer outside privacy mode, not automatically the forwarded client chain |
+| `x-forwarded-for`, `x-real-ip` | One resolved client IP, as used by access control; omitted in privacy mode |
 | Other names | Matching request header values |
 
 Fluxheim never copies client-supplied values of these seven context headers.
-For example, behind a trusted reverse proxy, both IP headers identify the
-proxy connected to Fluxheim, not the browser named in the forwarding chain.
-If there is no peer address, or the build enables privacy mode, neither IP
+**Migration:** If your authorization service previously allowlisted the load
+balancer's address, review that policy before upgrading. A verified listener
+PROXY address takes priority. Otherwise Fluxheim uses the validated address
+from a trusted proxy's X-Forwarded-For chain, or the direct peer if there is
+no trusted claim. For example, a trusted proxy at `192.0.2.10` reporting
+`198.51.100.7` now produces `198.51.100.7` in both selected IP fields.
+See [request headers](request-headers.md) for trust and rejection rules.
+If there is no resolved address, or the build enables privacy mode, neither IP
 header is sent. Configure your auth service to handle missing context explicitly.
 This rule does not redact other allowlisted application headers or cookies.
 

@@ -67,7 +67,13 @@ impl NativeHttp1Proxy {
         Box::pin(async move {
             let Some(client) = client
                 .or_else(|| self.request_headers.resolve_client(&request))
-                .filter(|_| fluxheim_headers::request_header_policy(&request.headers).is_ok())
+                .filter(|_| {
+                    fluxheim_headers::request_header_policy(
+                        fluxheim_headers::IncomingHttpVersion::Http1,
+                        &request.headers,
+                    )
+                    .is_ok()
+                })
             else {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     headers,
@@ -104,8 +110,9 @@ impl NativeHttp1Proxy {
             request
                 .headers
                 .retain(|(name, _)| !websocket_internal_header(name));
+            self.request_headers.strip_identity_aliases(&mut request);
             #[cfg(feature = "auth-request")]
-            if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
+            if let Some(rejection) = self.authorize_proxy_request(&mut request, &client).await {
                 return crate::native_http1_route_action::write_takeover_response(
                     &mut stream,
                     headers.rejection(rejection.with_write_policy(self.response_write_policy)),
@@ -169,8 +176,10 @@ impl NativeHttp1Proxy {
     async fn authorize_proxy_request(
         &self,
         request: &mut NativeHttp1Request,
+        client: &ForwardedClient,
     ) -> Option<NativeHttp1Response> {
         let auth_request = self.auth_request.as_ref()?;
+        client.bind(request);
         let observe = |outcome| {
             crate::native_http1_proxy_metrics::record_edge_policy(
                 &self.metrics_vhost,
@@ -242,14 +251,21 @@ impl NativeHttp1Proxy {
     ) -> NativeHttp1Response {
         let Some(client) = client
             .or_else(|| self.request_headers.resolve_client(&request))
-            .filter(|_| fluxheim_headers::request_header_policy(&request.headers).is_ok())
+            .filter(|_| {
+                fluxheim_headers::request_header_policy(
+                    fluxheim_headers::IncomingHttpVersion::Http1,
+                    &request.headers,
+                )
+                .is_ok()
+            })
         else {
             return self.response_headers.rejection(
                 NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
             );
         };
+        self.request_headers.strip_identity_aliases(&mut request);
         #[cfg(feature = "auth-request")]
-        if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
+        if let Some(rejection) = self.authorize_proxy_request(&mut request, &client).await {
             return self.response_headers.rejection(rejection);
         }
         #[cfg(all(feature = "traffic-mirror", not(feature = "privacy-mode")))]

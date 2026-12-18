@@ -5,6 +5,39 @@ use crate::{
 };
 
 #[test]
+fn identity_aliases_are_bounded_and_inherited_without_case_duplicates() {
+    let mut headers = crate::config_header::HeaderPolicyConfig::default();
+    headers.request.additional_identity_headers = vec!["Vendor-IP".into()];
+    let overlay =
+        toml::from_str("[request]\nadditional_identity_headers=['vendor-ip','X-Edge-User']")
+            .unwrap();
+    let mut effective = headers.with_vhost_overlay(&overlay);
+    effective.validate().unwrap();
+    assert_eq!(
+        effective.request.additional_identity_headers,
+        ["Vendor-IP", "X-Edge-User"]
+    );
+    for name in [
+        "bad name",
+        "HOST",
+        "Transfer-Encoding",
+        "Authorization",
+        "X-Real-IP",
+        "Sec-WebSocket-Key",
+        "X-Fluxheim-Test",
+    ] {
+        effective.request.additional_identity_headers = vec![name.into()];
+        assert!(effective.validate().is_err(), "{name}");
+    }
+    effective.request.additional_identity_headers = vec!["x-one".into(), "X-One".into()];
+    assert!(effective.validate().is_err());
+    effective.request.additional_identity_headers = (0..=MAX_HEADER_MUTATION_NAMES)
+        .map(|i| format!("x-{i}"))
+        .collect();
+    assert!(effective.validate().is_err());
+}
+
+#[test]
 fn parses_request_header_policy() {
     let config: Config = toml::from_str(
         r#"

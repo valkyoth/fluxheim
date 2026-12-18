@@ -233,6 +233,7 @@ pub(super) fn native_http2_error(error: NativeHttp2StackError) -> NativeHttp1Err
         NativeHttp2StackError::TooManyHeaders { .. }
         | NativeHttp2StackError::UriTooLarge { .. }
         | NativeHttp2StackError::InvalidContentLength
+        | NativeHttp2StackError::InvalidRequestHeader
         | NativeHttp2StackError::BodyTooLarge { .. }
         | NativeHttp2StackError::ProhibitedResponseHeader { .. }
         | NativeHttp2StackError::ResponseBuild(_) => std::io::ErrorKind::InvalidData,

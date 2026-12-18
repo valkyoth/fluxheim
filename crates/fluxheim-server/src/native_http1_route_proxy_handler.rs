@@ -303,6 +303,7 @@ impl NativeHttp1RouteProxy {
                     .fallback_response_headers
                     .cors_response_origin(&request);
                 self.apply_traceparent(&mut request);
+                self.fallback_php_headers.strip_identity_aliases(&mut request);
                 if !self.fallback_php_headers.apply_resolved(&mut request, None, &[], &client) {
                     return headers.rejection(
                         NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
@@ -780,6 +781,7 @@ impl NativeHttp1RouteProxyRoute {
         captures: &crate::native_http1_route_matcher::RouteCaptures<'_>,
         client: &crate::native_forwarded_client::ForwardedClient,
     ) -> bool {
+        self.request_headers.strip_identity_aliases(request);
         #[cfg(feature = "auth-request")]
         if let Some(auth) = self
             .action

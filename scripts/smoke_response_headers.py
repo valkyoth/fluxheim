@@ -32,6 +32,7 @@ def origin():
             self.send_header("Refresh", '0; url="http://origin.example.test/internal/login"')
             self.send_header("Set-Cookie", "session=fixture; Domain=.ORIGIN.example.test; Path=/internal/login; Secure; HttpOnly; SameSite=Lax")
             self.send_header("Set-Cookie", "other=fixture; Domain=other.example.test; Path=/internalized; Secure")
+            self.send_header("Set-Cookie", 'quoted=fixture; Domain=origin.example.test; Path="/internal/login"')
             self.send_header("Connection", "close")
             self.end_headers()
             if self.command != "HEAD":
@@ -101,7 +102,8 @@ def checks(port):
     assert fields["refresh"] == ['0; url="https://public.example.test/app/login"']
     assert fields["set-cookie"] == [
         "session=fixture; Domain=public.example.test; Path=/app/login; Secure; HttpOnly; SameSite=Lax",
-        "other=fixture; Domain=other.example.test; Path=/internalized; Secure"], fields["set-cookie"]
+        "other=fixture; Domain=other.example.test; Path=/internalized; Secure",
+        'quoted=fixture; Domain=public.example.test; Path="/internal/login"'], fields["set-cookie"]
     assert len(fields["link"]) == 2
     _, child, _ = request(port, "/child")
     assert child["referrer-policy"] == ["same-origin"] and child["x-route"] == ["child"]
@@ -165,7 +167,7 @@ x-literal = ['{"example":"{host}"}', "{custom}", "{", "}"]
         with gateway(override, upstream) as port:
             fields = request(port, "/child")[1]
             assert fields["x-edge"] == ["child"] and fields["link"] == ["one", "two"]
-            assert len(fields["set-cookie"]) == 3 and fields["set-cookie"][-1] == "third=fixture"
+            assert len(fields["set-cookie"]) == 4 and fields["set-cookie"][-1] == "third=fixture"
         broad_path = replace_once(source, 'from = "/internal/"', 'from = "/internal"')
         broad_path = replace_once(broad_path, 'to = "/app/"', 'to = "/app"')
         with gateway(broad_path, upstream) as port:

@@ -188,8 +188,11 @@ pub(super) fn valid_request_host<'a>(
 pub(super) fn connection_policy(
     request: &NativeHttp1Request,
 ) -> Result<fluxheim_headers::HopByHopRequestHeaderPolicy, NativeHttp1Error> {
-    fluxheim_headers::request_header_policy(&request.headers)
-        .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue.into())
+    fluxheim_headers::request_header_policy(
+        fluxheim_headers::IncomingHttpVersion::Http1,
+        &request.headers,
+    )
+    .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue.into())
 }
 
 pub(super) fn upstream_hop_by_hop_header(name: &str, connection_tokens: &[String]) -> bool {

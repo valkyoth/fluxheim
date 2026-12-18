@@ -38,6 +38,33 @@ fn request() -> NativeHttp1Request {
 }
 
 #[test]
+fn custom_identity_aliases_are_stripped_before_mutations_even_when_disabled() {
+    for enabled in [false, true] {
+        let config = RequestHeaderPolicyConfig {
+            enabled,
+            strip_inbound_client_ip_headers: false,
+            additional_identity_headers: vec!["Vendor-IP".into()],
+            ..Default::default()
+        };
+        let policy = NativeRouteRequestHeaderPolicy::from_policy(&config);
+        let mut req = request();
+        req.headers.extend([
+            ("Vendor-IP".into(), "a".into()),
+            ("VENDOR-ip".into(), "b".into()),
+        ]);
+        req.trailers.push(("vendor-ip".into(), "c".into()));
+        assert!(policy.apply(&mut req, None));
+        assert!(
+            !req.headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("vendor-ip"))
+        );
+        assert!(req.trailers.is_empty());
+        assert_eq!(request_header_value(&req, "user-agent"), Some("fixture"));
+    }
+}
+
+#[test]
 fn connection_cannot_nominate_generated_or_owned_fields() {
     let mut config = RequestHeaderPolicyConfig::default();
     config.add.insert("x-account".into(), "fixture".into());

@@ -1250,6 +1250,7 @@ forwarding and [CORS](../guides/cors.md) are separate policies.
 [headers.request]
 enabled = true
 strip_inbound_client_ip_headers = true
+additional_identity_headers = ["X-Vendor-IP"]
 x_forwarded_for = "replace"
 x_real_ip = true
 x_forwarded_host = true
@@ -1326,9 +1327,10 @@ The inbound identity denylist includes `Client-IP`, `X-Client-IP`,
 forwarded host/protocol fields. A malformed `X-Forwarded-For` hop examined by
 the right-to-left client-IP helper returns 400. Hops left of the selected
 untrusted address are discarded.
-Add deployment-specific
-identity headers to `headers.request.remove` when an upstream or edge product
-uses a name outside Fluxheim's built-in list.
+Add deployment-specific names to `headers.request.additional_identity_headers`
+to strip them from incoming headers and trailers before proxy authorization,
+including when header generation is off. Child scopes extend the inherited
+list (default empty; at most 128 names of up to 128 bytes each).
 
 With the policy enabled, untrusted peers' identity fields are always stripped.
 For trusted HTTP peers, setting `strip_inbound_client_ip_headers = false` together with
@@ -2414,7 +2416,7 @@ are forwarded to the auth endpoint. For common request-context headers,
 Fluxheim synthesizes these values when context is available: `X-Original-URI`,
 `X-Forwarded-URI`, `X-Auth-Request-Redirect`, `X-Forwarded-For`, `X-Real-IP`,
 `X-Forwarded-Host`, and `X-Forwarded-Proto`. The target can already be rewritten;
-IP context uses the direct peer, even behind a trusted proxy. A missing peer or
+IP context uses the same resolved client as access control. A missing address or
 privacy mode omits both IP headers; a missing or ambiguous Host omits
 `X-Forwarded-Host`. None of the reserved context fields fall back to inbound
 headers of the same name.

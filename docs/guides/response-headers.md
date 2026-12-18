@@ -311,7 +311,9 @@ that intentionally does not match the bare `/internal` value. This is not a
 regex engine, URL normalization or an exact-path matcher.
 
 Cookie Domain matching ignores case and a leading dot; it is an exact domain
-match, not a subdomain wildcard. Quoted Domain values are not rewritten.
+match, not a subdomain wildcard. Quoted Domain and Path values are not
+rewritten. For example, `Path="/app/login"` stays quoted even if the cookie's
+Domain changes. Use `Path=/app/login` for an explicit, rewritable path.
 Use the site's own DNS name as the destination. Public suffixes (including
 private suffixes in the bundled list), IPs and parent domains of configured
 vhost names are rejected. Cookie Path matches complete path segments only:
@@ -320,6 +322,10 @@ Each Set-Cookie line stays separate. The cookie's initial name/value pair and
 unrelated attributes are preserved. Rewriting does not add Secure, HttpOnly or
 SameSite, nor rewrite response HTML/JavaScript URLs. It is not a cookie security
 policy or authorization boundary.
+
+Invalid rewrite rules fail configuration validation. If a programmatic caller
+supplies an invalid destination at runtime, the rewrite is skipped with a
+debug message on `fluxheim::headers` that omits header values.
 
 ## Status and Digest Metadata
 

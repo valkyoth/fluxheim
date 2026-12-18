@@ -381,6 +381,7 @@ async fn prepare_native_http2_response<H: NativeHttp2Handler>(
             error @ (NativeHttp2StackError::BodyTooLarge { .. }
             | NativeHttp2StackError::BodyReadTimeout
             | NativeHttp2StackError::BodyCapacityUnavailable
+            | NativeHttp2StackError::InvalidRequestHeader
             | NativeHttp2StackError::InvalidContentLength),
         )) => {
             return Ok(native_http2_stream_error_response(&error));
@@ -431,6 +432,10 @@ pub(crate) fn native_http2_stream_error_response(
             StatusCode::REQUEST_TIMEOUT,
             Bytes::from_static(b"request body timeout\n"),
         ),
+        NativeHttp2StackError::InvalidRequestHeader => NativeHttp2Response::new(
+            StatusCode::BAD_REQUEST,
+            Bytes::from_static(b"invalid HTTP/2 request header\n"),
+        ),
         NativeHttp2StackError::InvalidContentLength => NativeHttp2Response::new(
             StatusCode::BAD_REQUEST,
             Bytes::from_static(b"invalid content-length\n"),
@@ -476,7 +481,20 @@ fn validate_request(
             limit: policy.max_uri_bytes(),
         });
     }
+    validate_request_fields(request.headers())?;
     request_content_length(request.headers(), policy.max_body_bytes())?;
+    Ok(())
+}
+
+pub(crate) fn validate_request_fields(headers: &HeaderMap) -> Result<(), NativeHttp2StackError> {
+    for (name, value) in headers {
+        let value = value
+            .to_str()
+            .map_err(|_| NativeHttp2StackError::InvalidRequestHeader)?;
+        fluxheim_headers::IncomingHttpVersion::Http2
+            .validate_field(name.as_str(), value)
+            .map_err(|_| NativeHttp2StackError::InvalidRequestHeader)?;
+    }
     Ok(())
 }
 
@@ -540,5 +558,8 @@ async fn drain_request_body(
         .await
         .map_err(|_| NativeHttp2StackError::BodyReadTimeout)?
         .map_err(NativeHttp2StackError::BodyTrailers)?;
+    if let Some(fields) = &trailers {
+        validate_request_fields(fields)?;
+    }
     Ok((collector.finish().map_err(error)?, trailers))
 }

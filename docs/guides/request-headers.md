@@ -43,9 +43,19 @@ X-Forwarded-Proto. A TLS-terminating proxy connecting over HTTP therefore does
 not automatically make `{scheme}` become `https`.
 
 Only allow the application to receive traffic through the intended gateway, and
-keep application authentication independent. Add your own trusted identity names
-to `remove` if the upstream uses them. The built-in list cannot know every
-application's authorization header.
+keep application authentication independent. If a downstream service recognizes
+custom identity fields, list them in the same request table:
+
+```toml
+[headers.request]
+additional_identity_headers = ["X-Vendor-IP", "X-Internal-User"]
+```
+
+Fluxheim removes all incoming copies from headers and trailers before proxy
+authorization, mirroring and header generation. This applies even to trusted
+peers and when generation is disabled. It does not prevent an explicit
+replacement or a trusted authorization response from supplying a new value.
+Only trust the canonical field you configured the gateway to supply.
 
 For a name-by-name shortcut covering request, response and admin fields, use the
 [HTTP header quick reference](../reference/supported-headers.md).
@@ -60,6 +70,7 @@ below describe the ordinary build; privacy behavior is discussed separately.
 | --- | --- | --- |
 | `enabled` | `true` | False skips generation and custom mutations. Built-in stripping still applies to untrusted input. |
 | `strip_inbound_client_ip_headers` | `true` | Remove known identity fields before generation. False only allows pass-through from a trusted HTTP peer, without a listener-supplied PROXY address. |
+| `additional_identity_headers` | `[]` | Extra inbound identity names to strip, case-insensitive. Vhost and route lists extend inherited names. Up to 128 distinct names of at most 128 bytes each. |
 | `x_forwarded_for` | `replace` | `off`: remove X-Forwarded-For. `replace`: write one effective client IP. `append`: regenerate a normalized chain ending in the observed proxy. Neither mode copies unchecked prefixes. |
 | `x_real_ip` | `true` | Replace X-Real-IP with the effective client IP, or remove it when unavailable. False stops generation; it does not remove an existing field when stripping is also false. |
 | `x_forwarded_host` | `true` | Replace X-Forwarded-Host with Host captured before generic mutations. False with stripping off can preserve spoofed input. |
@@ -316,12 +327,15 @@ be forwarded. Only expose necessary metadata, and inspect the actual upstream
 request in the intended build profile.
 
 Configure each origin to trust only the generated address field agreed with
-the gateway, for example X-Real-IP. Use `remove` for custom aliases.
+the gateway, for example X-Real-IP. Use `additional_identity_headers` for custom aliases.
 Stripping covers trailers too. Repeating singleton credentials or asking
 `Connection` to remove identity, framing, authorization outputs or configured
 replacement/append fields makes a proxy request invalid (400). Connection
-options are limited to 128 tokens and 8192 bytes across field values.
+options are limited to 128 entries and 8192 bytes across field values.
+Empty entries are ignored but count toward the limit.
 Only a single `chunked` transfer coding is accepted on HTTP/1.1.
+HTTP/2 rejects connection-specific fields before request conversion and
+allows `TE` only with the value `trailers`.
 
 Transport rules also apply: HTTP/1 hop-by-hop fields and Connection-nominated
 fields are filtered, framing is owned by the writer, and Via/internal peer-fill

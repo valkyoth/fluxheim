@@ -399,7 +399,27 @@ fn rejects_invalid_connection_tokens() {
         Err(Http1ParseError::InvalidConnection)
     );
     assert_eq!(
-        http1_connection_directive(Http1Version::Http11, &[header("Connection", "")]),
+        Http1Header::new("Connection", "close\u{a0}"),
+        Err(Http1ParseError::InvalidHeaderValue)
+    );
+}
+
+#[test]
+fn empty_connection_members_are_ignored_within_a_bounded_budget() {
+    let directive = |value: &str| {
+        http1_connection_directive(Http1Version::Http11, &[header("Connection", value)])
+    };
+    assert_eq!(directive(""), Ok(Http1ConnectionDirective::Persistent));
+    assert_eq!(
+        directive(", keep-alive, ,close,"),
+        Ok(Http1ConnectionDirective::Close)
+    );
+    assert_eq!(
+        directive(&",".repeat(127)),
+        Ok(Http1ConnectionDirective::Persistent)
+    );
+    assert_eq!(
+        directive(&",".repeat(128)),
         Err(Http1ParseError::InvalidConnection)
     );
 }

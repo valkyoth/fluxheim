@@ -61,7 +61,7 @@ fn auth_projection_rejects_repeated_credentials_and_custom_singletons() {
 fn auth_context_omits_unavailable_metadata_without_inbound_fallback() {
     let mut request = request();
     request.headers.clear();
-    request.effective_client_addr = Some("192.0.2.12:1000".parse().unwrap());
+    request.peer_addr = Some("127.0.0.1:12345".parse().unwrap());
     for name in [
         "x-real-ip",
         "X-Real-Ip",
@@ -102,7 +102,7 @@ fn project(request: &NativeHttp1Request) -> Vec<(String, String)> {
 }
 
 #[test]
-fn auth_context_uses_transport_not_effective_client_or_forwarded_scheme() {
+fn auth_context_uses_resolved_client_and_transport_scheme() {
     let mut request = request();
     request.peer_addr = Some("127.0.0.1:12345".parse().unwrap());
     request.effective_client_addr = Some("192.0.2.12:1000".parse().unwrap());
@@ -122,7 +122,7 @@ fn auth_context_uses_transport_not_effective_client_or_forwarded_scheme() {
             if cfg!(feature = "privacy-mode") {
                 None
             } else {
-                Some("127.0.0.1")
+                Some("192.0.2.12")
             }
         );
     }

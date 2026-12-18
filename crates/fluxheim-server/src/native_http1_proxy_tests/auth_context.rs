@@ -14,10 +14,11 @@ const INPUT: &[(&str, &str)] = &[
     ("x-forwarded-uri", "/not-the-route"),
     ("x-auth-request-redirect", "/not-the-route"),
     ("x-test-context", "ordinary"),
+    ("x-vendor-ip", "192.0.2.55"),
 ];
 
 #[tokio::test]
-async fn configured_auth_sidecar_observes_transport_context_across_routes_and_protocols() {
+async fn configured_auth_sidecar_observes_resolved_client_across_routes_and_protocols() {
     for scope in ["proxy", "vhosts.proxy", "vhosts.routes.proxy"] {
         for trusted in [false, true] {
             tokio::time::timeout(Duration::from_secs(8), exercise(scope, trusted))
@@ -43,6 +44,11 @@ async fn exercise(scope: &str, trusted: bool) {
         "/ws/chat?q=1"
     };
     let sidecar = tokio::spawn(async move {
+        let client_ip = (!cfg!(feature = "privacy-mode")).then_some(if trusted {
+            "203.0.113.1"
+        } else {
+            "127.0.0.1"
+        });
         for _ in 0..3 {
             let (mut client, _) = auth.accept().await.unwrap();
             let head = crate::native_http1_test_utils::read_request_head(&mut client).await;
@@ -54,14 +60,9 @@ async fn exercise(scope: &str, trusted: bool) {
                 ("x-forwarded-host", Some("proxy.test")),
                 ("x-forwarded-proto", Some("http")),
                 ("x-test-context", Some("ordinary")),
-                (
-                    "x-forwarded-for",
-                    (!cfg!(feature = "privacy-mode")).then_some("127.0.0.1"),
-                ),
-                (
-                    "x-real-ip",
-                    (!cfg!(feature = "privacy-mode")).then_some("127.0.0.1"),
-                ),
+                ("x-vendor-ip", None),
+                ("x-forwarded-for", client_ip),
+                ("x-real-ip", client_ip),
             ] {
                 let mut values = head
                     .lines()

@@ -23,6 +23,7 @@ impl Http1ConnectionOptions {
         self.contains(name)
             || [
                 "connection",
+                "http2-settings",
                 "keep-alive",
                 "proxy-authenticate",
                 "proxy-authorization",
@@ -56,12 +57,19 @@ pub fn http1_connection_options(
     headers: &[Http1Header<'_>],
 ) -> Result<Http1ConnectionOptions, Http1ParseError> {
     let mut options = HashSet::new();
+    let mut remaining_empty = 128_usize;
     for header in headers {
         if !header.name().eq_ignore_ascii_case("connection") {
             continue;
         }
         for token in header.value().split(',') {
-            let token = token.trim();
+            let token = token.trim_matches([' ', '\t']);
+            if token.is_empty() {
+                remaining_empty = remaining_empty
+                    .checked_sub(1)
+                    .ok_or(Http1ParseError::InvalidConnection)?;
+                continue;
+            }
             if !http_token_valid(token) {
                 return Err(Http1ParseError::InvalidConnection);
             }

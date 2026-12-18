@@ -10,6 +10,7 @@ pub enum NativeHttp2StackError {
     UriTooLarge { len: usize, limit: usize },
     BodyReadTimeout,
     InvalidContentLength,
+    InvalidRequestHeader,
     BodyCapacityUnavailable,
     BodyTooLarge { limit: usize },
     BodyData(h2::Error),
@@ -58,6 +59,7 @@ impl std::fmt::Display for NativeHttp2StackError {
             Self::InvalidContentLength => {
                 write!(formatter, "native HTTP/2 content-length is invalid")
             }
+            Self::InvalidRequestHeader => write!(formatter, "invalid HTTP/2 request header"),
             Self::BodyCapacityUnavailable => {
                 write!(formatter, "native HTTP/2 body capacity is unavailable")
             }

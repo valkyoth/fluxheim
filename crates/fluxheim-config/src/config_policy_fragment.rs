@@ -187,6 +187,7 @@ policy_fragment!(RequestHeadersFragment => RequestHeaderPolicyConfig {
     values {
         enabled: bool,
         strip_inbound_client_ip_headers: bool,
+        additional_identity_headers: Vec<String>,
         x_forwarded_for: ForwardedClientIpHeaderMode,
         x_real_ip: bool,
         x_forwarded_host: bool,

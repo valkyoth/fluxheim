@@ -73,6 +73,8 @@ pub struct RequestHeaderPolicyOverlayConfig {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub strip_inbound_client_ip_headers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_identity_headers: Vec<String>,
     #[serde(default)]
     pub x_forwarded_for: Option<ForwardedClientIpHeaderMode>,
     #[serde(default)]
@@ -99,6 +101,7 @@ pub struct RequestHeaderPolicyOverlayConfig {
 
 impl RequestHeaderPolicyOverlayConfig {
     fn validate(&self) -> Result<(), ConfigError> {
+        validate_identity_headers(&self.additional_identity_headers)?;
         validate_header_add_aliases(
             "vhosts.headers.request",
             &self.set,
@@ -127,6 +130,8 @@ pub struct RequestHeaderPolicyConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub strip_inbound_client_ip_headers: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_identity_headers: Vec<String>,
     #[serde(default)]
     pub x_forwarded_for: ForwardedClientIpHeaderMode,
     #[serde(default = "default_true")]
@@ -156,6 +161,7 @@ impl Default for RequestHeaderPolicyConfig {
         Self {
             enabled: true,
             strip_inbound_client_ip_headers: true,
+            additional_identity_headers: Vec::new(),
             #[cfg(not(feature = "privacy-mode"))]
             x_forwarded_for: ForwardedClientIpHeaderMode::Replace,
             #[cfg(feature = "privacy-mode")]
@@ -176,6 +182,7 @@ impl Default for RequestHeaderPolicyConfig {
 
 impl RequestHeaderPolicyConfig {
     fn validate(&self) -> Result<(), ConfigError> {
+        validate_identity_headers(&self.additional_identity_headers)?;
         validate_header_add_aliases(
             "headers.request",
             &self.set,
@@ -197,6 +204,15 @@ impl RequestHeaderPolicyConfig {
     }
 
     fn apply_overlay(&mut self, overlay: &RequestHeaderPolicyOverlayConfig) {
+        for name in &overlay.additional_identity_headers {
+            if !self
+                .additional_identity_headers
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                self.additional_identity_headers.push(name.clone());
+            }
+        }
         if let Some(enabled) = overlay.enabled {
             self.enabled = enabled;
         }

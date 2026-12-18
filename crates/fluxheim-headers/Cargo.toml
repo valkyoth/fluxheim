@@ -13,3 +13,4 @@ privacy-mode = []
 [dependencies]
 fluxheim-config = { path = "../fluxheim-config" }
 fluxheim-protocol = { path = "../fluxheim-protocol" }
+log = "0.4.34"

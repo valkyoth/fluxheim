@@ -17,7 +17,7 @@ pub use client_ip::{
 };
 pub use hop_by_hop::{
     HOP_BY_HOP_REQUEST_HEADERS, HeaderPolicyError, HopByHopRequestHeaderPolicy,
-    hop_by_hop_request_header_policy, request_header_policy,
+    IncomingHttpVersion, http1_connection_nominations, request_header_policy,
 };
 
 pub const SPOOFABLE_CLIENT_IP_HEADERS: &[&str] = &[
@@ -132,6 +132,9 @@ pub fn join_forwarded_request_header<'a>(
     name: &str,
     values: impl Iterator<Item = &'a str>,
 ) -> Result<Option<String>, HeaderPolicyError> {
+    if !fluxheim_protocol::http_token_valid(name) {
+        return Err(HeaderPolicyError::InvalidField);
+    }
     let separator = if name.eq_ignore_ascii_case("cookie") {
         Some("; ")
     } else if [
@@ -167,6 +170,9 @@ pub fn join_forwarded_request_header<'a>(
         if fields.len() == MAX_JOIN_FIELDS || size > MAX_JOIN_BYTES {
             return Err(HeaderPolicyError::TooLarge);
         }
+        if !safe_value(value) {
+            return Err(HeaderPolicyError::InvalidField);
+        }
         fields.push(value);
     }
     Ok((!fields.is_empty()).then(|| fields.join(separator.unwrap_or_default())))
@@ -178,6 +184,12 @@ fn safe_value(value: &str) -> bool {
         .any(|b| (b.is_ascii_control() && b != b'\t') || b == 0x7f)
 }
 
+fn checked_rewrite(result: Result<(), fluxheim_config::ConfigError>) -> Option<()> {
+    result.inspect_err(|_| {
+        log::debug!(target: "fluxheim::headers", "skipped invalid response header rewrite rule");
+    }).ok()
+}
+
 pub fn rewrite_header_prefix(
     value: &str,
     rules: &[ResponseHeaderRewriteRuleConfig],
@@ -187,10 +199,11 @@ pub fn rewrite_header_prefix(
     }
     for rule in rules {
         if fluxheim_protocol::response_rewrite_prefix_matches(value, &rule.from) {
-            fluxheim_config::config_header::validate_response_header_rewrite_endpoint(
-                "rewrite", "location", "to", &rule.to,
-            )
-            .ok()?;
+            checked_rewrite(
+                fluxheim_config::config_header::validate_response_header_rewrite_endpoint(
+                    "rewrite", "location", "to", &rule.to,
+                ),
+            )?;
             let rest = value.get(rule.from.len()..)?;
             let mut rewritten = String::with_capacity(rule.to.len().checked_add(rest.len())?);
             rewritten.push_str(&rule.to);
@@ -284,14 +297,16 @@ fn rewrite_cookie_domain(value: &str, rules: &[ResponseHeaderRewriteRuleConfig])
     let domain = value.strip_prefix('.').unwrap_or(value);
     for rule in rules {
         if domain.eq_ignore_ascii_case(rule.from.strip_prefix('.').unwrap_or(&rule.from)) {
-            fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
-                "rewrite", "from", &rule.from,
-            )
-            .ok()?;
-            fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
-                "rewrite", "to", &rule.to,
-            )
-            .ok()?;
+            checked_rewrite(
+                fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
+                    "rewrite", "from", &rule.from,
+                ),
+            )?;
+            checked_rewrite(
+                fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
+                    "rewrite", "to", &rule.to,
+                ),
+            )?;
             return Some(rule.to.clone());
         }
     }
@@ -299,22 +314,24 @@ fn rewrite_cookie_domain(value: &str, rules: &[ResponseHeaderRewriteRuleConfig])
 }
 
 fn rewrite_cookie_path(value: &str, rules: &[ResponseHeaderRewriteRuleConfig]) -> Option<String> {
-    let value = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
+    // A quoted Path uses the browser's default path. Never make it explicit.
+    if !value.starts_with('/') || value.ends_with('"') {
+        return None;
+    }
     for rule in rules {
         if let Some(rest) = value.strip_prefix(&rule.from)
             && (rest.is_empty() || rest.starts_with('/') || rule.from.ends_with('/'))
         {
-            fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
-                "rewrite", "from", &rule.from,
-            )
-            .ok()?;
-            fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
-                "rewrite", "to", &rule.to,
-            )
-            .ok()?;
+            checked_rewrite(
+                fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
+                    "rewrite", "from", &rule.from,
+                ),
+            )?;
+            checked_rewrite(
+                fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
+                    "rewrite", "to", &rule.to,
+                ),
+            )?;
             return Some(format!("{}{rest}", rule.to));
         }
     }
@@ -460,8 +477,17 @@ mod tests {
                 "quoted=1; Domain=\"backend.internal\"; Path=\"/app/admin\"; HttpOnly",
                 &rewrite
             ),
-            Some("quoted=1; Domain=\"backend.internal\"; Path=/admin; HttpOnly".to_owned())
+            None
         );
+        for path in ["\"/app/admin\"", "\"/app/admin", "/app/admin\""] {
+            assert_eq!(
+                rewrite_set_cookie_value(
+                    &format!("id=1; Domain=backend.internal; Path={path}"),
+                    &rewrite
+                ),
+                Some(format!("id=1; Domain=example.test; Path={path}"))
+            );
+        }
         assert_eq!(
             rewrite_set_cookie_value("Domain=backend.internal; Secure", &rewrite),
             None
@@ -470,6 +496,22 @@ mod tests {
             rewrite_set_cookie_value("Path=/app/session; Secure", &rewrite),
             None
         );
+    }
+
+    #[test]
+    fn projection_validates_names_and_every_value_before_joining() {
+        use super::HeaderPolicyError::InvalidField;
+        for value in ["a\r\nb", "\0", "\u{7f}", "\u{b}"] {
+            assert_eq!(
+                join_forwarded_request_header("accept", ["first", value].into_iter()),
+                Err(InvalidField)
+            );
+        }
+        assert_eq!(
+            join_forwarded_request_header("bad:name", std::iter::empty()),
+            Err(InvalidField)
+        );
+        assert!(join_forwarded_request_header("cookie", ["a=1\t"].into_iter()).is_ok());
     }
 
     #[test]

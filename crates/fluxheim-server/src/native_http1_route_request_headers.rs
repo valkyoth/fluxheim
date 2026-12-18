@@ -21,6 +21,7 @@ pub(crate) struct NativeRouteRequestHeaderPolicy {
     configured: bool,
     enabled: bool,
     strip_inbound_client_ip_headers: bool,
+    additional_identity_headers: Vec<String>,
     #[cfg(not(feature = "privacy-mode"))]
     x_forwarded_for: ForwardedClientIpHeaderMode,
     #[cfg(not(feature = "privacy-mode"))]
@@ -44,6 +45,7 @@ impl NativeRouteRequestHeaderPolicy {
             configured: true,
             enabled: policy.enabled,
             strip_inbound_client_ip_headers: policy.strip_inbound_client_ip_headers,
+            additional_identity_headers: policy.additional_identity_headers.clone(),
             #[cfg(not(feature = "privacy-mode"))]
             x_forwarded_for: policy.x_forwarded_for,
             #[cfg(not(feature = "privacy-mode"))]
@@ -91,9 +93,26 @@ impl NativeRouteRequestHeaderPolicy {
             }
         }
         policy.unset = overlay.effective_unset();
+        policy
+            .additional_identity_headers
+            .clone_from(&overlay.additional_identity_headers);
         policy.set = overlay.effective_set().into_iter().collect();
         policy.append = flatten_append_headers(&overlay.append);
         policy
+    }
+
+    pub(crate) fn strip_identity_aliases(&self, request: &mut NativeHttp1Request) {
+        if self.additional_identity_headers.is_empty() {
+            return;
+        }
+        let keep = |(name, _): &(String, String)| {
+            !self
+                .additional_identity_headers
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+        };
+        request.headers.retain(keep);
+        request.trailers.retain(keep);
     }
 
     pub(crate) fn resolve_client(&self, request: &NativeHttp1Request) -> Option<ForwardedClient> {
@@ -123,6 +142,7 @@ impl NativeRouteRequestHeaderPolicy {
         let Some(client) = self.resolve_client(request) else {
             return false;
         };
+        self.strip_identity_aliases(request);
         self.apply_resolved(request, context, owned, &client)
     }
 
@@ -143,12 +163,12 @@ impl NativeRouteRequestHeaderPolicy {
             let values = request
                 .headers
                 .iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
-                .map(|(_, v)| v.as_str());
-            let Ok(policy) = fluxheim_headers::hop_by_hop_request_header_policy(values, []) else {
+                .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+                .map(|(_, value)| value.as_str());
+            let Ok(nominations) = fluxheim_headers::http1_connection_nominations(values) else {
                 return false;
             };
-            if policy.connection_listed_headers().iter().any(|token| {
+            if nominations.iter().any(|token| {
                 is_owned(token)
                     || (self.enabled
                         && self

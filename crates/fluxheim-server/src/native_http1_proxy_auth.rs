@@ -333,7 +333,9 @@ fn native_auth_input_header_value(
     if name.eq_ignore_ascii_case("x-forwarded-for") || name.eq_ignore_ascii_case("x-real-ip") {
         #[cfg(not(feature = "privacy-mode"))]
         {
-            return Ok(request.peer_addr.map(|peer| peer.ip().to_string()));
+            return Ok(request
+                .effective_client_addr
+                .map(|client| client.ip().to_string()));
         }
         #[cfg(feature = "privacy-mode")]
         {
