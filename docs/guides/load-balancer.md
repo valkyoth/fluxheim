@@ -531,8 +531,11 @@ A completed sample **at or above** 500 ms counts as a failure. Setting
 `max_latency_ms = 0` disables latency classification, not status/transport
 failure handling. The same latency threshold works with other selectors too.
 Existing minimum-healthy and strict-health/fail-open rules still govern whether
-an ejected member can be selected. Do not tune this threshold using full-body
-download time. Parsing a config is not live proof or release acceptance evidence.
+an ejected member can be selected. Clients can request expensive operations
+that delay response headers even when a backend is healthy. For pools with
+highly variable request costs, leave `max_latency_ms = 0` and use active
+readiness checks plus status and transport failures. Do not tune this
+threshold using full-body download time.
 
 ## Keep Related Requests Together
 
@@ -576,18 +579,30 @@ of the provisional reserve (rounded up, maximum 64); the enclosing /16 or
 /48 gets half (rounded up, maximum 1,024). For example, a 1,000-row table
 reserves 100 slots, allowing 25 and 50 evictions respectively. Fixed-size
 counters keep memory bounded; different prefixes can share a counter.
-When either budget runs out, the request still goes to an eligible backend
+After live evictions reach half the reserve in a window (rounded up, capped
+at 49,152), only unused network counters can take a first turn, still subject
+to the aggregate limit. In the 1,000-row example, after 50 evictions a
+network that has already evicted a row must wait for the next window.
+
+Each pool allocates 32 KiB of counters on its first live eviction: 16,384
+network counters and 8,192 aggregate counters. If a limit is reached, the
+request still goes to an eligible backend
 but does not create an affinity entry. Existing mappings, unused capacity
 and expired rows do not consume this budget. Managed cookies are unaffected.
 
 The limits use the effective client address at insertion, not the routing key.
-Clients sharing a NAT or a proxy address share these limits. Configure
-`server.trusted_proxies` only for known intermediaries. Missing addresses
+Clients sharing a NAT or unresolved CDN address share at most 64 live
+evictions per second in a full pool, often fewer. This is separate from the
+64 protected rows. Configure [trusted proxies](request-headers.md#trusted-proxies-and-client-identity)
+only for known intermediaries. Missing addresses
 share a single quota. Checkpoints store keyed prefix tags, not raw networks.
 Older rows share the unknown quota at each missing level. Restored rows over
 a limit remain usable but provisional.
 
-Managed cookies encrypt and authenticate the backend identifier and expiry.
+**Prefer `managed-cookie` for cookie-capable clients when stickiness matters
+under heavy session churn.** Many unrelated networks can still exhaust
+table budgets. Managed cookies bypass the table and encrypt and authenticate
+the backend identifier and expiry.
 The cookie name is authenticated too. Cookies are routing hints, not logins.
 They do not consume table slots or contribute to session counts. Clearing
 persistence invalidates all cookies for the pool, even when the cleared row
@@ -599,7 +614,9 @@ Managed cookies default to Secure, HttpOnly and SameSite=Lax. Use HTTPS in a
 browser; the loopback HTTP demo is not a browser cookie deployment recipe.
 SameSite=None requires Secure. The encryption keys are process-local and rotate;
 they are not shared across nodes or restored by the runtime state file. A
-restart or another node can therefore invalidate an affinity cookie.
+restart, a reload that rebuilds the pool, or a switch to another node can
+therefore invalidate an affinity cookie. Keep application session data
+available across backends if clients must survive reassignment.
 Persistence is unavailable in privacy-mode builds.
 
 ## Discover Backends

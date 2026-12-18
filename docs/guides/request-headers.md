@@ -140,6 +140,13 @@ the field is absent, it uses the socket peer. An empty or malformed examined
 hop or an over-limit suffix instead returns **400** before access decisions.
 IPv4-mapped IPv6 addresses are normalized to IPv4.
 
+For [load-balancer affinity](load-balancer.md#keep-related-requests-together),
+visitors behind an untrusted CDN peer or shared NAT can share one address.
+When the table is full, their IPv4 /24 or IPv6 /64 shares at most 64 live
+evictions per pool per one-second window, and sometimes fewer. New requests
+still run but may not get a sticky assignment. Trust only verified proxies;
+adding a NAT gateway cannot recover addresses it does not forward.
+
 For example, the trusted socket peer `192.0.2.10` sends this field, with
 `2001:db8::10` also trusted as in the example above:
 

@@ -23,40 +23,51 @@ pub(super) enum Write {
     Skipped,
 }
 
-// Only allocated at the first live eviction. The keyed prefix tags spread
-// sources over a fixed 4 KiB: collisions share a limit, never extra capacity.
-const EVICTION_BUCKETS: usize = 1024;
+// Allocate 32 KiB on the first live eviction. A network needs at most
+// 64 credits, while an aggregate can use up to 1,024.
+const NETWORK_BUCKETS: usize = 16_384;
+const AGGREGATE_BUCKETS: usize = 8_192;
+// Preserve the old worst-case bound even if every bucket takes a first turn.
+const MAX_REPEAT_THRESHOLD: usize = 65_536 - NETWORK_BUCKETS;
 #[derive(Debug)]
 struct EvictionWindow {
     started: Instant,
-    networks: [u16; EVICTION_BUCKETS],
-    aggregates: [u16; EVICTION_BUCKETS],
+    admitted: usize,
+    networks: Box<[u8]>,
+    aggregates: Box<[u16]>,
 }
 
 impl EvictionWindow {
     fn new(now: Instant) -> Self {
         Self {
             started: now,
-            networks: [0; EVICTION_BUCKETS],
-            aggregates: [0; EVICTION_BUCKETS],
+            admitted: 0,
+            networks: vec![0; NETWORK_BUCKETS].into_boxed_slice(),
+            aggregates: vec![0; AGGREGATE_BUCKETS].into_boxed_slice(),
         }
     }
 
     fn admit(&mut self, now: Instant, entry: &Entry, reserve: usize) -> bool {
         if now.saturating_duration_since(self.started) >= Duration::from_secs(1) {
             self.started = now;
+            self.admitted = 0;
             self.networks.fill(0);
             self.aggregates.fill(0);
         }
-        let network = &mut self.networks[entry.network as usize % EVICTION_BUCKETS];
-        let aggregate = &mut self.aggregates[entry.aggregate as usize % EVICTION_BUCKETS];
-        if usize::from(*network) >= reserve.div_ceil(4).min(64)
+        let network = &mut self.networks[entry.network as usize % NETWORK_BUCKETS];
+        let aggregate = &mut self.aggregates[entry.aggregate as usize % AGGREGATE_BUCKETS];
+        // A shared hard stop would let early arrivals exclude every other
+        // network. Once busy, admit only unused buckets within aggregate limits.
+        let busy = self.admitted >= reserve.div_ceil(2).min(MAX_REPEAT_THRESHOLD);
+        if (busy && *network != 0)
+            || usize::from(*network) >= reserve.div_ceil(4).min(64)
             || usize::from(*aggregate) >= reserve.div_ceil(2).min(1024)
         {
             return false;
         }
         *network += 1;
         *aggregate += 1;
+        self.admitted += 1;
         true
     }
 }
@@ -69,7 +80,7 @@ pub(super) struct Table {
     confirmed_by_aggregate: HashMap<u64, usize>,
     confirmed: BTreeSet<(Instant, Key)>,
     probation: BTreeSet<(Instant, Key)>,
-    evictions: Option<Box<EvictionWindow>>,
+    evictions: Option<EvictionWindow>,
     by_backend: HashMap<u64, BTreeSet<Key>>,
 }
 
@@ -160,7 +171,7 @@ impl Table {
             if expiry > now
                 && !self
                     .evictions
-                    .get_or_insert_with(|| Box::new(EvictionWindow::new(now)))
+                    .get_or_insert_with(|| EvictionWindow::new(now))
                     .admit(now, &entry, reserve)
             {
                 return Write::Skipped;
@@ -327,6 +338,52 @@ fn exhausted_eviction_budget_does_not_prevent_reclaiming_expired_rows() {
 }
 
 #[test]
+fn former_bucket_neighbors_get_separate_eviction_budgets() {
+    let now = Instant::now();
+    let mut window = EvictionWindow::new(now);
+    let entry = Entry {
+        network: 1,
+        aggregate: 2,
+        backend_key: 1,
+        expires_at: now + Duration::from_secs(60),
+    };
+    for _ in 0..64 {
+        assert!(window.admit(now, &entry, 100_000));
+    }
+    assert!(!window.admit(now, &entry, 100_000));
+    let neighbor = Entry {
+        network: 1025,
+        ..entry
+    };
+    assert!(window.admit(now, &neighbor, 100_000));
+}
+
+#[test]
+fn busy_pool_limits_repeat_evictions_but_leaves_a_first_turn() {
+    let now = Instant::now();
+    let mut window = EvictionWindow::new(now);
+    let entry = |prefix| Entry {
+        network: prefix,
+        aggregate: prefix,
+        backend_key: 1,
+        expires_at: now + Duration::from_secs(60),
+    };
+    // Neither per-prefix limit has been reached when the pool hits 50%.
+    for prefix in 0..5 {
+        for _ in 0..10 {
+            assert!(window.admit(now, &entry(prefix), 100));
+        }
+    }
+    assert!(!window.admit(now, &entry(0), 100));
+    assert!(window.admit(now, &entry(5), 100));
+    assert!(!window.admit(now, &entry(5), 100));
+    assert!(window.admit(now, &entry(6), 100));
+    let next = now + Duration::from_secs(1);
+    assert!(window.admit(next, &entry(0), 100));
+    assert!(window.admit(next, &entry(0), 100));
+}
+
+#[test]
 fn large_tables_cap_evictions_even_when_networks_change() {
     let now = Instant::now();
     let mut window = EvictionWindow::new(now);
@@ -351,8 +408,41 @@ fn large_tables_cap_evictions_even_when_networks_change() {
     assert!(!window.admit(now, &entry, 100_000));
     entry.aggregate = 8;
     assert!(window.admit(now, &entry, 100_000));
-    entry.network = EVICTION_BUCKETS as u64;
+    entry.network = NETWORK_BUCKETS as u64;
     assert!(!window.admit(now, &entry, 100_000));
+}
+
+#[test]
+fn busiest_window_retains_aggregate_and_total_bounds() {
+    let now = Instant::now();
+    let mut window = EvictionWindow::new(now);
+    let mut entry = Entry {
+        network: 0,
+        aggregate: 0,
+        backend_key: 1,
+        expires_at: now + Duration::from_secs(60),
+    };
+    for network in 0..MAX_REPEAT_THRESHOLD / 64 {
+        entry.network = network as u64;
+        entry.aggregate = (network / 16) as u64;
+        for _ in 0..64 {
+            assert!(window.admit(now, &entry, 100_000));
+        }
+    }
+    assert_eq!(window.admitted, MAX_REPEAT_THRESHOLD);
+    entry.network += 1;
+    // Even an unused network cannot exceed its aggregate's limit.
+    assert!(!window.admit(now, &entry, 100_000));
+    entry.aggregate += 1;
+    assert!(window.admit(now, &entry, 100_000));
+    assert!(!window.admit(now, &entry, 100_000));
+    for network in 0..NETWORK_BUCKETS {
+        entry.network = network as u64;
+        entry.aggregate = network as u64;
+        window.admit(now, &entry, 100_000);
+        assert!(!window.admit(now, &entry, 100_000));
+    }
+    assert!(window.admitted <= 65_536);
 }
 
 #[test]

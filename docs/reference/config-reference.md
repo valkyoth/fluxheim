@@ -190,6 +190,11 @@ Notes:
   Load-balancer affinity uses the effective client IP for promotion quotas.
   Clients sharing a NAT or unresolved CDN address share a budget of 64
   protected rows per IPv4 /24 or IPv6 /64, subject to 1,024 per /16 or /48.
+  Separately, when a pool's table is full, that /24 or /64 can replace at
+  most 64 live provisional rows per one-second window, fewer for small or
+  busy pools. Requests still run when no new mapping can be stored.
+  [Managed cookies](../guides/load-balancer.md#keep-related-requests-together)
+  avoid table contention for clients that accept cookies.
   Missing addresses and older checkpoints share the unknown quota at each
   missing prefix level. Excess rows remain provisional, not denied.
   The list is capped at 512 entries. Entries must be
