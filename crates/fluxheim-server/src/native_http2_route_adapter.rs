@@ -354,6 +354,10 @@ mod tests {
     fn h2_adapter_checks_protocol_before_mapping_to_http1() {
         for (name, value, accepted) in [
             ("te", "trailers", true),
+            ("te", "\tTrailers ", false),
+            ("x-test", " leading", false),
+            ("x-test", "trailing\t", false),
+            ("x-test", "internal space", true),
             ("te", "gzip", false),
             ("connection", "close", false),
             ("transfer-encoding", "chunked", false),

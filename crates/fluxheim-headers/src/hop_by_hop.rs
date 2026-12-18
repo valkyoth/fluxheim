@@ -49,21 +49,25 @@ impl IncomingHttpVersion {
         if !fluxheim_protocol::http_token_valid(name) || !super::safe_value(value) {
             return Err(HeaderPolicyError::InvalidField);
         }
-        if self != Self::Http1
-            && ([
-                "connection",
-                "proxy-connection",
-                "keep-alive",
-                "transfer-encoding",
-                "upgrade",
-                "http2-settings",
-            ]
-            .iter()
-            .any(|field| field.eq_ignore_ascii_case(name))
-                || (name.eq_ignore_ascii_case("te")
-                    && !value
-                        .trim_matches([' ', '\t'])
-                        .eq_ignore_ascii_case("trailers")))
+        if self == Self::Http1 {
+            return Ok(());
+        }
+        // Validate the received field before any HTTP/1 normalization.
+        if name.bytes().any(|byte| byte.is_ascii_uppercase())
+            || value.starts_with([' ', '\t'])
+            || value.ends_with([' ', '\t'])
+        {
+            return Err(HeaderPolicyError::InvalidField);
+        }
+        if matches!(
+            name,
+            "connection"
+                | "proxy-connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "upgrade"
+                | "http2-settings"
+        ) || (name == "te" && !value.eq_ignore_ascii_case("trailers"))
         {
             return Err(HeaderPolicyError::InvalidFraming);
         }
@@ -257,13 +261,13 @@ mod tests {
             request_header_policy(version, &[(name.into(), value.into())])
         };
         for (name, value) in [
-            ("Connection", "close"),
-            ("Transfer-Encoding", "chunked"),
-            ("Proxy-Connection", ""),
-            ("Keep-Alive", "timeout=1"),
-            ("Upgrade", "h2c"),
-            ("HTTP2-Settings", "AA"),
-            ("TE", "gzip"),
+            ("connection", "close"),
+            ("transfer-encoding", "chunked"),
+            ("proxy-connection", ""),
+            ("keep-alive", "timeout=1"),
+            ("upgrade", "h2c"),
+            ("http2-settings", "AA"),
+            ("te", "gzip"),
             ("te", "trailers, chunked"),
             ("te", ""),
         ] {
@@ -276,12 +280,43 @@ mod tests {
             }
         }
         for version in [Http1, Http2, Http3] {
-            assert!(check(version, "TE", "\tTrailers ").is_ok());
+            assert!(check(version, "te", "Trailers").is_ok());
             for (name, value) in [("", "v"), ("bad name", "v"), ("x", "v\r\n"), ("x", "\0")] {
                 assert_eq!(
                     check(version, name, value),
                     Err(HeaderPolicyError::InvalidField)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn binary_protocols_reject_noncanonical_fields_without_trimming() {
+        use IncomingHttpVersion::*;
+        for (name, value) in [
+            ("X-Test", "a"),
+            ("x-TesT", "a"),
+            ("TE", "trailers"),
+            ("te", "\tTrailers "),
+            ("x-test", " a"),
+            ("x-test", "a "),
+            ("x-test", "\ta"),
+            ("x-test", "a\t"),
+            ("x-test", " "),
+        ] {
+            let fields = [(name.to_owned(), value.to_owned())];
+            assert!(request_header_policy(Http1, &fields).is_ok());
+            for version in [Http2, Http3] {
+                assert_eq!(
+                    request_header_policy(version, &fields),
+                    Err(HeaderPolicyError::InvalidField),
+                    "{version:?} {name:?}: {value:?}"
+                );
+            }
+        }
+        for version in [Http2, Http3] {
+            for value in ["", "a b", "a\tb"] {
+                assert_eq!(version.validate_field("x-test", value), Ok(()));
             }
         }
     }

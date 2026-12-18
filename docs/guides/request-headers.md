@@ -55,7 +55,9 @@ Fluxheim removes all incoming copies from headers and trailers before proxy
 authorization, mirroring and header generation. This applies even to trusted
 peers and when generation is disabled. It does not prevent an explicit
 replacement or a trusted authorization response from supplying a new value.
-Only trust the canonical field you configured the gateway to supply.
+The list defaults to empty. Fluxheim cannot infer which custom fields an
+application trusts. Inventory those names when adding or changing an upstream.
+Configure the application to trust only the canonical field the gateway supplies.
 
 For a name-by-name shortcut covering request, response and admin fields, use the
 [HTTP header quick reference](../reference/supported-headers.md).
@@ -334,8 +336,9 @@ replacement/append fields makes a proxy request invalid (400). Connection
 options are limited to 128 entries and 8192 bytes across field values.
 Empty entries are ignored but count toward the limit.
 Only a single `chunked` transfer coding is accepted on HTTP/1.1.
-HTTP/2 rejects connection-specific fields before request conversion and
-allows `TE` only with the value `trailers`.
+HTTP/2 requires lowercase field names and rejects values that start or end
+with spaces or tabs. Fluxheim checks these rules before request conversion,
+rejects connection-specific fields and allows `te` only for `trailers`.
 
 Transport rules also apply: HTTP/1 hop-by-hop fields and Connection-nominated
 fields are filtered, framing is owned by the writer, and Via/internal peer-fill

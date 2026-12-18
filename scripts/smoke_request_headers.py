@@ -109,10 +109,16 @@ def main():
             fields = capture(port, extra={"X-Real-IP": "198.51.100.90", "X-Internal-User": "spoof"})["headers"]
             assert "x-real-ip" not in fields and fields["x-internal-user"] == ["spoof"]
             assert "x-public-host" not in fields
-        protected = replace_once(disabled, "[headers.request]\n", '[headers.request]\nadditional_identity_headers = ["X-Vendor-IP"]\n')
+        protected = replace_once(
+            disabled, "[headers.request]\n",
+            '[headers.request]\nadditional_identity_headers = ["X-Vendor-IP", "X-Internal-User"]\n',
+        )
         with gateway(protected, upstream) as port:
-            fields = capture(port, extra={"X-Vendor-Ip": "192.0.2.55"})["headers"]
-            assert "x-vendor-ip" not in fields
+            fields = capture(port, extra={
+                "X-Vendor-Ip": "192.0.2.55", "x-INTERNAL-user": "fixture", "X-Other": "kept",
+            })["headers"]
+            assert "x-vendor-ip" not in fields and "x-internal-user" not in fields
+            assert fields["x-other"] == ["kept"]
         variables = replace_once(source, '[headers.request.add]',
             '[headers.request.add]\nx-copy-agent = "{http.user-agent}"\nx-absent = "prefix-{http.user-agent}"\nx-cert = "{tls.client_cert_sha256}"\nx-organization = "{tls.client_cert_organization}"\nx-cipher = "{tls.cipher}"')
         with gateway(variables, upstream) as port:
