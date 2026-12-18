@@ -30,6 +30,33 @@ use super::{
 use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
 
 #[tokio::test]
+async fn exec_round_checks_more_members_than_the_parallel_limit() {
+    let command = std::env::current_exe().unwrap().display().to_string();
+    let mut config = ProxyConfig {
+        upstreams: (3000..3024)
+            .map(|port| format!("127.0.0.1:{port}"))
+            .collect(),
+        ..Default::default()
+    };
+    config.load_balance.health_check = LoadBalanceHealthCheckConfig {
+        protocol: LoadBalanceHealthCheckProtocol::Exec,
+        enabled: true,
+        consecutive_failure: 1,
+        exec_command: Some(command.clone()),
+        exec_allowed_commands: vec![command],
+        exec_args: vec!["--help".into()],
+        exec_timeout_secs: Some(10),
+        ..Default::default()
+    };
+    let pool = UpstreamLoadBalancer::from_proxy_config(&config)
+        .unwrap()
+        .unwrap();
+    // The configuration forbids parallel exec; exercise the runtime directly.
+    pool.run_health_check(true).await;
+    assert_eq!(pool.runtime_stats().ready_backend_count, 24);
+}
+
+#[tokio::test]
 async fn tcp_health_check_transitions_backend_readiness() {
     install_test_crypto_provider();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

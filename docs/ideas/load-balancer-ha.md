@@ -5,12 +5,12 @@ separates that behavior from planned cluster support.
 
 ## Current Behavior
 
-- `mode = "managed-cookie"` emits a signed cookie on eligible 2xx/3xx
-  backend responses. The backend identifier is authenticated, not encrypted.
+- `mode = "managed-cookie"` emits an encrypted cookie on eligible 2xx/3xx
+  backend responses. The backend identifier and expiry are authenticated.
 - The token carries its own expiry and needs no persistence table entry.
-- Signing keys are generated locally, rotate daily, and verify the current or
-  previous generation.
-- Persistence tables and signing keys are not shared between Fluxheim nodes.
+- Encryption keys rotate daily. The current and previous generations
+  can decrypt unexpired cookies.
+- Persistence tables and encryption keys are not shared between Fluxheim nodes.
 - Process restart invalidates managed cookies. Table-backed affinity can
   survive restart with a configured runtime state file.
 
@@ -44,7 +44,7 @@ Any cookie-mirroring implementation must include:
 
 ## Current Limits
 
-Fluxheim does not implement shared signing keys, cross-node persistence-table
+Fluxheim does not implement shared encryption keys, cross-node persistence-table
 synchronization or active-active cookie mirroring. Stateless cookie failover
-would require common backend identities, signing keys and an expiry model
+would require common backend identities, encryption keys and an expiry model
 that works across processes.

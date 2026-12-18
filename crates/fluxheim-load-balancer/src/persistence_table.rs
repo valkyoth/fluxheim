@@ -4,6 +4,7 @@ use std::time::Instant;
 pub(super) type Key = [u8; 32];
 const MAINTENANCE_BATCH: usize = 32;
 const MAX_CONFIRMED_PER_NETWORK: usize = 64;
+const MAX_CONFIRMED_PER_AGGREGATE: usize = 1024;
 // Bound time spent copying rows and leave space for policy overrides.
 pub(super) const CHECKPOINT_ROWS: usize = 65536;
 
@@ -11,6 +12,7 @@ pub(super) const CHECKPOINT_ROWS: usize = 65536;
 pub(super) struct Entry {
     pub(super) backend_key: u64,
     pub(super) network: u64,
+    pub(super) aggregate: u64,
     pub(super) expires_at: Instant,
 }
 
@@ -19,6 +21,7 @@ pub(super) struct Table {
     entries: HashMap<Key, Entry>,
     protected_limit: usize,
     confirmed_by_network: HashMap<u64, usize>,
+    confirmed_by_aggregate: HashMap<u64, usize>,
     confirmed: BTreeSet<(Instant, Key)>,
     probation: BTreeSet<(Instant, Key)>,
     by_backend: HashMap<u64, BTreeSet<Key>>,
@@ -31,12 +34,17 @@ impl Table {
 
     fn remove(&mut self, key: &Key) {
         if let Some(old) = self.entries.remove(key) {
-            if self.confirmed.remove(&(old.expires_at, *key))
-                && let Some(count) = self.confirmed_by_network.get_mut(&old.network)
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.confirmed_by_network.remove(&old.network);
+            if self.confirmed.remove(&(old.expires_at, *key)) {
+                for (counts, tag) in [
+                    (&mut self.confirmed_by_network, old.network),
+                    (&mut self.confirmed_by_aggregate, old.aggregate),
+                ] {
+                    if let Some(count) = counts.get_mut(&tag) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            counts.remove(&tag);
+                        }
+                    }
                 }
             }
             self.probation.remove(&(old.expires_at, *key));
@@ -52,8 +60,7 @@ impl Table {
     pub(super) fn lookup(&mut self, key: &Key, now: Instant) -> Option<u64> {
         let entry = self.entries.get(key)?;
         if entry.expires_at > now {
-            // Promotions never demote a live assignment. Keep at least one
-            // provisional slot and limit protection per source network.
+            // Charge both prefix levels only when a provisional row is promoted.
             let row = (entry.expires_at, *key);
             if self.confirmed.len() < self.protected_limit
                 && self
@@ -62,10 +69,20 @@ impl Table {
                     .copied()
                     .unwrap_or_default()
                     < MAX_CONFIRMED_PER_NETWORK
+                && self
+                    .confirmed_by_aggregate
+                    .get(&entry.aggregate)
+                    .copied()
+                    .unwrap_or_default()
+                    < MAX_CONFIRMED_PER_AGGREGATE
                 && self.probation.remove(&row)
             {
                 self.confirmed.insert(row);
                 *self.confirmed_by_network.entry(entry.network).or_default() += 1;
+                *self
+                    .confirmed_by_aggregate
+                    .entry(entry.aggregate)
+                    .or_default() += 1;
             }
             return Some(entry.backend_key);
         }
@@ -77,7 +94,7 @@ impl Table {
         if capacity == 0 {
             return false;
         }
-        self.protected_limit = capacity.saturating_sub(1);
+        self.protected_limit = capacity.saturating_sub(capacity.div_ceil(10));
         let fresh = !self.entries.contains_key(&key);
         if !fresh {
             self.remove(&key);
@@ -176,6 +193,7 @@ fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
     let mut table = Table::default();
     let entry = |backend_key, secs| Entry {
         network: 0,
+        aggregate: 0,
         backend_key,
         expires_at: now + std::time::Duration::from_secs(secs),
     };
@@ -204,6 +222,7 @@ fn returning_sessions_survive_churn_but_still_expire() {
             Entry {
                 backend_key: id.into(),
                 network: 0,
+                aggregate: 0,
                 expires_at: now + std::time::Duration::from_secs(id.into()),
             },
             3,
@@ -232,6 +251,7 @@ fn promotion_budgets_are_isolated_and_reclaimed() {
             [id; 32],
             Entry {
                 network,
+                aggregate: 1,
                 backend_key: network,
                 expires_at: now + std::time::Duration::from_secs(60),
             },
@@ -250,5 +270,51 @@ fn promotion_budgets_are_isolated_and_reclaimed() {
         table.expire(now + std::time::Duration::from_secs(61));
     }
     assert!(table.confirmed_by_network.is_empty());
+    assert!(table.confirmed_by_aggregate.is_empty());
     assert_eq!(table.len(), 0);
+}
+
+#[test]
+fn aggregate_limit_and_provisional_reserve_are_independent() {
+    let now = Instant::now();
+    let add = |table: &mut Table, id: u64, aggregate, capacity| {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&id.to_le_bytes());
+        assert!(table.insert(
+            key,
+            Entry {
+                backend_key: 1,
+                network: id,
+                aggregate,
+                expires_at: now + std::time::Duration::from_secs(60),
+            },
+            capacity
+        ));
+        assert_eq!(table.lookup(&key, now), Some(1));
+        key
+    };
+    let mut table = Table::default();
+    for id in 0..1024 {
+        add(&mut table, id, 10, 2048);
+    }
+    let pending = add(&mut table, 1024, 10, 2048);
+    add(&mut table, 1025, 11, 2048);
+    assert_eq!(
+        table.confirmed_by_aggregate,
+        HashMap::from([(10, 1024), (11, 1)])
+    );
+    assert_eq!(table.probation.len(), 1);
+    table.remove(&[0; 32]);
+    table.lookup(&pending, now);
+    assert!(table.probation.is_empty());
+    assert_eq!(table.confirmed_by_aggregate[&10], 1024);
+
+    for capacity in [1, 10, 11, 100] {
+        let mut small = Table::default();
+        for id in 0..2 * capacity {
+            add(&mut small, id as u64, 10, capacity);
+        }
+        assert_eq!(small.probation.len(), capacity.div_ceil(10));
+        assert_eq!(small.len(), capacity);
+    }
 }

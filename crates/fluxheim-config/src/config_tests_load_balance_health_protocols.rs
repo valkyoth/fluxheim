@@ -14,10 +14,43 @@ fn exec_probe_requires_an_installed_command_only_during_runtime_validation() {
     config.validate_with_runtime_path_validation(false).unwrap();
     assert_eq!(
         config.validate(),
-        Err(ConfigError::InvalidLoadBalanceHealthCheck {
-            field: "proxy.load_balance.health_check.exec_command"
+        Err(ConfigError::InvalidLoadBalanceExecPath {
+            reason: "executable or parent directory not found".into()
         })
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_probe_diagnostics_distinguish_path_and_permission_failures() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = TestDir::new("exec-probe-diagnostics");
+    let path = dir.path.join("probe");
+    let mut config = valid_exec_health_check_config();
+    let check = &mut config.proxy.load_balance.health_check;
+    let command = path.display().to_string();
+    check.exec_command = Some(command.clone());
+    check.exec_allowed_commands = vec![command];
+    let verify = |reason: &str| {
+        let message = config.validate().unwrap_err().to_string();
+        assert!(
+            message.contains("exec_command") && message.contains(reason),
+            "{message}"
+        );
+    };
+    std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+    for (mode, reason) in [(0o600, "executable permission"), (0o4700, "set-ID")] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        verify(reason);
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    config.validate().unwrap();
+    let other = dir.path.join("other");
+    std::fs::hard_link(&path, &other).unwrap();
+    verify("hard link");
+    std::fs::remove_file(&path).unwrap();
+    symlink(other, &path).unwrap();
+    verify("symlink");
 }
 
 #[test]

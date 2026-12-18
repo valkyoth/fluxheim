@@ -1,21 +1,19 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::crypto::MacKey;
-use sanitization::SecretVec;
-use sanitization::{SecureSanitize, ct::ConstantTimeEq};
-use std::sync::Arc;
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use sanitization::{SecretVec, SecureSanitize};
 
 use fluxheim_config::{LoadBalanceManagedCookieSameSite, LoadBalancePersistenceConfig};
 
 use super::persistence::LoadBalancerRequestView;
 use super::persistence_request::cookie_key;
 
-// Nonce, backend identity and monotonic deadline (milliseconds since pool creation).
-const MANAGED_COOKIE_KEY_BYTES: usize = 16 + 8 + 8;
-const MANAGED_COOKIE_TAG_BYTES: usize = 32;
-const MANAGED_COOKIE_TOKEN_BYTES: usize = MANAGED_COOKIE_KEY_BYTES + MANAGED_COOKIE_TAG_BYTES;
-const MANAGED_COOKIE_HMAC_ROTATION: Duration = Duration::from_secs(86_400);
+// Only the nonce is public. Authenticate the cookie name as associated data.
+const NONCE_BYTES: usize = 12;
+const PAYLOAD_BYTES: usize = 8 + 8;
+const TOKEN_BYTES: usize = NONCE_BYTES + PAYLOAD_BYTES + 16;
+const KEY_ROTATION: Duration = Duration::from_secs(86_400);
 
 impl std::fmt::Debug for ManagedAffinityCookie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,7 +35,7 @@ pub struct ManagedAffinityCookie {
 pub(super) struct ManagedCookieConfig {
     started: Instant,
     ttl: Duration,
-    keys: Mutex<ManagedCookieHmacKeyRing>,
+    keys: Mutex<CookieKeys>,
     pub(super) name: String,
     domain: Option<String>,
     path: String,
@@ -58,7 +56,7 @@ impl ManagedCookieConfig {
                         .unwrap_or(config.ttl_secs),
                 ),
             ),
-            keys: Mutex::new(ManagedCookieHmacKeyRing::new(Instant::now())),
+            keys: Mutex::new(CookieKeys::new(Instant::now())),
             name: config.cookie.clone().unwrap_or_default(),
             domain: config.managed_cookie_domain.clone(),
             path: config
@@ -75,8 +73,7 @@ impl ManagedCookieConfig {
     }
 
     pub(super) fn clear(&self) {
-        *self.keys.lock().unwrap_or_else(|e| e.into_inner()) =
-            ManagedCookieHmacKeyRing::new(Instant::now());
+        *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = CookieKeys::new(Instant::now());
     }
 
     pub(super) fn issue(&self, backend: u64) -> Option<ManagedAffinityCookie> {
@@ -87,17 +84,27 @@ impl ManagedCookieConfig {
                 .as_millis(),
         )
         .ok()?;
-        let key = self
+        let (key, nonce) = self
             .keys
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .current_key(now);
-        let mut data = SecretVec::from_fn(MANAGED_COOKIE_KEY_BYTES, |_| 0);
+            .next_seal(now)?;
+        let mut data = SecretVec::from_fn(TOKEN_BYTES, |_| 0);
         data.with_secret_mut(|buf| {
-            getrandom::fill(&mut buf[..16]).ok()?;
-            buf[16..24].copy_from_slice(&backend.to_le_bytes());
-            buf[24..].copy_from_slice(&deadline.to_le_bytes());
-            let mut token = managed_cookie_token(&key, self.name.as_bytes(), buf)?;
+            let (prefix, rest) = buf.split_at_mut(NONCE_BYTES);
+            prefix.copy_from_slice(&nonce);
+            let (payload, tag) = rest.split_at_mut(PAYLOAD_BYTES);
+            payload[..8].copy_from_slice(&backend.to_le_bytes());
+            payload[8..].copy_from_slice(&deadline.to_le_bytes());
+            let auth = key
+                .seal_in_place_separate_tag(
+                    Nonce::assume_unique_for_key(nonce),
+                    Aad::from(self.name.as_bytes()),
+                    payload,
+                )
+                .ok()?;
+            tag.copy_from_slice(auth.as_ref());
+            let mut token = base64_ng::URL_SAFE_NO_PAD.encode_string(buf).ok()?;
             let header_value = self.header_value(&token);
             token.secure_sanitize();
             Some(ManagedAffinityCookie { header_value })
@@ -109,18 +116,43 @@ impl ManagedCookieConfig {
     }
 
     fn backend_at(&self, request: &impl LoadBalancerRequestView, now: Instant) -> Option<u64> {
+        let encoded = SecretVec::from_vec(cookie_key(request, &self.name)?);
+        if encoded.with_secret(|buf| buf.len()) != (TOKEN_BYTES * 8).div_ceil(6) {
+            return None;
+        }
+        let token = SecretVec::from_vec(
+            encoded
+                .with_secret(|data| base64_ng::URL_SAFE_NO_PAD.decode_vec(data))
+                .ok()?,
+        );
         let keys = self
             .keys
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .verify_keys(now);
-        let data = managed_cookie_key(request, &self.name, &keys)?;
-        data.with_secret(|buf| {
-            let deadline = u64::from_le_bytes(buf[24..].try_into().ok()?);
-            if now.duration_since(self.started).as_millis() >= u128::from(deadline) {
+        token.with_secret(|bytes| {
+            if bytes.len() != TOKEN_BYTES {
                 return None;
             }
-            Some(u64::from_le_bytes(buf[16..24].try_into().ok()?))
+            let (nonce, encrypted) = bytes.split_at(NONCE_BYTES);
+            let nonce: [u8; NONCE_BYTES] = nonce.try_into().ok()?;
+            keys.into_iter().flatten().find_map(|key| {
+                // A failed open can modify the buffer. Retry only the original ciphertext.
+                SecretVec::from_slice(encrypted).with_secret_mut(|buf| {
+                    let plain = key
+                        .open_in_place(
+                            Nonce::assume_unique_for_key(nonce),
+                            Aad::from(self.name.as_bytes()),
+                            buf,
+                        )
+                        .ok()?;
+                    let deadline = u64::from_le_bytes(plain[8..].try_into().ok()?);
+                    if now.duration_since(self.started).as_millis() >= u128::from(deadline) {
+                        return None;
+                    }
+                    Some(u64::from_le_bytes(plain[..8].try_into().ok()?))
+                })
+            })
         })
     }
 
@@ -144,134 +176,63 @@ impl ManagedCookieConfig {
     }
 }
 
-fn managed_cookie_key(
-    request: &impl LoadBalancerRequestView,
-    name: &str,
-    keys: &[Arc<MacKey>],
-) -> Option<SecretVec> {
-    let encoded = SecretVec::from_vec(cookie_key(request, name)?);
-    let token = SecretVec::from_vec(
-        encoded
-            .with_secret(|data| base64_ng::URL_SAFE_NO_PAD.decode_vec(data))
-            .ok()?,
-    );
-    token.with_secret(|token| {
-        if token.len() != MANAGED_COOKIE_TOKEN_BYTES {
-            return None;
-        }
-        let (key, tag) = token.split_at(MANAGED_COOKIE_KEY_BYTES);
-        let mut matched = 0_u8;
-        for hmac_key in keys {
-            let mut expected = managed_cookie_tag_with_key(hmac_key, name.as_bytes(), key);
-            matched |= expected
-                .as_slice()
-                .ct_eq(tag)
-                .declassify_u8("load-balancer persistence-cookie tag result is public");
-            expected.secure_sanitize();
-        }
-        if matched != 1 {
-            return None;
-        }
-        Some(SecretVec::from_slice(key))
-    })
-}
-
-fn managed_cookie_token(signing_key: &MacKey, cookie_name: &[u8], key: &[u8]) -> Option<String> {
-    if key.len() != MANAGED_COOKIE_KEY_BYTES {
-        return None;
-    }
-    let mut tag = managed_cookie_tag_with_key(signing_key, cookie_name, key);
-    let mut token = Vec::with_capacity(MANAGED_COOKIE_TOKEN_BYTES);
-    token.extend_from_slice(key);
-    token.extend_from_slice(&tag);
-    tag.secure_sanitize();
-    SecretVec::from_vec(token)
-        .with_secret(|bytes| base64_ng::URL_SAFE_NO_PAD.encode_string(bytes).ok())
-}
-
-fn managed_cookie_tag_with_key(
-    hmac_key: &MacKey,
-    cookie_name: &[u8],
-    key: &[u8],
-) -> [u8; MANAGED_COOKIE_TAG_BYTES] {
-    let cookie_name_len = u16::try_from(cookie_name.len()).unwrap_or_else(|_| {
-        log::error!("fatal: managed load-balancer cookie name exceeds HMAC context limit");
-        fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::CookieNameOverflow);
-    });
-    let mut message = Vec::with_capacity(2 + cookie_name.len() + key.len());
-    message.extend_from_slice(&cookie_name_len.to_le_bytes());
-    message.extend_from_slice(cookie_name);
-    message.extend_from_slice(key);
-    SecretVec::from_vec(message).with_secret(|msg| hmac_key.sign("lb managed-cookie", msg))
-}
-
-struct ManagedCookieHmacKey {
-    key: Arc<MacKey>,
+struct CookieKeys {
+    current: Arc<LessSafeKey>,
+    previous: Option<Arc<LessSafeKey>>,
     created_at: Instant,
+    next_nonce: u128,
 }
 
-struct ManagedCookieHmacKeyRing {
-    current: ManagedCookieHmacKey,
-    previous: Option<ManagedCookieHmacKey>,
-}
-
-impl ManagedCookieHmacKeyRing {
+impl CookieKeys {
     fn new(now: Instant) -> Self {
-        Self {
-            current: ManagedCookieHmacKey {
-                key: random_managed_cookie_hmac_key(),
+        let mut material = SecretVec::from_fn(32 + NONCE_BYTES, |_| 0);
+        if material.with_secret_mut(getrandom::fill).is_err() {
+            fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::CookieKeyEntropyFailed);
+        }
+        material.with_secret(|bytes| {
+            let (raw, seed) = bytes.split_at(32);
+            let key = UnboundKey::new(&AES_256_GCM, raw).unwrap_or_else(|_| {
+                fluxheim_common::fatal::abort(
+                    fluxheim_common::fatal::Reason::CookieKeyEntropyFailed,
+                )
+            });
+            let mut initial = [0; 16];
+            initial[..NONCE_BYTES].copy_from_slice(seed);
+            Self {
+                current: Arc::new(LessSafeKey::new(key)),
+                previous: None,
                 created_at: now,
-            },
-            previous: None,
-        }
-    }
-
-    #[cfg(test)]
-    fn with_current_key(key: [u8; 32], created_at: Instant) -> Self {
-        Self {
-            current: ManagedCookieHmacKey {
-                key: Arc::new(MacKey::new(SecretVec::from_slice(&key))),
-                created_at,
-            },
-            previous: None,
-        }
-    }
-
-    fn current_key(&mut self, now: Instant) -> Arc<MacKey> {
-        self.rotate_if_due(now);
-        self.current.key.clone()
-    }
-
-    fn verify_keys(&mut self, now: Instant) -> Vec<Arc<MacKey>> {
-        self.rotate_if_due(now);
-        let mut keys = Vec::with_capacity(2);
-        keys.push(self.current.key.clone());
-        if let Some(previous) = &self.previous {
-            keys.push(previous.key.clone());
-        }
-        keys
+                next_nonce: u128::from_le_bytes(initial),
+            }
+        })
     }
 
     fn rotate_if_due(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.current.created_at) < MANAGED_COOKIE_HMAC_ROTATION {
-            return;
+        if now.saturating_duration_since(self.created_at) >= KEY_ROTATION {
+            let old = std::mem::replace(self, Self::new(now));
+            self.previous = Some(old.current);
         }
-        let new_current = ManagedCookieHmacKey {
-            key: random_managed_cookie_hmac_key(),
-            created_at: now,
-        };
-        let old_current = std::mem::replace(&mut self.current, new_current);
-        self.previous = Some(old_current);
     }
-}
 
-fn random_managed_cookie_hmac_key() -> Arc<MacKey> {
-    let mut key = SecretVec::from_fn(32, |_| 0);
-    if let Err(error) = key.with_secret_mut(getrandom::fill) {
-        log::error!("fatal: managed load-balancer cookie HMAC key generation failed: {error}");
-        fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::CookieHmacEntropyFailed);
+    fn next_seal(&mut self, now: Instant) -> Option<(Arc<LessSafeKey>, [u8; NONCE_BYTES])> {
+        self.rotate_if_due(now);
+        // Allocate under the pool lock. Start at a random offset, never wrap
+        // a 96-bit nonce or derive it from either the backend or the clock.
+        if self.next_nonce >= 1u128 << (8 * NONCE_BYTES) {
+            let old = std::mem::replace(self, Self::new(now));
+            self.previous = Some(old.current);
+        }
+        let nonce = self.next_nonce.to_le_bytes()[..NONCE_BYTES]
+            .try_into()
+            .ok()?;
+        self.next_nonce = self.next_nonce.checked_add(1)?;
+        Some((self.current.clone(), nonce))
     }
-    Arc::new(MacKey::new(key))
+
+    fn verify_keys(&mut self, now: Instant) -> [Option<Arc<LessSafeKey>>; 2] {
+        self.rotate_if_due(now);
+        [Some(self.current.clone()), self.previous.clone()]
+    }
 }
 
 #[cfg(test)]
@@ -313,59 +274,82 @@ mod tests {
         }
     }
 
+    fn config() -> ManagedCookieConfig {
+        ManagedCookieConfig::from_config(&LoadBalancePersistenceConfig {
+            cookie: Some("sid".into()),
+            ttl_secs: 86_400,
+            ..Default::default()
+        })
+    }
+
+    fn token(config: &ManagedCookieConfig, backend: u64) -> Vec<u8> {
+        let cookie = config.issue(backend).unwrap();
+        let value = cookie
+            .header_value
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix("sid=")
+            .unwrap();
+        base64_ng::URL_SAFE_NO_PAD
+            .decode_vec(value.as_bytes())
+            .unwrap()
+    }
+
+    fn request(name: &str, bytes: &[u8]) -> TestRequest {
+        let value = base64_ng::URL_SAFE_NO_PAD.encode_string(bytes).unwrap();
+        TestRequest::default().with_header("cookie", format!("{name}={value}"))
+    }
+
     #[test]
-    fn managed_cookie_hmac_rotation_retains_previous_key() {
+    fn encrypted_cookie_hides_backend_and_expiry_and_binds_cookie_name() {
+        let mut pool = config();
+        let backend = 0x1122334455667788;
+        let first = token(&pool, backend);
+        let second = token(&pool, backend);
+        assert_eq!(first.len(), TOKEN_BYTES);
+        assert_ne!(first[..NONCE_BYTES], second[..NONCE_BYTES]);
+        assert_ne!(first[12..20], backend.to_le_bytes());
+        assert_ne!(first[12..20], second[12..20]);
+        assert_ne!(first[20..28], second[20..28]);
+        assert_eq!(pool.backend(&request("sid", &first)), Some(backend));
+        pool.name = "other".into();
+        assert_eq!(pool.backend(&request("other", &first)), None);
+    }
+
+    #[test]
+    fn encrypted_cookie_rejects_modified_and_legacy_tokens() {
+        let pool = config();
+        let bytes = token(&pool, 42);
+        for index in 0..bytes.len() {
+            let mut changed = bytes.clone();
+            changed[index] ^= 1;
+            assert_eq!(pool.backend(&request("sid", &changed)), None);
+        }
+        for length in [0, TOKEN_BYTES - 1, TOKEN_BYTES + 1, 64] {
+            assert_eq!(pool.backend(&request("sid", &vec![0; length])), None);
+        }
+    }
+
+    #[test]
+    fn rotation_allows_one_previous_key_and_never_wraps_nonces() {
+        let pool = config();
+        let first = request("sid", &token(&pool, 42));
         let now = Instant::now();
-        let first_key = [7_u8; 32];
-        let mut key_ring = ManagedCookieHmacKeyRing::with_current_key(first_key, now);
-
-        let first = key_ring.current_key(now);
-        assert!(Arc::ptr_eq(&first, &key_ring.current_key(now)));
-
-        let rotated_at = now + MANAGED_COOKIE_HMAC_ROTATION + Duration::from_secs(1);
-        let current = key_ring.current_key(rotated_at);
-        assert!(!Arc::ptr_eq(&current, &first));
-        let verify_keys = key_ring.verify_keys(rotated_at);
-
-        assert_eq!(verify_keys.len(), 2);
-        assert!(verify_keys.iter().any(|key| Arc::ptr_eq(key, &current)));
-        assert!(verify_keys.iter().any(|key| Arc::ptr_eq(key, &first)));
+        {
+            let mut keys = pool.keys.lock().unwrap();
+            keys.rotate_if_due(now + KEY_ROTATION);
+            assert!(keys.previous.is_some());
+        }
+        assert_eq!(pool.backend_at(&first, now), Some(42));
+        let second = request("sid", &token(&pool, 43));
+        pool.keys.lock().unwrap().next_nonce = 1u128 << 96;
+        let third = request("sid", &token(&pool, 44));
+        assert_eq!(pool.backend(&first), None);
+        assert_eq!(pool.backend(&second), Some(43));
+        assert_eq!(pool.backend(&third), Some(44));
     }
 
-    #[test]
-    fn managed_cookie_hmac_binds_cookie_name() {
-        let key = [9_u8; MANAGED_COOKIE_KEY_BYTES];
-        let keys = [random_managed_cookie_hmac_key()];
-        let token = managed_cookie_token(&keys[0], b"fluxheim_lb", &key).unwrap();
-        let request = TestRequest::default().with_header("cookie", format!("fluxheim_lb={token}"));
-
-        assert!(
-            managed_cookie_key(&request, "fluxheim_lb", &keys)
-                .unwrap()
-                .with_secret(|bytes| bytes == key)
-        );
-        assert!(managed_cookie_key(&request, "other_lb", &keys).is_none());
-
-        let replay = TestRequest::default().with_header("cookie", format!("other_lb={token}"));
-        assert!(managed_cookie_key(&replay, "other_lb", &keys).is_none());
-    }
-
-    #[test]
-    fn managed_cookie_hmac_rejects_tampered_tag() {
-        let key = [3_u8; MANAGED_COOKIE_KEY_BYTES];
-        let keys = [random_managed_cookie_hmac_key()];
-        let token = managed_cookie_token(&keys[0], b"fluxheim_lb", &key).unwrap();
-        let mut tampered = token.into_bytes();
-        let last = tampered
-            .last_mut()
-            .expect("managed-cookie token is non-empty");
-        *last = if *last == b'A' { b'B' } else { b'A' };
-        let tampered = String::from_utf8(tampered).unwrap();
-        let request =
-            TestRequest::default().with_header("cookie", format!("fluxheim_lb={tampered}"));
-
-        assert!(managed_cookie_key(&request, "fluxheim_lb", &keys).is_none());
-    }
     #[test]
     fn managed_cookie_is_pool_bound_expires_and_can_be_cleared() {
         let make = || {

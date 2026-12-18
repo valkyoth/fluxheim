@@ -75,7 +75,7 @@ impl LoadBalancePassiveHealthConfig {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+    pub fn validate(&self) -> Result<(), ConfigError> {
         if self.consecutive_failure == 0 || self.consecutive_failure > 1000 {
             return Err(ConfigError::InvalidLoadBalancePassiveHealth {
                 field: "proxy.load_balance.passive_health.consecutive_failure",

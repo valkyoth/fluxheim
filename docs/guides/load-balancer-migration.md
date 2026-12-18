@@ -234,16 +234,16 @@ unimplemented integrations and future cluster features.
   Hash/ring selectors need future table-rebuild semantics before runtime
   weights are accepted there.
 - Load-balancer-managed cookie insertion is available through
-  `mode = "managed-cookie"`. The signed token identifies the backend without
-  a table entry. It is not encrypted. Each pool rotates its signing key daily
+  `mode = "managed-cookie"`. The encrypted token identifies the backend without
+  a table entry. Each pool rotates its encryption key daily
   and verifies the current and previous generations. Existing cookies are
   replaced on eligible responses after upgrade. Switch `least-sessions` to
   `least-connections` or use table-backed affinity. Restart-persistent managed-cookie state,
-  shared signing keys, and active-active cookie mirroring remain future HA work.
+  shared encryption keys, and active-active cookie mirroring remain future HA work.
 - HA persistence/cookie mirroring is future cluster-state work. Persistence
   tables and runtime member/weight overrides can be restart-persisted locally
   with `proxy.load_balance.runtime_state_file`, but passive health,
-  queue counters, and managed-cookie signing keys remain local to one
+  queue counters, and managed-cookie encryption keys remain local to one
   Fluxheim process in the current load-balancer implementation. Active-active
   deployments must either accept independent local state or place another HA
   layer in front until cross-node synchronization lands.
@@ -271,7 +271,7 @@ unimplemented integrations and future cluster features.
   overrides, runtime weight overrides, and persistence tables can be
   restart-persisted with `proxy.load_balance.runtime_state_file`, but mutated
   backend sets, passive health, queue counters, and
-  managed-cookie signing keys are not cluster-synced.
+  managed-cookie encryption keys are not cluster-synced.
 - These pool settings do not provide GSLB/DNS steering, WAF or VPN/firewall
   appliance behavior. Beta UDP and Wasm hooks have their own documented scopes.
 - `proxy.load_balance.queue` is opt-in. Defaults keep fail-fast behavior when

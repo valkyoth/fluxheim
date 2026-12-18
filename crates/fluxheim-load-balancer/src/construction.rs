@@ -19,6 +19,12 @@ impl UpstreamLoadBalancer {
         #[cfg(test)]
         crate::install_test_crypto_provider();
 
+        config
+            .load_balance
+            .queue
+            .validate()
+            .and_then(|()| config.load_balance.passive_health.validate())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let backend_policy = BackendSelectionPolicy::from_config(config);
         match config.load_balance.selection {
             LoadBalanceSelection::RoundRobin => {

@@ -283,8 +283,12 @@ ancestors under trusted ownership with no untrusted writers. Links and
 reparse points are rejected. Unix executables must be readable, executable,
 single-link and not set-ID. Windows requires a local `.exe` and trusted ACLs.
 Normal configuration checks and each launch inspect the path. On Linux, native
-ELF probes run from a pinned file descriptor via `/proc/self/fd`. Scripts and
-other platforms rely on trusted directories remaining under operator control.
+ELF probes run from a pinned file descriptor via `/proc/self/fd`. Minimal containers
+must expose that path; ELF execution does not fall back to a path lookup.
+For a helper distributed as a link, install a dedicated trusted copy and
+update both the command and allowlist. Configured exec probes run serially per
+pool. Across pools, at most 16 path inspections run at once. Waiting for an
+inspection slot counts toward the probe timeout. Scripts and other platforms rely on trusted directories remaining under operator control.
 
 ### Authenticated MySQL Readiness
 
@@ -527,7 +531,7 @@ download time. Parsing a config is not live proof or release acceptance evidence
 
 ## Keep Related Requests Together
 
-Persistence uses a bounded **local** table or a signed managed cookie.
+Persistence uses a bounded **local** table or an encrypted managed cookie.
 It still respects backend eligibility; it cannot force requests onto a dead or
 drained member. Choose one mode:
 
@@ -555,14 +559,21 @@ user sessions; `least-sessions` measures these routing entries only.
 
 For the first three modes, the first request creates a provisional mapping.
 Reusing a key can protect it until expiry. Promotions cannot demote live
-protected sessions. Each IPv4 /24 or IPv6 /64 can protect up to 64 entries;
-requests without a source address share one quota. Only a keyed network tag
-is saved. These quotas do not merge client routing identities. When a quota
-fills, further assignments stay provisional. A full table reclaims expired
-entries first, then the earliest-expiring provisional entry. At least one slot
-stays provisional, so a one-slot table has no protected tier.
+protected sessions. Each IPv4 /24 or IPv6 /64 can protect up to 64 entries.
+The encompassing IPv4 /16 or IPv6 /48 can protect up to 1,024 in total.
+At least 10% of the table (rounded up) stays available for provisional
+entries. A one-slot table therefore has no protected tier. A full table
+reclaims expired entries first, then the earliest-expiring provisional entry.
 
-Managed cookies carry a signed backend identifier and expiry, not a table key.
+The limits use the effective client address at insertion, not the routing key.
+Clients sharing a NAT or a proxy address share these limits. Configure
+`server.trusted_proxies` only for known intermediaries. Missing addresses
+share a single quota. Checkpoints store keyed prefix tags, not raw networks.
+Older rows share the unknown quota at each missing level. Restored rows over
+a limit remain usable but provisional.
+
+Managed cookies encrypt and authenticate the backend identifier and expiry.
+The cookie name is authenticated too. Cookies are routing hints, not logins.
 They do not consume table slots or contribute to session counts. Clearing
 persistence invalidates all cookies for the pool, even when the cleared row
 count is zero. A disabled or overloaded member still triggers normal fallback.
@@ -571,7 +582,7 @@ count is zero. A disabled or overloaded member still triggers normal fallback.
 
 Managed cookies default to Secure, HttpOnly and SameSite=Lax. Use HTTPS in a
 browser; the loopback HTTP demo is not a browser cookie deployment recipe.
-SameSite=None requires Secure. The signing keys are process-local and rotate;
+SameSite=None requires Secure. The encryption keys are process-local and rotate;
 they are not shared across nodes or restored by the runtime state file. A
 restart or another node can therefore invalidate an affinity cookie.
 Persistence is unavailable in privacy-mode builds.
@@ -664,7 +675,7 @@ weight and its override may not exceed 65535, so resetting an override fits.
 Optional `runtime_state_file = "/var/lib/fluxheim/load-balancer/app.json"` under
 the pool's `load_balance` table saves supported member overrides and persistence
 entries across restarts. It does **not** persist runtime backend-set edits or
-managed-cookie signing keys and does not replicate state between servers.
+managed-cookie encryption keys and does not replicate state between servers.
 
 Provision a private directory before startup. For this example, Fluxheim
 creates `app.json.affinity-key` next to `app.json` when persistence is enabled.

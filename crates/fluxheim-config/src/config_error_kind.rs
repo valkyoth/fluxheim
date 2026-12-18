@@ -358,6 +358,9 @@ pub enum ConfigError {
     InvalidLoadBalanceHealthCheck {
         field: &'static str,
     },
+    InvalidLoadBalanceExecPath {
+        reason: String,
+    },
     InvalidLoadBalancePassiveHealth {
         field: &'static str,
     },

@@ -62,7 +62,15 @@ impl UpstreamLoadBalancer {
             };
         };
         let queued_at = Instant::now();
-        let deadline = queued_at + Duration::from_millis(self.queue_policy.timeout_ms);
+        let Some(deadline) =
+            queued_at.checked_add(Duration::from_millis(self.queue_policy.timeout_ms))
+        else {
+            return LoadBalancerSelectionResult {
+                selected: None,
+                queue_outcome: Some(LoadBalancerQueueOutcome::Timeout),
+                queue_wait: Some(Duration::ZERO),
+            };
+        };
         loop {
             // Register before checking capacity to avoid losing releases.
             let mut available = Box::pin(self.counters.available.notified());

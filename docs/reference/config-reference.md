@@ -187,6 +187,11 @@ Notes:
   see [request headers](../guides/request-headers.md) and
   [CDN origin deployments](../guides/cloudflare-origin-support.md).
   Do not assume this restores visitor identity through every consumer.
+  Load-balancer affinity uses the effective client IP for promotion quotas.
+  Clients sharing a NAT or unresolved CDN address share a budget of 64
+  protected rows per IPv4 /24 or IPv6 /64, subject to 1,024 per /16 or /48.
+  Missing addresses and older checkpoints share the unknown quota at each
+  missing prefix level. Excess rows remain provisional, not denied.
   The list is capped at 512 entries. Entries must be
   concrete IP addresses or bounded CIDR ranges; catch-all and near-global trust
   scopes such as `0.0.0.0/0`, IPv4 prefixes broader than `/8`, `::/0`, IPv6
@@ -2299,10 +2304,11 @@ persistence table. `mode = "source-ip"` maps a client IP to the selected
 backend for `ttl_secs`; `mode = "header"` maps the configured request `header`
 value, for example an operator-trusted session header; `mode = "cookie"` maps
 the configured request `cookie` value from the client request. `mode =
-"managed-cookie"` creates a Fluxheim-owned signed affinity cookie with
+"managed-cookie"` creates a Fluxheim-owned encrypted affinity cookie with
 `Set-Cookie` on eligible 2xx/3xx backend responses, verifies that cookie on
 later requests, and uses its backend identifier only while the member is eligible.
-The token is authenticated, not encrypted. It expires after the shorter of the
+AES-256-GCM protects the backend and expiry and authenticates the cookie name.
+The token expires after the shorter of the
 TTL and cookie lifetime. It uses no table rows, so use `least-connections`
 instead of `least-sessions`. Clearing the pool invalidates its tokens.
 Configure the cookie name through `cookie =
@@ -2311,16 +2317,16 @@ Configure the cookie name through `cookie =
 `managed_cookie_http_only` (default `true`), `managed_cookie_same_site`
 (default `lax`), and `managed_cookie_max_age_secs` (default `ttl_secs`).
 `SameSite=None` requires `managed_cookie_secure = true`. Managed-cookie
-signing keys are generated locally per pool, rotated daily, and verified
-against the current or previous key generation so in-flight cookies survive a
-normal rotation window.
+encryption keys are generated locally per pool and rotated daily. The pool
+accepts unexpired cookies under the current or previous key.
 Stored backends are reused while they remain ready, not
 drained/disabled/forced-down, not passively ejected, and below their in-flight
 cap. If the stored backend is no longer selectable, Fluxheim falls back to the
 normal load-balancing algorithm and refreshes the table with the new backend.
 `table_max_entries` bounds memory use for table-backed modes. A second lookup
 can protect an assignment until expiry, up to 64 per IPv4 /24 or IPv6 /64
-and at most table capacity minus one. New keys evict expired entries first, then the
+and 1,024 per IPv4 /16 or IPv6 /48. At least 10% of slots (rounded up)
+remain provisional. New keys evict expired entries first, then the
 earliest-expiring provisional assignment. Without
 `proxy.load_balance.runtime_state_file`, persistence is local to one Fluxheim
 process and is reset by process restart, runtime rebuild, or the authenticated
@@ -2335,7 +2341,7 @@ filesystem-trust boundary with owner, ACL/permission, ancestor, and symlink or
 reparse-point checks.
 Corrupt, oversized, incompatible, or stale state is ignored and rebuilt instead
 of poisoning the pool. The file is local to one Fluxheim process and does not
-share managed-cookie signing keys across nodes.
+share managed-cookie encryption keys across nodes.
 
 Version 2 stores keyed affinity digests. Source-IP persistence uses complete
 IPv6 addresses and canonicalizes IPv4-mapped addresses.
@@ -2347,7 +2353,7 @@ Adding or retargeting a runtime member to a restricted IP requires
 `proxy.load_balance.runtime_allow_private_backends = true` (default false).
 
 The current load-balancer implementation does not apply runtime weights to
-hash/ring selectors, share managed-cookie signing keys across nodes, or
+hash/ring selectors, share managed-cookie encryption keys across nodes, or
 synchronize load-balancer state across active-active Fluxheim nodes.
 For the distinction between local stateless cookies and future HA support, see
 [Load Balancer HA Design Notes](../ideas/load-balancer-ha.md).

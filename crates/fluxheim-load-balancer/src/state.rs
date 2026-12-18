@@ -222,8 +222,8 @@ impl PassiveHealthState {
         let state = backends.entry(key).or_default();
         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
         if state.consecutive_failures >= self.consecutive_failure {
+            let ejected_until = Instant::now().checked_add(self.ejection)?;
             state.consecutive_failures = 0;
-            let ejected_until = Instant::now() + self.ejection;
             state.ejected_until = Some(ejected_until);
             return Some(ejected_until);
         }

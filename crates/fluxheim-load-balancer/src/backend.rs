@@ -20,7 +20,7 @@ use super::key::backend_key;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use fluxheim_common::FluxResult;
-use futures::future;
+use futures::StreamExt;
 
 pub type RuntimeBackend = FluxBackend;
 
@@ -38,6 +38,10 @@ pub(super) trait FluxHealthCheck: Send + Sync + 'static {
     async fn check(&self, target: &RuntimeBackend) -> FluxResult<()>;
 
     fn health_threshold(&self, success: bool) -> usize;
+
+    fn parallel_limit(&self) -> Option<usize> {
+        None
+    }
 
     fn update_backends(&self, _backends: &std::collections::BTreeSet<RuntimeBackend>) {}
 
@@ -453,10 +457,11 @@ impl FluxLoadBalancerRuntime {
 
         let snapshot = self.snapshot.load_full();
         if parallel {
-            let jobs = snapshot.backends.iter().cloned().map(|backend| {
-                check_one(backend, health_check.clone(), Arc::clone(&snapshot.health))
-            });
-            let _ = future::join_all(jobs).await;
+            futures::stream::iter(snapshot.backends.iter().cloned())
+                .for_each_concurrent(health_check.parallel_limit(), |backend| {
+                    check_one(backend, health_check.clone(), Arc::clone(&snapshot.health))
+                })
+                .await;
         } else {
             for backend in snapshot.backends.iter().cloned() {
                 check_one(backend, health_check.clone(), Arc::clone(&snapshot.health)).await;

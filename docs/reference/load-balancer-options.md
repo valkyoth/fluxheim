@@ -78,7 +78,7 @@ These fields belong to `[proxy.load_balance]`:
 | `max_iterations` | `256` | Positive candidate-inspection bound; keep bounded operationally rather than choosing an arbitrarily large value |
 | `all_down_status` | `502` | HTTP 500-599 returned when first selection cannot obtain a member |
 | `bounded_load_factor_per_mille` | `1250` | 1000-10000; a nondefault value requires bounded-load consistent selection |
-| `runtime_state_file` | Omitted | Protected local state file; supported overrides/persistence only, not backend-set edits or managed-cookie signing keys |
+| `runtime_state_file` | Omitted | Protected local state file; supported overrides/persistence only, not backend-set edits or managed-cookie encryption keys |
 | `checkpoint_secs` | `30` | 5-3600 seconds to batch affinity writes. A crash can lose this interval plus in-progress writes. Admin changes wake the writer early. |
 | `runtime_allow_private_backends` | `false` | Allow adding or retargeting runtime members to restricted addresses, including private and loopback IPs |
 
@@ -237,7 +237,7 @@ Fields under `[proxy.load_balance.persistence]`; see the
 | `header` | Omitted | Required valid header name for `header` mode only |
 | `cookie` | Omitted | Required valid cookie-name token for `cookie`/`managed-cookie` only |
 | `ttl_secs` | `300` | 1-86400; local entry lifetime |
-| `table_max_entries` | `65536` | 1-1000000; bounded local table capacity. Managed cookies use no rows. |
+| `table_max_entries` | `65536` | 1-1000000; at least 10% reserved for provisional entries (rounded up). Managed cookies use no rows. |
 | `managed_cookie_domain` | Omitted (host-only) | Optional nonempty ASCII domain up to 253 bytes; no controls, `;` or `,` |
 | `managed_cookie_path` | Omitted (`"/"`) | Absolute ASCII cookie path up to 256 bytes; no controls, `;` or `,` |
 | `managed_cookie_secure` | `true` | Browser sends cookie only over secure transport |
@@ -246,9 +246,9 @@ Fields under `[proxy.load_balance.persistence]`; see the
 | `managed_cookie_max_age_secs` | Omitted (TTL) | 1-86400 if supplied |
 
 Nondefault managed-cookie attributes are valid only in managed-cookie mode.
-These attributes do not make an application session authenticated. Local signing
+These attributes do not make an application session authenticated. Local encryption
 keys, entry tables and runtime overrides are not cluster-replicated. The optional
-runtime state file does not preserve cookie signing keys. It stores keyed
+runtime state file does not preserve cookie encryption keys. It stores keyed
 digests and uses a separate confidential `.affinity-key` file. See
 [pool operation and migration](../guides/load-balancer.md#operate-a-pool).
 

@@ -233,17 +233,32 @@ impl LoadBalanceHealthCheckConfig {
         if !valid_health_check_exec_command(command) {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        let file = crate::fs_trust::open_regular_file(path)?;
+        let file = crate::fs_trust::open_regular_file(path).map_err(|error| {
+            let reason = match error.kind() {
+                std::io::ErrorKind::NotFound => "executable or parent directory not found",
+                std::io::ErrorKind::InvalidInput => "expected a regular executable file",
+                _ => "cannot open trusted executable; check for symlinks, reparse points, unsafe ownership or writable ancestors",
+            };
+            std::io::Error::new(error.kind(), reason)
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let stat = file.metadata()?;
-            if stat.mode() & 0o111 == 0
-                || stat.mode() & 0o6000 != 0
-                || stat.nlink() != 1
-                || path.canonicalize()?.as_os_str() != path.as_os_str()
-            {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
+            let denied = |reason: &'static str| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason)
+            };
+            if stat.mode() & 0o111 == 0 {
+                return Err(denied("missing executable permission"));
+            }
+            if stat.mode() & 0o6000 != 0 {
+                return Err(denied("set-ID executables are not permitted"));
+            }
+            if stat.nlink() != 1 {
+                return Err(denied("executable must have exactly one hard link"));
+            }
+            if path.canonicalize()?.as_os_str() != path.as_os_str() {
+                return Err(denied("use the canonical path without symlinks"));
             }
         }
         Ok(file)
@@ -254,8 +269,11 @@ impl LoadBalanceHealthCheckConfig {
             let error = || ConfigError::InvalidLoadBalanceHealthCheck {
                 field: "proxy.load_balance.health_check.exec_command",
             };
-            Self::open_probe_executable(self.exec_command.as_deref().ok_or_else(error)?)
-                .map_err(|_| error())?;
+            Self::open_probe_executable(self.exec_command.as_deref().ok_or_else(error)?).map_err(
+                |err| ConfigError::InvalidLoadBalanceExecPath {
+                    reason: err.to_string(),
+                },
+            )?;
         }
         Ok(())
     }

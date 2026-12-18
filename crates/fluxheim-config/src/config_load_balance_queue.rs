@@ -53,7 +53,7 @@ impl LoadBalanceQueueConfig {
         self.max_waiting > 0 && self.timeout_ms > 0
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+    pub fn validate(&self) -> Result<(), ConfigError> {
         if self.max_waiting > MAX_LB_QUEUE_MAX_WAITING {
             return Err(ConfigError::InvalidLoadBalanceSelection {
                 reason: "proxy.load_balance.queue.max_waiting must be at most 100000",

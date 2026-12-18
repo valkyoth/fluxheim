@@ -29,6 +29,46 @@ use super::{
 };
 use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
 
+#[test]
+fn direct_construction_enforces_queue_and_ejection_limits() {
+    let mut config = ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+        ..Default::default()
+    };
+    config.load_balance.passive_health.enabled = true;
+    config.load_balance.passive_health.ejection_secs = 3600;
+    config.load_balance.queue = LoadBalanceQueueConfig {
+        max_waiting: 1,
+        timeout_ms: 60_000,
+        retry_interval_ms: 1000,
+    };
+    assert!(
+        UpstreamLoadBalancer::from_proxy_config(&config)
+            .unwrap()
+            .is_some()
+    );
+    for (timeout, retry, eject) in [
+        (u64::MAX, 1, 1),
+        (100, u64::MAX, 1),
+        (100, 1, u64::MAX),
+        (60_001, 1, 1),
+        (100, 1, 3601),
+    ] {
+        config.load_balance.queue.timeout_ms = timeout;
+        config.load_balance.queue.retry_interval_ms = retry;
+        config.load_balance.passive_health.ejection_secs = eject;
+        assert!(
+            matches!(UpstreamLoadBalancer::from_proxy_config(&config), Err(e) if e.kind() == ErrorKind::InvalidInput)
+        );
+    }
+    let health = PassiveHealthState::from_config(&LoadBalancePassiveHealthConfig {
+        consecutive_failure: 1,
+        ejection_secs: u64::MAX,
+        ..Default::default()
+    });
+    assert_eq!(health.record_failure(1), None);
+}
+
 #[tokio::test]
 async fn load_balancer_queue_waits_for_saturated_pool_capacity() {
     install_test_crypto_provider();
@@ -131,7 +171,7 @@ async fn release_wakes_the_matching_hash_waiter_before_polling() {
             queue: LoadBalanceQueueConfig {
                 max_waiting: 2,
                 timeout_ms: 2000,
-                retry_interval_ms: 2000,
+                retry_interval_ms: 1000,
             },
             ..Default::default()
         },
@@ -198,7 +238,7 @@ async fn broad_queue_with_disabled_member_uses_pool_notification() {
             queue: LoadBalanceQueueConfig {
                 max_waiting: 1,
                 timeout_ms: 2000,
-                retry_interval_ms: 2000,
+                retry_interval_ms: 1000,
             },
             ..Default::default()
         },

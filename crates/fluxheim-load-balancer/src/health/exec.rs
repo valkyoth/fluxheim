@@ -10,6 +10,30 @@ use fluxheim_config::ProxyConfig;
 
 use crate::backend::{FluxHealthCheck, RuntimeBackend as Backend};
 
+const MAX_INSPECTIONS: usize = 16;
+static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_INSPECTIONS);
+
+#[cfg(test)]
+#[tokio::test]
+async fn busy_inspection_waits_for_capacity_before_launch() {
+    let check = FluxExecHealthCheck {
+        command: std::env::current_exe().unwrap().display().to_string(),
+        args: vec!["--help".into()].into(),
+        timeout: Duration::from_secs(5),
+        consecutive_failure: 1,
+        consecutive_success: 1,
+    };
+    let backend = Backend::new("127.0.0.1:8080").unwrap();
+    let held = INSPECTIONS
+        .acquire_many(MAX_INSPECTIONS as u32)
+        .await
+        .unwrap();
+    let mut pending = Box::pin(check.check(&backend));
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(held);
+    pending.await.unwrap();
+}
+
 pub(super) struct FluxExecHealthCheck {
     pub(super) consecutive_success: usize,
     pub(super) consecutive_failure: usize,
@@ -20,17 +44,23 @@ pub(super) struct FluxExecHealthCheck {
 
 #[async_trait]
 impl FluxHealthCheck for FluxExecHealthCheck {
+    fn parallel_limit(&self) -> Option<usize> {
+        Some(MAX_INSPECTIONS)
+    }
+
     async fn check(&self, target: &Backend) -> FluxResult<()> {
         // Keep blocking ACL walks off the reactor. A timed-out inspection
         // retains its slot until it returns, and can never spawn a process.
-        static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
-        let permit = INSPECTIONS
-            .try_acquire()
-            .map_err(|_| FluxError::InvalidInput("exec probe inspection busy"))?;
-        let path = self.command.clone();
         let deadline = tokio::time::Instant::now()
             .checked_add(self.timeout)
             .ok_or(FluxError::InvalidInput("exec probe timeout out of range"))?;
+        let permit = tokio::time::timeout_at(deadline, INSPECTIONS.acquire())
+            .await
+            .map_err(|_| {
+                FluxError::timeout("inspect exec health check", "inspection queue deadline")
+            })?
+            .map_err(|_| FluxError::InvalidInput("exec probe inspection closed"))?;
+        let path = self.command.clone();
         let (program, _pinned) = tokio::time::timeout_at(
             deadline,
             tokio::task::spawn_blocking(move || {
@@ -44,6 +74,12 @@ impl FluxHealthCheck for FluxExecHealthCheck {
             FluxError::io("exec health check inspection task", io::Error::other(error))
         })?
         .map_err(|error| FluxError::io("untrusted exec health check command", error))?;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(FluxError::timeout(
+                "inspect exec health check",
+                "inspection deadline",
+            ));
+        }
         let mut command = tokio::process::Command::new(program);
         let backend_addr = target.addr.to_string();
         let backend_inet = target.addr;

@@ -58,8 +58,14 @@ pub(crate) struct LoadBalancerPersistenceEntrySnapshot {
     pub(crate) confirmed: bool,
     #[serde(default)]
     pub(crate) network: u64,
+    #[serde(default, rename = "agg", skip_serializing_if = "is_unknown_tag")]
+    pub(crate) aggregate: u64,
     pub(crate) backend_key: u64,
     pub(crate) ttl_remaining_secs: u64,
+}
+
+fn is_unknown_tag(tag: &u64) -> bool {
+    *tag == 0
 }
 
 mod key_b64 {
@@ -197,12 +203,22 @@ impl LoadBalancerPersistenceState {
     }
 
     // Never use the subnet for routing and never retain its raw bytes.
-    fn network_tag(&self, ip: Option<IpAddr>) -> u64 {
-        let mut digest = match ip.map(|ip| ip.to_canonical()) {
-            Some(IpAddr::V4(ip)) => self.secret.sign("lb network quota", &ip.octets()[..3]),
-            Some(IpAddr::V6(ip)) => self.secret.sign("lb network quota", &ip.octets()[..8]),
-            None => return 0,
-        };
+    fn network_tags(&self, ip: Option<IpAddr>) -> (u64, u64) {
+        match ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V4(ip)) => (
+                self.prefix_tag(&ip.octets()[..3]),
+                self.prefix_tag(&ip.octets()[..2]),
+            ),
+            Some(IpAddr::V6(ip)) => (
+                self.prefix_tag(&ip.octets()[..8]),
+                self.prefix_tag(&ip.octets()[..6]),
+            ),
+            None => (0, 0),
+        }
+    }
+
+    fn prefix_tag(&self, prefix: &[u8]) -> u64 {
+        let mut digest = self.secret.sign("lb network quota", prefix);
         let mut tag = [0; 8];
         tag.copy_from_slice(&digest[..8]);
         digest.secure_sanitize();
@@ -210,12 +226,13 @@ impl LoadBalancerPersistenceState {
     }
 
     pub(super) fn record(&self, key: &Key, backend_key: u64, client_ip: Option<IpAddr>) {
-        let network = self.network_tag(client_ip);
+        let (network, aggregate) = self.network_tags(client_ip);
         if let Some(expires_at) = Instant::now().checked_add(self.ttl) {
             self.lock().insert(
                 *key,
                 Entry {
                     network,
+                    aggregate,
                     backend_key,
                     expires_at,
                 },
@@ -261,6 +278,7 @@ impl LoadBalancerPersistenceState {
                     key,
                     confirmed,
                     network: entry.network,
+                    aggregate: entry.aggregate,
                     backend_key: entry.backend_key,
                     ttl_remaining_secs: entry
                         .expires_at
@@ -317,6 +335,7 @@ impl LoadBalancerPersistenceState {
                 entry.key,
                 Entry {
                     network: entry.network,
+                    aggregate: entry.aggregate,
                     backend_key: entry.backend_key,
                     expires_at: now
                         .checked_add(Duration::from_secs(entry.ttl_remaining_secs))
@@ -360,7 +379,12 @@ mod tests {
         let key = |s: &str| state.key(&request, Some(s.parse().unwrap())).unwrap();
         assert_eq!(key("192.0.2.1"), key("::ffff:192.0.2.1"));
         assert_ne!(key("2001:db8::1"), key("2001:db8::2"));
-        let quota = |ip: &str| state.network_tag(Some(ip.parse().unwrap()));
+        let quota = |ip: &str| state.network_tags(Some(ip.parse().unwrap()));
+        assert_eq!(state.network_tags(None), (0, 0));
+        assert_eq!(quota("2001:db8::1").1, quota("2001:db8:0:1::1").1);
+        assert_ne!(quota("2001:db8::1").1, quota("2001:db8:1::1").1);
+        assert_eq!(quota("192.0.2.1").1, quota("192.0.3.1").1);
+        assert_ne!(quota("192.0.2.1").1, quota("192.1.2.1").1);
         assert_eq!(quota("2001:db8::1"), quota("2001:db8::2"));
         assert_ne!(quota("2001:db8::1"), quota("2001:db8:0:1::1"));
         assert_eq!(quota("192.0.2.1"), quota("::ffff:192.0.2.2"));
@@ -422,12 +446,17 @@ mod tests {
             table_max_entries: 16,
             ..LoadBalancePersistenceConfig::default()
         });
-        state.record(&state.digest(b"client-a"), 10, None);
+        let address = Some("2001:db8:0:1::1".parse().unwrap());
+        state.record(&state.digest(b"client-a"), 10, address);
         state.record(&state.digest(b"client-b"), 20, None);
 
         let live_keys = [10].into_iter().collect::<std::collections::HashSet<_>>();
         assert_eq!(state.lookup(&state.digest(b"client-a")), Some(10));
         let snapshot = state.snapshot(&live_keys);
+        assert_eq!(
+            (snapshot.entries[0].network, snapshot.entries[0].aggregate),
+            state.network_tags(address)
+        );
         assert!(snapshot.entries[0].confirmed);
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.entries[0].key, state.digest(b"client-a"));
@@ -439,6 +468,10 @@ mod tests {
             ..LoadBalancePersistenceConfig::default()
         });
         assert_eq!(restored.restore_snapshot(&snapshot, &live_keys).unwrap(), 1);
+        assert_eq!(
+            restored.snapshot(&live_keys).entries[0].aggregate,
+            snapshot.entries[0].aggregate
+        );
         for client in 0..32 {
             restored.record(&restored.digest(&[client]), 10, None);
         }
@@ -463,6 +496,7 @@ mod tests {
                 backend_key: 10,
                 confirmed: false,
                 network: 0,
+                aggregate: 0,
                 ttl_remaining_secs: 0,
             }],
         };
@@ -477,6 +511,7 @@ mod tests {
 fn compact_checkpoint_reads_legacy_rows_and_rejects_bad_digests() {
     let legacy = serde_json::json!({"key":vec![255u8;32],"backend_key":1,"ttl_remaining_secs":4});
     let row: LoadBalancerPersistenceEntrySnapshot = serde_json::from_value(legacy).unwrap();
+    assert_eq!((row.network, row.aggregate), (0, 0));
     let json = serde_json::to_string(&row).unwrap();
     assert!(json.len() < 115);
     assert_eq!(

@@ -420,6 +420,15 @@ impl Display for ConfigError {
                     "proxy.load_balance.selection is invalid: {reason}"
                 )
             }
+            Self::InvalidLoadBalanceExecPath { reason } => {
+                write!(formatter, "proxy.load_balance.health_check.exec_command: {reason}")
+            }
+            Self::InvalidLoadBalanceHealthCheck { field: "proxy.load_balance.health_check.exec_command" } => {
+                formatter.write_str("proxy.load_balance.health_check.exec_command must be an absolute executable path without relative components")
+            }
+            Self::InvalidLoadBalanceHealthCheck { field: "proxy.load_balance.health_check.exec_allowed_commands" } => {
+                formatter.write_str("proxy.load_balance.health_check.exec_allowed_commands must contain unique absolute paths including the exact exec_command")
+            }
             Self::InvalidLoadBalanceHealthCheck { field } => {
                 write!(formatter, "{field} must be greater than zero")
             }
