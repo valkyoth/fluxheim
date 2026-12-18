@@ -581,8 +581,10 @@ reserves 100 slots, allowing 25 and 50 evictions respectively. Fixed-size
 counters keep memory bounded; different prefixes can share a counter.
 After live evictions reach half the reserve in a window (rounded up, capped
 at 49,152), only unused network counters can take a first turn, still subject
-to the aggregate limit. In the 1,000-row example, after 50 evictions a
-network that has already evicted a row must wait for the next window.
+to the aggregate limit. These additional evictions are capped at twice the
+reserve or 16,384, whichever is smaller. In the 1,000-row example, after
+50 live evictions only previously unused network counters can evict a row.
+They can evict at most 200 more rows, for a total of 250 in that window.
 
 Each pool allocates 32 KiB of counters on its first live eviction: 16,384
 network counters and 8,192 aggregate counters. If a limit is reached, the

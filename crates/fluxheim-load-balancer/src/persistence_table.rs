@@ -56,10 +56,12 @@ impl EvictionWindow {
         }
         let network = &mut self.networks[entry.network as usize % NETWORK_BUCKETS];
         let aggregate = &mut self.aggregates[entry.aggregate as usize % AGGREGATE_BUCKETS];
-        // A shared hard stop would let early arrivals exclude every other
-        // network. Once busy, admit only unused buckets within aggregate limits.
-        let busy = self.admitted >= reserve.div_ceil(2).min(MAX_REPEAT_THRESHOLD);
-        if (busy && *network != 0)
+        // Reserve a first turn for unused buckets, but don't let their count
+        // dictate the entire eviction budget on small tables.
+        let threshold = reserve.div_ceil(2).min(MAX_REPEAT_THRESHOLD);
+        let first_turn_cap = reserve.saturating_mul(2).min(NETWORK_BUCKETS);
+        if self.admitted >= threshold + first_turn_cap
+            || (self.admitted >= threshold && *network != 0)
             || usize::from(*network) >= reserve.div_ceil(4).min(64)
             || usize::from(*aggregate) >= reserve.div_ceil(2).min(1024)
         {
@@ -384,6 +386,43 @@ fn busy_pool_limits_repeat_evictions_but_leaves_a_first_turn() {
 }
 
 #[test]
+fn small_pool_caps_total_live_evictions_and_recovers_next_window() {
+    let now = Instant::now();
+    let mut table = Table::default();
+    let insert = |table: &mut Table, id: u64, at| {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&id.to_le_bytes());
+        table.insert_at(
+            key,
+            Entry {
+                network: id,
+                aggregate: id,
+                backend_key: 1,
+                expires_at: now + Duration::from_secs(60),
+            },
+            1_000,
+            at,
+        )
+    };
+    // The 100 provisional slots allow 50 regular and 200 first-turn evictions.
+    for id in 0..1_250 {
+        assert_eq!(insert(&mut table, id, now), Write::Inserted);
+    }
+    let before = table.probation.clone();
+    assert_eq!(
+        insert(&mut table, 1_250, now + Duration::from_millis(999)),
+        Write::Skipped
+    );
+    assert_eq!(table.probation, before);
+    assert_eq!(table.len(), 1_000);
+    assert_eq!(
+        insert(&mut table, 1_250, now + Duration::from_secs(1)),
+        Write::Inserted
+    );
+    assert_eq!(table.len(), 1_000);
+}
+
+#[test]
 fn large_tables_cap_evictions_even_when_networks_change() {
     let now = Instant::now();
     let mut window = EvictionWindow::new(now);
@@ -472,10 +511,13 @@ fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
 
 #[test]
 fn returning_sessions_survive_churn_but_still_expire() {
-    let now = Instant::now();
+    let start = Instant::now();
+    let now = start + Duration::from_secs(40);
     let mut table = Table::default();
     for id in 1..=100 {
-        table.insert(
+        // A three-row table can evict at most three live rows per window.
+        let at = start + Duration::from_secs(u64::from(id) / 3);
+        table.insert_at(
             [id; 32],
             Entry {
                 backend_key: id.into(),
@@ -484,9 +526,10 @@ fn returning_sessions_survive_churn_but_still_expire() {
                 expires_at: now + std::time::Duration::from_secs(id.into()),
             },
             3,
+            at,
         );
         // Even repeated new identities must not demote either initial session.
-        assert_eq!(table.lookup(&[id; 32], now), Some(id.into()));
+        assert_eq!(table.lookup(&[id; 32], at), Some(id.into()));
     }
     assert_eq!(table.len(), 3);
     assert_eq!(table.lookup(&[1; 32], now), Some(1));
@@ -535,11 +578,11 @@ fn promotion_budgets_are_isolated_and_reclaimed() {
 #[test]
 fn aggregate_limit_and_provisional_reserve_are_independent() {
     let now = Instant::now();
-    let add = |table: &mut Table, id: u64, aggregate, capacity| {
+    let add = |table: &mut Table, id: u64, aggregate, capacity, at| {
         let mut key = [0; 32];
         key[..8].copy_from_slice(&id.to_le_bytes());
         assert_eq!(
-            table.insert(
+            table.insert_at(
                 key,
                 Entry {
                     backend_key: 1,
@@ -547,19 +590,20 @@ fn aggregate_limit_and_provisional_reserve_are_independent() {
                     aggregate,
                     expires_at: now + std::time::Duration::from_secs(60),
                 },
-                capacity
+                capacity,
+                at
             ),
             Write::Inserted
         );
-        assert_eq!(table.lookup(&key, now), Some(1));
+        assert_eq!(table.lookup(&key, at), Some(1));
         key
     };
     let mut table = Table::default();
     for id in 0..1024 {
-        add(&mut table, id, 10, 2048);
+        add(&mut table, id, 10, 2048, now);
     }
-    let pending = add(&mut table, 1024, 10, 2048);
-    add(&mut table, 1025, 11, 2048);
+    let pending = add(&mut table, 1024, 10, 2048, now);
+    add(&mut table, 1025, 11, 2048, now);
     assert_eq!(
         table.confirmed_by_aggregate,
         HashMap::from([(10, 1024), (11, 1)])
@@ -573,7 +617,8 @@ fn aggregate_limit_and_provisional_reserve_are_independent() {
     for capacity in [1, 10, 11, 100] {
         let mut small = Table::default();
         for id in 0..2 * capacity {
-            add(&mut small, id as u64, id as u64, capacity);
+            let at = now + Duration::from_secs((id as u64).saturating_sub(capacity as u64) / 3);
+            add(&mut small, id as u64, id as u64, capacity, at);
         }
         assert_eq!(small.probation.len(), capacity.div_ceil(10));
         assert_eq!(small.len(), capacity);
