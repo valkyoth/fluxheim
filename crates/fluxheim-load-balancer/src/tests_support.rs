@@ -3,6 +3,13 @@ use super::backend::BackendIdentity;
 use super::backend_key;
 use super::selection_hash::fnv1a64_with_seed;
 
+pub(super) fn exec_probe() -> (tempfile::TempDir, String) {
+    use fluxheim_common::test_support::{stage_test_executable, test_root};
+    let dir = tempfile::tempdir_in(test_root()).unwrap();
+    let command = stage_test_executable(dir.path());
+    (dir, command)
+}
+
 pub(super) fn install_test_crypto_provider() {
     #[cfg(feature = "tls-rustls-backend")]
     let _ = rustls::crypto::ring::default_provider().install_default();

@@ -135,7 +135,8 @@ assuming `logging.level` is the final effective filter.
 
 ## Headers Are Not Anonymization
 
-The native header policy strips this case-insensitive list:
+The native header policy strips every `x-forwarded-*` header, including custom
+names, and all the fields below. Matching is case-insensitive.
 
 | Removed header | Removed header | Removed header |
 | --- | --- | --- |
@@ -144,7 +145,14 @@ The native header policy strips this case-insensitive list:
 | `true-client-ip` | `x-client-ip` | `client-ip` |
 | `x-cluster-client-ip` | `fastly-client-ip` | `x-envoy-external-address` |
 | `x-original-forwarded-for` | `x-azure-clientip` | `fly-client-ip` |
-| `x-proxyuser-ip` | `x-forwarded-client-cert` | |
+| `x-proxyuser-ip` | `x-forwarded-client-cert` | `x-forwarded-port` |
+| `x-forwarded-prefix` | `x-forwarded-server` | `x-forwarded-scheme` |
+| `x-forwarded-ssl` | `front-end-https` | `x-url-scheme` |
+| `x-original-url` | `x-rewrite-url` | `x-original-host` |
+| `x-host` | `x-originating-ip` | `x-remote-ip` |
+| `x-remote-addr` | `ssl-client-cert` | `x-client-cert` |
+| `x-ssl-client-cert` | `x-client-verify` | `x-arr-ssl` |
+| `cf-visitor` | `cf-ipcountry` | |
 
 Stripping happens even if `headers.request.enabled = false` or
 `strip_inbound_client_ip_headers = false`. In an enabled policy it happens after

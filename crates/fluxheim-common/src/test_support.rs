@@ -39,6 +39,26 @@ pub fn test_root() -> PathBuf {
     .clone()
 }
 
+/// Stage a real probe in a fresh directory beneath test_root. Cargo's output
+/// directory need not be trusted by the service (notably on Windows runners).
+pub fn stage_test_executable(directory: &Path) -> String {
+    let path = directory.join("probe.exe");
+    let mut source = std::fs::File::open(std::env::current_exe().expect("test executable"))
+        .expect("open test executable");
+    // Create a new file to inherit the private directory's ACL, not the
+    // source executable's Windows security descriptor.
+    let mut probe = std::fs::File::create_new(&path).expect("create test probe");
+    std::io::copy(&mut source, &mut probe).expect("copy test executable");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        probe
+            .set_permissions(std::fs::Permissions::from_mode(0o700))
+            .expect("make test probe executable");
+    }
+    path.to_str().expect("UTF-8 probe path").to_owned()
+}
+
 #[cfg(windows)]
 fn secure_windows_test_root(root: &Path) {
     use windows_permissions::constants::{SeObjectType, SecurityInformation};

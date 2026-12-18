@@ -31,7 +31,7 @@ use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
 
 #[tokio::test]
 async fn exec_round_checks_more_members_than_the_parallel_limit() {
-    let command = std::env::current_exe().unwrap().display().to_string();
+    let (_dir, command) = crate::tests_support::exec_probe();
     let mut config = ProxyConfig {
         upstreams: (3000..3024)
             .map(|port| format!("127.0.0.1:{port}"))

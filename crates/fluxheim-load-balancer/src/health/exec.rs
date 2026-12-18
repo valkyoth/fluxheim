@@ -16,8 +16,9 @@ static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(M
 #[cfg(test)]
 #[tokio::test]
 async fn busy_inspection_waits_for_capacity_before_launch() {
+    let (_dir, command) = crate::tests_support::exec_probe();
     let check = FluxExecHealthCheck {
-        command: std::env::current_exe().unwrap().display().to_string(),
+        command,
         args: vec!["--help".into()].into(),
         timeout: Duration::from_secs(5),
         consecutive_failure: 1,

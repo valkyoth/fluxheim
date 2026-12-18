@@ -29,7 +29,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 #[tokio::test]
 async fn configures_exec_health_check() {
-    let path = std::env::current_exe().unwrap().display().to_string();
+    let (_dir, path) = crate::tests_support::exec_probe();
     let mut health_check = configured_exec_health_check(&ProxyConfig {
         load_balance: LoadBalanceConfig {
             health_check: LoadBalanceHealthCheckConfig {
@@ -88,10 +88,7 @@ fn rejects_exec_health_check_without_runtime_allowlist_match() {
 
 #[tokio::test]
 async fn exec_health_check_runs_command_and_reports_status() {
-    let command = std::env::current_exe()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    let (_dir, command) = crate::tests_support::exec_probe();
     let backend = Backend::new("127.0.0.1:8080").unwrap();
     let success = configured_exec_health_check(&ProxyConfig {
         load_balance: LoadBalanceConfig {
@@ -166,13 +163,11 @@ async fn dropping_exec_probe_stops_child_and_descendant() {
 // Use the test binary as a portable probe and descendant, including on Windows.
 #[test]
 fn exec_tree_fixture() {
-    let Some(dir) = std::env::args_os()
-        .last()
-        .filter(|_| std::env::var_os("FLUXHEIM_HEALTH_BACKEND_ADDR").is_some())
-    else {
+    if std::env::var_os("FLUXHEIM_HEALTH_BACKEND_ADDR").is_none() {
         return;
-    };
-    let dir = std::path::Path::new(&dir);
+    }
+    let executable = std::env::current_exe().unwrap();
+    let dir = executable.parent().unwrap();
     if dir.join("leader").exists() {
         std::fs::write(dir.join("started"), []).unwrap();
         std::thread::sleep(Duration::from_secs(1));
@@ -181,8 +176,8 @@ fn exec_tree_fixture() {
     }
     std::fs::write(dir.join("leader"), []).unwrap();
     #[allow(clippy::zombie_processes)] // Intentionally outlives the probe leader.
-    let _child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(std::env::args_os().skip(1))
+    let _child = std::process::Command::new(&executable)
+        .arg("exec_tree_fixture")
         .spawn()
         .unwrap();
     for _ in 0..300 {
@@ -197,15 +192,10 @@ fn exec_tree_fixture() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn completed_probe_reaps_descendants() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, command) = crate::tests_support::exec_probe();
     let check = super::exec::FluxExecHealthCheck {
-        command: std::env::current_exe().unwrap().display().to_string(),
-        args: vec![
-            "exec_tree_fixture".into(),
-            "--skip".into(),
-            dir.path().display().to_string(),
-        ]
-        .into(),
+        command,
+        args: vec!["exec_tree_fixture".into()].into(),
         timeout: Duration::from_secs(8),
         consecutive_failure: 1,
         consecutive_success: 1,

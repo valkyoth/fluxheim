@@ -339,13 +339,14 @@ fn parses_proxy_upstream_pool() {
     );
 
     let mut exec_config = valid_exec_health_check_config();
-    let exec_command = exec_config
+    let probe_dir = TestDir::new("exec-probe");
+    let exec_command = fluxheim_common::test_support::stage_test_executable(probe_dir.path());
+    exec_config.proxy.load_balance.health_check.exec_command = Some(exec_command.clone());
+    exec_config
         .proxy
         .load_balance
         .health_check
-        .exec_command
-        .clone()
-        .unwrap();
+        .exec_allowed_commands = vec![exec_command.clone()];
     exec_config.proxy.load_balance.health_check.exec_args = vec!["--probe".to_owned()];
     exec_config
         .proxy

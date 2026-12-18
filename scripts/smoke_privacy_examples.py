@@ -22,6 +22,11 @@ STRIPPED = (
     "cf-connecting-ip", "true-client-ip", "x-client-ip", "client-ip", "x-cluster-client-ip",
     "fastly-client-ip", "x-envoy-external-address", "x-original-forwarded-for", "x-azure-clientip",
     "fly-client-ip", "x-proxyuser-ip", "x-forwarded-client-cert",
+    "x-forwarded-port", "x-forwarded-prefix", "x-forwarded-server", "x-forwarded-scheme",
+    "x-forwarded-ssl", "front-end-https", "x-url-scheme", "x-original-url", "x-rewrite-url",
+    "x-original-host", "x-host", "x-originating-ip", "x-remote-ip", "x-remote-addr",
+    "ssl-client-cert", "x-client-cert", "x-ssl-client-cert", "x-client-verify", "x-arr-ssl",
+    "cf-visitor", "cf-ipcountry",
 )
 CANARY = "privacy-guide-request-canary"
 
@@ -50,6 +55,7 @@ def proxy_exchange(public, *, context=None, remove_diagnostics=False):
     connection = (http.client.HTTPSConnection("localhost", public, timeout=3, context=context)
                   if context else http.client.HTTPConnection("127.0.0.1", public, timeout=3))
     fields = {name: CANARY for name in STRIPPED}
+    fields["X-Forwarded-Custom"] = CANARY
     fields.update({"Host": "app.example.test", "Cookie": "session=" + CANARY,
                    "Authorization": "Bearer " + CANARY, "User-Agent": CANARY,
                    "X-Request-ID": CANARY, "X-Correlation-ID": CANARY,
@@ -66,7 +72,7 @@ def proxy_exchange(public, *, context=None, remove_diagnostics=False):
     payload = json.loads(body)
     assert payload["path"] == "/" + CANARY + "?id=" + CANARY
     headers = payload["headers"]
-    for name in (*STRIPPED, "traceparent", "tracestate", "baggage", "x-peer"):
+    for name in (*STRIPPED, "x-forwarded-custom", "traceparent", "tracestate", "baggage", "x-peer"):
         assert name not in headers, "unexpected privacy forwarding"
     for name in ("user-agent", "x-custom-identity"):
         assert headers[name] == [CANARY], "ordinary application header was unexpectedly anonymized"
