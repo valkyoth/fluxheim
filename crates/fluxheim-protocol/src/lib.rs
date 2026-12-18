@@ -38,7 +38,7 @@ pub use http1_connection::{
     http1_connection_options,
 };
 pub use http1_response::{Http1ResponseHead, parse_http1_response_head};
-pub use http1_target::{Http1RequestTarget, http1_request_target};
+pub use http1_target::{Http1RequestTarget, http1_request_target, validate_authority_host};
 pub use proxy_protocol::{
     DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V1_MAX_LINE, PROXY_PROTOCOL_V2_HEADER_LEN,
     PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE, ProxyProtocolTrustedSource,

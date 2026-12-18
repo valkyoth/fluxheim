@@ -467,7 +467,7 @@ async fn native_host_router_strict_mode_rejects_unknown_http2_authority() {
 }
 
 #[tokio::test]
-async fn native_host_router_uses_http2_authority_instead_of_host() {
+async fn native_host_router_rejects_conflicting_http2_host_before_routing() {
     let public = upstream_response("public").await;
     let internal = upstream_response("internal").await;
     let mut config = fluxheim_config::Config::default();
@@ -502,6 +502,17 @@ async fn native_host_router_uses_http2_authority_instead_of_host() {
         .body(())
         .unwrap();
 
+    let (response, _) = client.send_request(request, true).unwrap();
+    assert_eq!(
+        response.await.unwrap().status(),
+        http::StatusCode::BAD_REQUEST
+    );
+    client = client.ready().await.unwrap();
+    let request = http::Request::builder()
+        .uri("https://public.test/")
+        .header(http::header::HOST, "PUBLIC.test:443")
+        .body(())
+        .unwrap();
     let (response, _) = client.send_request(request, true).unwrap();
     let response = response.await.unwrap();
     let body = response.into_body().data().await.unwrap().unwrap();

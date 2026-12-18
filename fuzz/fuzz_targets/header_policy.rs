@@ -32,9 +32,13 @@ fuzz_target!(|data: &[u8]| {
         ("connection".into(), first.to_string()),
         ("transfer-encoding".into(), second.to_string()),
     ];
-    let _ = request_header_policy(IncomingHttpVersion::Http1, &headers);
+    let _ = request_header_policy(IncomingHttpVersion::Http1, None, &headers);
     let _ = request_header_policy(
         IncomingHttpVersion::Http2,
+        Some(fluxheim_headers::RequestControlData {
+            scheme: Some("https"),
+            authority: "public.example",
+        }),
         &[(first.to_string(), second.to_string())],
     );
 

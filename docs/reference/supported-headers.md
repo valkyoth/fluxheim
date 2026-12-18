@@ -50,11 +50,16 @@ and feature restrictions; see [privacy mode](../guides/zero-retention-privacy-mo
 
 HTTP/2 pseudo-fields such as `:method`, `:scheme`, `:authority`, `:path` and
 `:status` are protocol metadata, not ordinary names to insert using header
-mutation settings. Enabling HTTP/2 does not enable HTTP/3 or every gRPC workflow.
+mutation settings. An HTTP/2 request with a separate `Host` must match
+`:authority`, including its effective port. Enabling HTTP/2 does not enable
+HTTP/3 or every gRPC workflow.
 
 ## Forwarding And Client Identity
 
 Configure these through [request header policy](../guides/request-headers.md).
+List custom identity fields recognized by each origin in
+`headers.request.additional_identity_headers`; the built-in list cannot
+identify deployment-specific names.
 `server.trusted_proxies` controls acceptance of forwarded identity; it is not a
 network allowlist. Access policy and generated fields use the same resolved
 client. Append adds the trusted suffix and observed peer, not unchecked claims.

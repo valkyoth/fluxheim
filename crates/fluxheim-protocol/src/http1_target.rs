@@ -169,6 +169,43 @@ fn uri_component_byte_allowed(byte: u8, query: bool) -> bool {
 }
 
 pub(crate) fn validate_http1_authority(value: &str) -> Result<(), Http1ParseError> {
+    parse_authority(value).map(|_| ())
+}
+
+enum AuthorityHost<'a> {
+    Name(&'a str),
+    Ipv6(std::net::Ipv6Addr),
+}
+
+/// Check the control authority even when there is no separate Host field.
+/// Only the scheme's default port is equivalent to an omitted port.
+pub fn validate_authority_host(
+    scheme: Option<&str>,
+    authority: &str,
+    host: Option<&str>,
+) -> Result<(), Http1ParseError> {
+    let (target, target_port) = parse_authority(authority)?;
+    let Some(host) = host else {
+        return Ok(());
+    };
+    let (field, field_port) = parse_authority(host)?;
+    let same_host = match (target, field) {
+        (AuthorityHost::Name(a), AuthorityHost::Name(b)) => a.eq_ignore_ascii_case(b),
+        (AuthorityHost::Ipv6(a), AuthorityHost::Ipv6(b)) => a == b,
+        _ => false,
+    };
+    let default = match scheme {
+        Some(s) if s.eq_ignore_ascii_case("https") => Some(443),
+        Some(s) if s.eq_ignore_ascii_case("http") => Some(80),
+        _ => None,
+    };
+    if !same_host || target_port.or(default) != field_port.or(default) {
+        return Err(Http1ParseError::ConflictingAuthority);
+    }
+    Ok(())
+}
+
+fn parse_authority(value: &str) -> Result<(AuthorityHost<'_>, Option<u16>), Http1ParseError> {
     if value.is_empty()
         || value.bytes().any(|byte| {
             matches!(
@@ -185,17 +222,20 @@ pub(crate) fn validate_http1_authority(value: &str) -> Result<(), Http1ParseErro
             .find(']')
             .ok_or(Http1ParseError::InvalidAuthority)?;
         let address = &bracketed[..close];
-        address
+        let address = address
             .parse::<std::net::Ipv6Addr>()
             .map_err(|_| Http1ParseError::InvalidAuthority)?;
         let suffix = &bracketed[close + 1..];
         if suffix.is_empty() {
-            return Ok(());
+            return Ok((AuthorityHost::Ipv6(address), None));
         }
         let port = suffix
             .strip_prefix(':')
             .ok_or(Http1ParseError::InvalidAuthority)?;
-        return validate_authority_port(port);
+        return Ok((
+            AuthorityHost::Ipv6(address),
+            Some(parse_authority_port(port)?),
+        ));
     }
 
     if value.contains('[') || value.contains(']') || value.matches(':').count() > 1 {
@@ -218,18 +258,17 @@ pub(crate) fn validate_http1_authority(value: &str) -> Result<(), Http1ParseErro
     {
         return Err(Http1ParseError::InvalidAuthority);
     }
-    if let Some(port) = port {
-        validate_authority_port(port)?;
-    }
-    Ok(())
+    Ok((
+        AuthorityHost::Name(host),
+        port.map(parse_authority_port).transpose()?,
+    ))
 }
 
-fn validate_authority_port(port: &str) -> Result<(), Http1ParseError> {
+fn parse_authority_port(port: &str) -> Result<u16, Http1ParseError> {
     if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Http1ParseError::InvalidAuthority);
     }
     port.parse::<u16>()
-        .map(|_| ())
         .map_err(|_| Http1ParseError::InvalidAuthority)
 }
 

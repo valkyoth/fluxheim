@@ -481,12 +481,16 @@ fn validate_request(
             limit: policy.max_uri_bytes(),
         });
     }
-    validate_request_fields(request.headers())?;
+    validate_request_fields(Some(request.uri()), request.headers())?;
     request_content_length(request.headers(), policy.max_body_bytes())?;
     Ok(())
 }
 
-pub(crate) fn validate_request_fields(headers: &HeaderMap) -> Result<(), NativeHttp2StackError> {
+pub(crate) fn validate_request_fields(
+    uri: Option<&http::Uri>,
+    headers: &HeaderMap,
+) -> Result<(), NativeHttp2StackError> {
+    let mut host = None;
     for (name, value) in headers {
         let value = value
             .to_str()
@@ -494,6 +498,22 @@ pub(crate) fn validate_request_fields(headers: &HeaderMap) -> Result<(), NativeH
         fluxheim_headers::IncomingHttpVersion::Http2
             .validate_field(name.as_str(), value)
             .map_err(|_| NativeHttp2StackError::InvalidRequestHeader)?;
+        // A trailer cannot supply routing information, even if it matches.
+        if name == header::HOST && (uri.is_none() || host.replace(value).is_some()) {
+            return Err(NativeHttp2StackError::InvalidRequestHeader);
+        }
+    }
+    if let Some(uri) = uri {
+        if let Some(authority) = uri.authority() {
+            fluxheim_headers::RequestControlData {
+                scheme: uri.scheme_str(),
+                authority: authority.as_str(),
+            }
+            .validate_host(host)
+            .map_err(|_| NativeHttp2StackError::InvalidRequestHeader)?;
+        } else if host.is_some() {
+            return Err(NativeHttp2StackError::InvalidRequestHeader);
+        }
     }
     Ok(())
 }
@@ -559,7 +579,7 @@ async fn drain_request_body(
         .map_err(|_| NativeHttp2StackError::BodyReadTimeout)?
         .map_err(NativeHttp2StackError::BodyTrailers)?;
     if let Some(fields) = &trailers {
-        validate_request_fields(fields)?;
+        validate_request_fields(None, fields)?;
     }
     Ok((collector.finish().map_err(error)?, trailers))
 }

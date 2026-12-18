@@ -17,7 +17,7 @@ pub use client_ip::{
 };
 pub use hop_by_hop::{
     HOP_BY_HOP_REQUEST_HEADERS, HeaderPolicyError, HopByHopRequestHeaderPolicy,
-    IncomingHttpVersion, http1_connection_nominations, request_header_policy,
+    IncomingHttpVersion, RequestControlData, http1_connection_nominations, request_header_policy,
 };
 
 pub const SPOOFABLE_CLIENT_IP_HEADERS: &[&str] = &[

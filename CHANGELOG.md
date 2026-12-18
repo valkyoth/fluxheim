@@ -196,6 +196,9 @@ behavior when the change improves security or project direction.
   now adds the observed proxy instead of repeating the client. A trusted
   listener PROXY source takes priority over HTTP claims.
 
+- HTTP/2 now rejects conflicting or duplicate `Host` fields instead of
+  silently discarding them. Intermediaries should omit `Host` or send one
+  value matching `:authority`, including any nondefault port.
 - External authorization now receives the resolved client IP, not the load
   balancer address, when forwarding a trusted client identity. Review
   [auth allowlists](docs/guides/external-authorization.md) before upgrading.

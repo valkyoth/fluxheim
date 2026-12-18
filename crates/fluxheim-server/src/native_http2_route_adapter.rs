@@ -174,9 +174,9 @@ fn native_http2_request_to_http1(
         body,
         trailers,
     } = request;
-    let authority = uri.authority()?.as_str().to_owned();
+    let authority = uri.authority()?.as_str();
     // This adapter can also be called directly, outside the H2 connection driver.
-    crate::native_http2_stack::validate_request_fields(&headers).ok()?;
+    crate::native_http2_stack::validate_request_fields(Some(&uri), &headers).ok()?;
     let mut owned_headers = Vec::with_capacity(headers.len().saturating_add(1));
     for (name, value) in &headers {
         if name == http::header::HOST {
@@ -185,7 +185,7 @@ fn native_http2_request_to_http1(
         let value = value.to_str().ok()?.to_owned();
         owned_headers.push((name.as_str().to_owned(), value));
     }
-    owned_headers.push(("host".to_owned(), authority));
+    owned_headers.push(("host".to_owned(), authority.to_owned()));
     let target = uri
         .path_and_query()
         .map(|path| path.as_str().to_owned())
@@ -213,7 +213,7 @@ fn native_http2_headers_to_native(
         return Some(Vec::new());
     };
     let mut owned = Vec::with_capacity(headers.len());
-    crate::native_http2_stack::validate_request_fields(headers).ok()?;
+    crate::native_http2_stack::validate_request_fields(None, headers).ok()?;
     for (name, value) in headers {
         owned.push((name.as_str().to_owned(), value.to_str().ok()?.to_owned()));
     }
@@ -319,15 +319,11 @@ mod tests {
     }
 
     #[test]
-    fn h2_adapter_replaces_all_host_fields_with_authority() {
+    fn h2_adapter_generates_one_host_from_matching_authority() {
         let mut headers = http::HeaderMap::new();
         headers.append(
             http::header::HOST,
-            http::HeaderValue::from_static("internal.test"),
-        );
-        headers.append(
-            http::header::HOST,
-            http::HeaderValue::from_static("other.test"),
+            http::HeaderValue::from_static("PUBLIC.test:443"),
         );
         let request = NativeHttp2Request {
             method: http::Method::GET,
@@ -348,6 +344,36 @@ mod tests {
 
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].1, "public.test");
+    }
+
+    #[test]
+    fn h2_adapter_rejects_conflicting_duplicate_and_late_host() {
+        for (hosts, late) in [
+            (vec!["other.test"], false),
+            (vec!["public.test:8443"], false),
+            (vec!["public.test", "public.test"], false),
+            (vec!["public.test"], true),
+        ] {
+            let mut fields = http::HeaderMap::new();
+            for name in hosts {
+                fields.append(http::header::HOST, http::HeaderValue::from_static(name));
+            }
+            let request = NativeHttp2Request {
+                method: http::Method::GET,
+                uri: "https://public.test/".parse().unwrap(),
+                headers: if late {
+                    http::HeaderMap::new()
+                } else {
+                    fields.clone()
+                },
+                body: crate::NativeHttp1RequestBody::empty(),
+                trailers: late.then_some(fields),
+            };
+            assert!(
+                native_http2_request_to_http1(request, None, &NativeHttp1RequestContext::default())
+                    .is_none()
+            );
+        }
     }
 
     #[test]

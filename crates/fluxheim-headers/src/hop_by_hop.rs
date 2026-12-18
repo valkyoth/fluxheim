@@ -44,6 +44,19 @@ pub enum IncomingHttpVersion {
     Http3,
 }
 
+#[derive(Clone, Copy)]
+pub struct RequestControlData<'a> {
+    pub scheme: Option<&'a str>,
+    pub authority: &'a str,
+}
+
+impl RequestControlData<'_> {
+    pub fn validate_host(self, host: Option<&str>) -> Result<(), HeaderPolicyError> {
+        fluxheim_protocol::validate_authority_host(self.scheme, self.authority, host)
+            .map_err(|_| HeaderPolicyError::InvalidField)
+    }
+}
+
 impl IncomingHttpVersion {
     pub fn validate_field(self, name: &str, value: &str) -> Result<(), HeaderPolicyError> {
         if !fluxheim_protocol::http_token_valid(name) || !super::safe_value(value) {
@@ -90,10 +103,12 @@ const SINGLETONS: &[&str] = &[
 
 pub fn request_header_policy(
     version: IncomingHttpVersion,
+    control: Option<RequestControlData<'_>>,
     headers: &[(String, String)],
 ) -> Result<HopByHopRequestHeaderPolicy, HeaderPolicyError> {
     let mut seen = [false; SINGLETONS.len()];
     let mut length = false;
+    let mut host = None;
     for (name, value) in headers {
         version.validate_field(name, value)?;
         if let Some(i) = SINGLETONS
@@ -103,7 +118,9 @@ pub fn request_header_policy(
         {
             return Err(HeaderPolicyError::Duplicate);
         }
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case("host") {
+            host = Some(value.as_str());
+        } else if name.eq_ignore_ascii_case("content-length") {
             length = true;
             if value.is_empty()
                 || !value.bytes().all(|b| b.is_ascii_digit())
@@ -112,6 +129,11 @@ pub fn request_header_policy(
                 return Err(HeaderPolicyError::InvalidFraming);
             }
         }
+    }
+    if version != IncomingHttpVersion::Http1 {
+        control
+            .ok_or(HeaderPolicyError::InvalidField)?
+            .validate_host(host)?;
     }
     let values = |field: &'static str| {
         headers
@@ -190,6 +212,11 @@ pub fn http1_connection_nominations<'a>(
 mod tests {
     use super::*;
 
+    const CONTROL: RequestControlData<'static> = RequestControlData {
+        scheme: Some("https"),
+        authority: "public.test",
+    };
+
     #[test]
     fn only_a_single_supported_transfer_coding_is_valid() {
         assert!(
@@ -217,6 +244,7 @@ mod tests {
         assert!(
             request_header_policy(
                 IncomingHttpVersion::Http1,
+                None,
                 &[
                     ("Content-Length".into(), "1".into()),
                     ("Transfer-Encoding".into(), "chunked".into())
@@ -258,7 +286,7 @@ mod tests {
     fn protocol_validation_precedes_http1_framing() {
         use IncomingHttpVersion::*;
         let check = |version, name: &str, value: &str| {
-            request_header_policy(version, &[(name.into(), value.into())])
+            request_header_policy(version, Some(CONTROL), &[(name.into(), value.into())])
         };
         for (name, value) in [
             ("connection", "close"),
@@ -291,6 +319,53 @@ mod tests {
     }
 
     #[test]
+    fn binary_policy_requires_authority_and_compares_effective_ports() {
+        for version in [IncomingHttpVersion::Http2, IncomingHttpVersion::Http3] {
+            assert!(request_header_policy(version, None, &[]).is_err());
+            assert!(request_header_policy(version, Some(CONTROL), &[]).is_ok());
+            let hosts = [
+                ("host".into(), "public.test".into()),
+                ("host".into(), "public.test".into()),
+            ];
+            assert_eq!(
+                request_header_policy(version, Some(CONTROL), &hosts),
+                Err(HeaderPolicyError::Duplicate)
+            );
+            for (scheme, authority, host, valid) in [
+                ("https", "public.test", "PUBLIC.test:443", true),
+                ("http", "public.test:80", "public.test", true),
+                ("https", "[2001:db8::1]:443", "[2001:0db8::1]", true),
+                ("http", "public.test:8080", "public.test:8080", true),
+                ("http", "public.test", "public.test:443", false),
+                ("https", "public.test:8443", "public.test", false),
+                ("https", "public.test:8443", "public.test:9443", false),
+                ("https", "[::1]", "[::2]", false),
+                ("https", "public.test", "other.test", false),
+                ("https", "public.test", "public.test:65536", false),
+                ("https", "user@public.test", "public.test", false),
+            ] {
+                let control = RequestControlData {
+                    scheme: Some(scheme),
+                    authority,
+                };
+                let headers = [("host".into(), host.into())];
+                assert_eq!(
+                    request_header_policy(version, Some(control), &headers).is_ok(),
+                    valid,
+                    "{version:?} {scheme} {authority} {host}"
+                );
+            }
+            for authority in ["", "user@host", "[invalid]", "host:", "host:65536"] {
+                let control = RequestControlData {
+                    authority,
+                    ..CONTROL
+                };
+                assert!(request_header_policy(version, Some(control), &[]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn binary_protocols_reject_noncanonical_fields_without_trimming() {
         use IncomingHttpVersion::*;
         for (name, value) in [
@@ -305,10 +380,10 @@ mod tests {
             ("x-test", " "),
         ] {
             let fields = [(name.to_owned(), value.to_owned())];
-            assert!(request_header_policy(Http1, &fields).is_ok());
+            assert!(request_header_policy(Http1, None, &fields).is_ok());
             for version in [Http2, Http3] {
                 assert_eq!(
-                    request_header_policy(version, &fields),
+                    request_header_policy(version, Some(CONTROL), &fields),
                     Err(HeaderPolicyError::InvalidField),
                     "{version:?} {name:?}: {value:?}"
                 );

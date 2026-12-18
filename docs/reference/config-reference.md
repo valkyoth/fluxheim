@@ -1900,9 +1900,15 @@ reuses the negotiated protocol: HTTP/1 idle connections or a multiplexed H2
 connection with a shared active-stream limit per upstream pool. This is not a
 process-wide origin limit. See the [reverse-proxy guide](../guides/reverse-proxy.md)
 and [transport reference](proxy-transport-options.md).
-For downstream HTTP/2, `:authority` is the sole vhost-routing authority;
-Fluxheim discards any ordinary `Host` fields before adapting the request and
-rejects requests without authority. Native HTTP/1 origins may send a bounded
+For downstream HTTP/2, Fluxheim requires `:authority` and generates one
+`Host` from it for routing. If the client also sends `Host`, it must occur
+once and agree with `:authority`. A malformed, duplicated or conflicting
+value gets `400` before routing. A trailer cannot supply `Host`.
+DNS names compare without regard to ASCII case and bracketed IPv6 addresses
+compare by address. An omitted port matches the scheme's default only:
+for HTTPS, `public.test` matches `PUBLIC.test:443` but not `public.test:8443`.
+
+Native HTTP/1 origins may send a bounded
 sequence of informational responses before the final response. Generic status
 `101` is accepted only by the explicit WebSocket or h2c takeover paths.
 Downstream HTTP/1 similarly derives one effective authority. HTTP(S)

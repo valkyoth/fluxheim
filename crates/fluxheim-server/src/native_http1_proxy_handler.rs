@@ -70,6 +70,7 @@ impl NativeHttp1Proxy {
                 .filter(|_| {
                     fluxheim_headers::request_header_policy(
                         fluxheim_headers::IncomingHttpVersion::Http1,
+                        None,
                         &request.headers,
                     )
                     .is_ok()
@@ -254,6 +255,7 @@ impl NativeHttp1Proxy {
             .filter(|_| {
                 fluxheim_headers::request_header_policy(
                     fluxheim_headers::IncomingHttpVersion::Http1,
+                    None,
                     &request.headers,
                 )
                 .is_ok()

@@ -190,6 +190,7 @@ pub(super) fn connection_policy(
 ) -> Result<fluxheim_headers::HopByHopRequestHeaderPolicy, NativeHttp1Error> {
     fluxheim_headers::request_header_policy(
         fluxheim_headers::IncomingHttpVersion::Http1,
+        None,
         &request.headers,
     )
     .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue.into())
