@@ -37,6 +37,7 @@ fluxheim-common = { path = "../fluxheim-common", features = ["test-support"], op
 fluxheim-protocol = { path = "../fluxheim-protocol" }
 fluxheim-wasm = { path = "../fluxheim-wasm", optional = true }
 log = "0.4.34"
+psl = "2.1.281"
 regex = "1.13.1"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }

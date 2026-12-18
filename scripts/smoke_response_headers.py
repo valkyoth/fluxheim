@@ -169,8 +169,9 @@ x-literal = ['{"example":"{host}"}', "{custom}", "{", "}"]
         broad_path = replace_once(source, 'from = "/internal/"', 'from = "/internal"')
         broad_path = replace_once(broad_path, 'to = "/app/"', 'to = "/app"')
         with gateway(broad_path, upstream) as port:
-            # Literal prefix semantics are documented; this is not route-segment matching.
-            assert "Path=/appized;" in request(port)[1]["set-cookie"][1]
+            cookies = request(port)[1]["set-cookie"]
+            assert "Path=/app/login;" in cookies[0]
+            assert "Path=/internalized;" in cookies[1]
         print("response headers: disabled ownership, scoped resets and cookie cardinality: ok")
 
 

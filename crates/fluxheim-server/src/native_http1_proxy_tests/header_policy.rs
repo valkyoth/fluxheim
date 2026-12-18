@@ -8,6 +8,42 @@ use crate::{DownstreamHttp1Policy, NativeHttp1Proxy, NativeHttp1Upstream};
 use super::{counting_upstream, proxy_listener_for, upstream};
 
 #[tokio::test]
+async fn protected_nominations_and_duplicate_credentials_stop_before_origin_contact() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut policy = fluxheim_config::HeaderPolicyConfig::default();
+    policy
+        .request
+        .set
+        .insert("x-account".into(), "gateway".into());
+    let proxy = NativeHttp1Proxy::new(NativeHttp1Upstream::new(
+        origin.local_addr().unwrap().to_string(),
+    ))
+    .with_header_policy(&policy);
+    let addr = proxy_listener_for(proxy).await;
+    for fields in [
+        "Connection: X-Forwarded-For, X-Real-IP",
+        "Connection: X-Account",
+        "Authorization: first\r\nauthorization: second",
+        "Content-Type: text/plain\r\ncontent-type:",
+    ] {
+        let request =
+            format!("GET / HTTP/1.1\r\nHost: proxy.test\r\nConnection: close\r\n{fields}\r\n\r\n");
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            downstream_request(addr, &request),
+        )
+        .await
+        .unwrap();
+        assert!(reply.starts_with("HTTP/1.1 400 "), "{reply}");
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), origin.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn native_proxy_applies_header_policy() {
     let upstream = upstream(|request, mut stream| async move {
         let request = String::from_utf8(request).unwrap();

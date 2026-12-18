@@ -1,65 +1,43 @@
 use std::net::IpAddr;
 
-pub fn effective_client_ip(
-    direct_ip: IpAddr,
-    trusted_direct_peer: bool,
-    original_x_forwarded_for: Option<&str>,
-    trusted_proxy_matcher: Option<&dyn Fn(IpAddr) -> bool>,
-) -> IpAddr {
-    let direct = direct_ip.to_canonical();
-    match (
-        trusted_direct_peer,
-        original_x_forwarded_for,
-        trusted_proxy_matcher,
-    ) {
-        (true, Some(value), Some(trusted)) => {
-            trusted_forwarded_chain(std::iter::once(value), trusted)
-                .first()
-                .copied()
-                .unwrap_or(direct)
-        }
-        _ => direct,
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardedChainError {
+    Malformed,
+    TooLong,
 }
 
-/// Return only the examined suffix, client first. The caller must establish
-/// trust in the socket peer before accepting any of these fields.
+/// Verify the socket peer and inspect only the trusted suffix, client first.
+/// An empty result means no HTTP identity was supplied by a trusted peer.
 pub fn trusted_forwarded_chain<'a>(
-    fields: impl DoubleEndedIterator<Item = &'a str> + Clone,
+    direct: IpAddr,
+    fields: impl DoubleEndedIterator<Item = &'a str>,
     trusted: &dyn Fn(IpAddr) -> bool,
-) -> Vec<IpAddr> {
-    const MAX_HOPS: usize = 32;
-    const MAX_BYTES: usize = 4096;
-    let mut total = 0usize;
-    let mut hops = 0usize;
-    for field in fields.clone() {
-        total = total
-            .saturating_add(field.len())
-            .saturating_add(usize::from(hops != 0));
-        if total > MAX_BYTES {
-            return Vec::new();
-        }
-        hops += field.split(',').count();
-        if hops > MAX_HOPS {
-            return Vec::new();
-        }
+) -> Result<Vec<IpAddr>, ForwardedChainError> {
+    if !trusted(direct.to_canonical()) {
+        return Ok(Vec::new());
     }
+    let mut remaining = 4096_usize;
     let mut chain = Vec::new();
     for token in fields.rev().flat_map(|field| field.rsplit(',')) {
-        let Some(address) = parse_x_forwarded_for_ip(token) else {
-            return Vec::new();
-        };
-        let address = address.to_canonical();
+        if chain.len() == 32 {
+            return Err(ForwardedChainError::TooLong);
+        }
+        let cost = token.len().saturating_add(usize::from(!chain.is_empty()));
+        remaining = remaining
+            .checked_sub(cost)
+            .ok_or(ForwardedChainError::TooLong)?;
+        let address = parse_x_forwarded_for_ip(token)
+            .ok_or(ForwardedChainError::Malformed)?
+            .to_canonical();
         chain.push(address);
         if !trusted(address) {
             chain.reverse();
-            return chain;
+            return Ok(chain);
         }
     }
-    // Preserve the established all-trusted rule: use the nearest reported
-    // peer, not an arbitrary earlier value from the sender.
+    // If every hop is trusted, retain only the nearest reported peer.
     chain.truncate(1);
-    chain
+    Ok(chain)
 }
 
 pub fn parse_x_forwarded_for_ip(value: &str) -> Option<IpAddr> {
@@ -160,7 +138,8 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::{
-        ForwardedProto, build_forwarded_header, effective_client_ip, parse_x_forwarded_for_ip,
+        ForwardedChainError, ForwardedProto, build_forwarded_header, parse_x_forwarded_for_ip,
+        trusted_forwarded_chain,
     };
 
     #[test]
@@ -189,84 +168,41 @@ mod tests {
     }
 
     #[test]
-    fn restores_client_ip_from_trusted_forwarded_chain() {
-        let direct = IpAddr::V4(Ipv4Addr::new(10, 89, 0, 254));
-        let matcher = |address: IpAddr| match address {
-            IpAddr::V4(address) => {
-                address == Ipv4Addr::new(10, 89, 0, 254)
-                    || address == Ipv4Addr::new(203, 0, 113, 10)
-            }
-            IpAddr::V6(_) => false,
-        };
-
+    fn only_a_verified_peer_can_supply_a_chain() {
+        let proxy = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let trusted = |ip| ip == proxy;
+        let direct = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
         assert_eq!(
-            effective_client_ip(
-                direct,
-                true,
-                Some("198.51.100.9, 203.0.113.10"),
-                Some(&matcher),
-            ),
-            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9))
+            trusted_forwarded_chain(direct, ["invalid"].into_iter(), &trusted),
+            Ok(vec![])
         );
         assert_eq!(
-            effective_client_ip(direct, false, Some("198.51.100.9"), Some(&matcher)),
-            direct
+            trusted_forwarded_chain(proxy, std::iter::empty(), &trusted),
+            Ok(vec![])
+        );
+        assert_eq!(
+            trusted_forwarded_chain(
+                "::ffff:127.0.0.1".parse().unwrap(),
+                ["ignored", "[::ffff:192.0.2.1], 127.0.0.1"].into_iter(),
+                &trusted
+            ),
+            Ok(vec![direct, proxy])
         );
     }
 
     #[test]
-    fn rejects_malformed_trusted_forwarded_chain() {
-        let direct = IpAddr::V4(Ipv4Addr::new(10, 89, 0, 254));
-        let matcher = |address: IpAddr| match address {
-            IpAddr::V4(address) => {
-                address == Ipv4Addr::new(10, 89, 0, 254)
-                    || address == Ipv4Addr::new(203, 0, 113, 10)
-            }
-            IpAddr::V6(_) => false,
-        };
-
-        assert_eq!(
-            effective_client_ip(
-                direct,
-                true,
-                Some("198.51.100.9, not-an-ip, 203.0.113.10"),
-                Some(&matcher),
-            ),
-            direct
-        );
-        assert_eq!(
-            effective_client_ip(
-                direct,
-                true,
-                Some("198.51.100.9, \"\"203.0.113.10\"\""),
-                Some(&matcher),
-            ),
-            direct
-        );
-    }
-
-    #[test]
-    fn bounded_trusted_suffix_handles_repeated_fields_and_normalizes_mapped_addresses() {
-        let trusted =
-            |ip: IpAddr| ip.to_string() == "203.0.113.10" || ip.to_string() == "203.0.113.11";
+    fn only_examined_hops_count_towards_limits_and_errors_never_mean_absent() {
+        let proxy = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let client: IpAddr = "198.51.100.9".parse().unwrap();
         let chain = |fields: &[&str]| {
-            super::trusted_forwarded_chain(fields.iter().copied(), &trusted)
-                .into_iter()
-                .map(|ip| ip.to_string())
-                .collect::<Vec<_>>()
+            trusted_forwarded_chain(proxy, fields.iter().copied(), &|ip| ip == proxy)
         };
+        let prefix = "ignored,".repeat(1024);
         assert_eq!(
-            chain(&[
-                "ignored, [::ffff:198.51.100.9]",
-                "203.0.113.10, 203.0.113.11"
-            ]),
-            ["198.51.100.9", "203.0.113.10", "203.0.113.11"]
+            chain(&[&prefix, "198.51.100.9, 127.0.0.1"]),
+            Ok(vec![client, proxy])
         );
-        assert_eq!(chain(&["203.0.113.10", "203.0.113.11"]), ["203.0.113.11"]);
-        assert_eq!(
-            chain(&["\"[2001:0db8::1]\"", "203.0.113.11"]),
-            ["2001:db8::1", "203.0.113.11"]
-        );
+        assert_eq!(chain(&[&format!("{prefix}198.51.100.9")]), Ok(vec![client]));
         for invalid in [
             "",
             " ",
@@ -276,15 +212,23 @@ mod tests {
             "[10.0.0.1]",
             "\n198.51.100.9",
         ] {
-            assert!(chain(&["192.0.2.1", invalid, "203.0.113.10"]).is_empty());
+            assert_eq!(
+                chain(&["192.0.2.1", invalid, "127.0.0.1"]),
+                Err(ForwardedChainError::Malformed)
+            );
         }
-        let max = ["203.0.113.10"; 32];
-        assert_eq!(chain(&max), ["203.0.113.10"]);
-        assert!(chain(&["203.0.113.10"; 33]).is_empty());
+        assert_eq!(chain(&["127.0.0.1"; 32]), Ok(vec![proxy]));
+        assert_eq!(chain(&["127.0.0.1"; 33]), Err(ForwardedChainError::TooLong));
         let exact = format!("{:>4096}", "198.51.100.9");
-        assert_eq!(chain(&[&exact]), ["198.51.100.9"]);
-        assert!(chain(&[&format!(" {exact}")]).is_empty());
-        assert!(chain(&["198.51.100.9", &exact]).is_empty());
+        assert_eq!(chain(&[&exact]), Ok(vec![client]));
+        assert_eq!(
+            chain(&[&format!(" {exact}")]),
+            Err(ForwardedChainError::TooLong)
+        );
+        assert_eq!(
+            chain(&[&exact, "127.0.0.1"]),
+            Err(ForwardedChainError::TooLong)
+        );
     }
 
     #[test]

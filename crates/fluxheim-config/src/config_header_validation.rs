@@ -409,7 +409,7 @@ fn header_value_contains_disallowed_control(value: &str) -> bool {
         .any(|byte| matches!(byte, 0x00..=0x1f | 0x7f))
 }
 
-fn validate_response_header_rewrite_endpoint(
+pub fn validate_response_header_rewrite_endpoint(
     field: &'static str,
     header: &'static str,
     side: &'static str,
@@ -433,21 +433,25 @@ fn validate_response_header_rewrite_endpoint(
     Ok(())
 }
 
-fn validate_cookie_domain_rewrite_endpoint(
+pub fn validate_cookie_domain_rewrite_endpoint(
     field: &'static str,
     side: &'static str,
     value: &str,
 ) -> Result<(), ConfigError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty()
-        || trimmed != value
-        || value.len() > 255
-        || value.starts_with('-')
-        || value.ends_with('-')
-        || value.contains("..")
-        || value
-            .bytes()
-            .any(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.')))
+    let domain = value.strip_prefix('.').unwrap_or(value);
+    if domain.len() > 253
+        || domain.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        || (side == "to"
+            && (domain.parse::<std::net::IpAddr>().is_ok()
+                || psl::domain_str(&domain.to_ascii_lowercase()).is_none()))
     {
         return Err(ConfigError::InvalidHeaderValue {
             field,
@@ -458,7 +462,7 @@ fn validate_cookie_domain_rewrite_endpoint(
     Ok(())
 }
 
-fn validate_cookie_path_rewrite_endpoint(
+pub fn validate_cookie_path_rewrite_endpoint(
     field: &'static str,
     side: &'static str,
     value: &str,

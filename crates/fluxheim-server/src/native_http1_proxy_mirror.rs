@@ -24,11 +24,10 @@ pub(crate) struct NativeTrafficMirror {
     slot_key: String,
 }
 
-#[derive(Debug)]
 struct NativeTrafficMirrorRequest {
     method: String,
     url: String,
-    headers: Vec<(String, String)>,
+    headers: Vec<(String, sanitization::SecretString)>,
     timeout: Duration,
     max_response_bytes: u64,
     max_in_flight: usize,
@@ -99,8 +98,9 @@ impl NativeTrafficMirror {
                     name,
                     native_request_header_values(request, name),
                 )
+                .ok()?
             {
-                headers.push((name.clone(), value));
+                headers.push((name.clone(), sanitization::SecretString::from_string(value)));
             }
         }
         Some(NativeTrafficMirrorRequest {
@@ -246,7 +246,9 @@ fn send_native_traffic_mirror_request(request: &NativeTrafficMirrorRequest) -> s
         native_traffic_mirror_marker_signature(),
     );
     for (name, value) in &request.headers {
-        builder = builder.header(name.as_str(), value.as_str());
+        builder = value
+            .try_with_secret(|value| builder.header(name.as_str(), value))
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     }
     let mut response = builder
         .call()
@@ -350,20 +352,21 @@ fn mirror_bodyless(request: &NativeHttp1Request) -> bool {
 }
 
 fn mirror_header_forwardable(request: &NativeHttp1Request, name: &str) -> bool {
-    !fluxheim_headers::HOP_BY_HOP_REQUEST_HEADERS
-        .iter()
-        .chain(
-            [
-                "host",
-                "content-length",
-                "expect",
-                "cache-control",
-                "x-fluxheim-mirror",
-                "x-fluxheim-mirror-signature",
-            ]
-            .iter(),
-        )
-        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+    !fluxheim_headers::is_forwarding_header(name)
+        && !fluxheim_headers::HOP_BY_HOP_REQUEST_HEADERS
+            .iter()
+            .chain(
+                [
+                    "host",
+                    "content-length",
+                    "expect",
+                    "cache-control",
+                    "x-fluxheim-mirror",
+                    "x-fluxheim-mirror-signature",
+                ]
+                .iter(),
+            )
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
         && !request
             .headers
             .iter()

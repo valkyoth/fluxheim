@@ -12,11 +12,12 @@ mod hop_by_hop;
 
 #[cfg(not(feature = "privacy-mode"))]
 pub use client_ip::{
-    ForwardedProto, build_forwarded_header, effective_client_ip, parse_x_forwarded_for_ip,
+    ForwardedChainError, ForwardedProto, build_forwarded_header, parse_x_forwarded_for_ip,
     trusted_forwarded_chain,
 };
 pub use hop_by_hop::{
-    HOP_BY_HOP_REQUEST_HEADERS, HopByHopRequestHeaderPolicy, hop_by_hop_request_header_policy,
+    HOP_BY_HOP_REQUEST_HEADERS, HeaderPolicyError, HopByHopRequestHeaderPolicy,
+    hop_by_hop_request_header_policy, request_header_policy,
 };
 
 pub const SPOOFABLE_CLIENT_IP_HEADERS: &[&str] = &[
@@ -37,11 +38,40 @@ pub const SPOOFABLE_CLIENT_IP_HEADERS: &[&str] = &[
     "fly-client-ip",
     "x-proxyuser-ip",
     "x-forwarded-client-cert",
+    "x-forwarded-port",
+    "x-forwarded-prefix",
+    "x-forwarded-server",
+    "x-forwarded-scheme",
+    "x-forwarded-ssl",
+    "front-end-https",
+    "x-url-scheme",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-original-host",
+    "x-host",
+    "x-originating-ip",
+    "x-remote-ip",
+    "x-remote-addr",
+    "ssl-client-cert",
+    "x-client-cert",
+    "x-ssl-client-cert",
+    "x-client-verify",
+    "x-arr-ssl",
+    "cf-visitor",
+    "cf-ipcountry",
 ];
+
+pub fn is_forwarding_header(name: &str) -> bool {
+    name.get(..12)
+        .is_some_and(|p| p.eq_ignore_ascii_case("x-forwarded-"))
+        || SPOOFABLE_CLIENT_IP_HEADERS
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case(name))
+}
 
 pub const DEFAULT_SERVER_HEADER: &str = "fluxheim";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RequestTlsClientIdentity {
     pub cipher: Option<String>,
     pub version: Option<String>,
@@ -50,10 +80,26 @@ pub struct RequestTlsClientIdentity {
     pub cert_sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RouteRegexCaptures {
     numbered: Vec<Option<String>>,
     named: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for RequestTlsClientIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestTlsClientIdentity")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RouteRegexCaptures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteRegexCaptures")
+            .field("numbered_count", &self.numbered.len())
+            .field("named_count", &self.named.len())
+            .finish()
+    }
 }
 
 impl RouteRegexCaptures {
@@ -77,45 +123,78 @@ impl RouteRegexCaptures {
     }
 }
 
-pub fn join_header_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    join_header_values_with_separator(values, ", ")
-}
+const MAX_JOIN_BYTES: usize = 64 * 1024;
+const MAX_JOIN_FIELDS: usize = 128;
 
+/// Only fields with a known combination rule can be projected into one value.
+/// Ordinary proxy forwarding preserves separate end-to-end fields.
 pub fn join_forwarded_request_header<'a>(
     name: &str,
     values: impl Iterator<Item = &'a str>,
-) -> Option<String> {
+) -> Result<Option<String>, HeaderPolicyError> {
     let separator = if name.eq_ignore_ascii_case("cookie") {
-        "; "
+        Some("; ")
+    } else if [
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "cache-control",
+        "if-match",
+        "if-none-match",
+        "pragma",
+        "vary",
+        "via",
+        "tracestate",
+        "baggage",
+    ]
+    .iter()
+    .any(|field| name.eq_ignore_ascii_case(field))
+    {
+        Some(", ")
     } else {
-        ", "
+        None
     };
-    join_header_values_with_separator(values.filter(|value| !value.trim().is_empty()), separator)
+    let mut fields = Vec::new();
+    let mut size = 0_usize;
+    for value in values {
+        if !fields.is_empty() && separator.is_none() {
+            return Err(HeaderPolicyError::Duplicate);
+        }
+        if !fields.is_empty() {
+            size = size.saturating_add(2);
+        }
+        size = size.saturating_add(value.len());
+        if fields.len() == MAX_JOIN_FIELDS || size > MAX_JOIN_BYTES {
+            return Err(HeaderPolicyError::TooLarge);
+        }
+        fields.push(value);
+    }
+    Ok((!fields.is_empty()).then(|| fields.join(separator.unwrap_or_default())))
 }
 
-pub fn join_header_values_with_separator<'a>(
-    values: impl IntoIterator<Item = &'a str>,
-    separator: &str,
-) -> Option<String> {
-    let mut values = values.into_iter();
-    let first = values.next()?.to_owned();
-    Some(values.fold(first, |mut joined, value| {
-        joined.push_str(separator);
-        joined.push_str(value);
-        joined
-    }))
+fn safe_value(value: &str) -> bool {
+    !value
+        .bytes()
+        .any(|b| (b.is_ascii_control() && b != b'\t') || b == 0x7f)
 }
 
 pub fn rewrite_header_prefix(
     value: &str,
     rules: &[ResponseHeaderRewriteRuleConfig],
 ) -> Option<String> {
+    if !safe_value(value) {
+        return None;
+    }
     for rule in rules {
         if fluxheim_protocol::response_rewrite_prefix_matches(value, &rule.from) {
-            let mut rewritten =
-                String::with_capacity(rule.to.len() + value.len() - rule.from.len());
+            fluxheim_config::config_header::validate_response_header_rewrite_endpoint(
+                "rewrite", "location", "to", &rule.to,
+            )
+            .ok()?;
+            let rest = value.get(rule.from.len()..)?;
+            let mut rewritten = String::with_capacity(rule.to.len().checked_add(rest.len())?);
             rewritten.push_str(&rule.to);
-            rewritten.push_str(&value[rule.from.len()..]);
+            rewritten.push_str(rest);
             return Some(rewritten);
         }
     }
@@ -126,202 +205,120 @@ pub fn rewrite_refresh_url(
     value: &str,
     rules: &[ResponseHeaderRewriteRuleConfig],
 ) -> Option<String> {
-    let url_start = find_refresh_url_start(value)?;
-    let quote = value
-        .as_bytes()
-        .get(url_start)
-        .copied()
-        .filter(|byte| matches!(byte, b'"' | b'\''));
-    let match_start = url_start.checked_add(usize::from(quote.is_some()))?;
-    let match_end = match quote {
-        Some(quote) => {
-            let relative_end = value[match_start..].find(char::from(quote))?;
-            match_start.checked_add(relative_end)?
+    if !safe_value(value) {
+        return None;
+    }
+    let url = refresh_target(value)?;
+    let (target, suffix) = match url.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let quoted = url.strip_prefix(quote)?;
+            quoted.split_at_checked(quoted.find(quote)?)?
         }
-        None => value.len(),
+        _ => (url, ""),
     };
-    let rewritten_url = rewrite_header_prefix(&value[match_start..match_end], rules)?;
-    let capacity = value
-        .len()
-        .checked_sub(match_end.checked_sub(match_start)?)?
-        .checked_add(rewritten_url.len())?;
-    let mut rewritten = String::with_capacity(capacity);
-    rewritten.push_str(&value[..match_start]);
-    rewritten.push_str(&rewritten_url);
-    rewritten.push_str(&value[match_end..]);
-    Some(rewritten)
+    let prefix = value.strip_suffix(suffix)?.strip_suffix(target)?;
+    let rewritten = rewrite_header_prefix(target, rules)?;
+    Some(format!("{prefix}{rewritten}{suffix}"))
 }
 
-fn find_refresh_url_start(value: &str) -> Option<usize> {
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index + 3 <= bytes.len() {
-        let previous_is_separator = index == 0 || matches!(bytes[index - 1], b';' | b' ' | b'\t');
-        if previous_is_separator && bytes[index..index + 3].eq_ignore_ascii_case(b"url") {
-            let mut cursor = index + 3;
-            while bytes
-                .get(cursor)
-                .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-            {
-                cursor += 1;
-            }
-            if bytes.get(cursor) == Some(&b'=') {
-                cursor += 1;
-                while bytes
-                    .get(cursor)
-                    .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-                {
-                    cursor += 1;
-                }
-                return Some(cursor);
-            }
-        }
-        index += 1;
+fn refresh_target(value: &str) -> Option<&str> {
+    let ows = [' ', '\t'];
+    let trimmed = value.trim_start_matches(ows);
+    let after_digits = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after_delay = if let Some(fraction) = after_digits.strip_prefix('.') {
+        fraction.trim_start_matches(|c: char| c.is_ascii_digit())
+    } else {
+        after_digits
+    };
+    let rest = after_delay.trim_start_matches(ows);
+    let target = rest
+        .strip_prefix([';', ','])
+        .unwrap_or(rest)
+        .trim_start_matches(ows);
+    if let Some((tag, after)) = target.split_at_checked(3)
+        && tag.eq_ignore_ascii_case("url")
+        && let Some(url) = after.trim_start_matches(ows).strip_prefix('=')
+    {
+        return Some(url.trim_start_matches(ows));
     }
-    None
+    (after_delay != trimmed).then_some(target)
 }
 
 pub fn rewrite_set_cookie_value(
     value: &str,
     rewrite: &ResponseHeaderRewriteConfig,
 ) -> Option<String> {
-    let mut changed = false;
-    let mut rewritten = String::with_capacity(value.len());
-    for (index, segment) in value.split(';').enumerate() {
-        if index > 0 {
-            rewritten.push(';');
-        }
-        if index == 0 {
-            rewritten.push_str(segment);
-            continue;
-        }
-        if let Some(next) = rewrite_cookie_attribute(
-            segment,
-            "domain",
-            &rewrite.cookie_domain,
-            rewrite_cookie_domain,
-        ) {
-            rewritten.push_str(&next);
-            changed = true;
-        } else if let Some(next) =
-            rewrite_cookie_attribute(segment, "path", &rewrite.cookie_path, rewrite_cookie_path)
-        {
-            rewritten.push_str(&next);
-            changed = true;
-        } else {
-            rewritten.push_str(segment);
-        }
+    if !safe_value(value) {
+        return None;
     }
-
+    let mut segments = value.split(';');
+    let mut rewritten = segments.next()?.to_owned();
+    let mut changed = false;
+    for segment in segments {
+        rewritten.push(';');
+        if let Some((name, raw)) = segment.split_once('=') {
+            let name = name.trim_matches([' ', '\t']);
+            let input = raw.trim_matches([' ', '\t']);
+            let replacement = if name.eq_ignore_ascii_case("domain") {
+                rewrite_cookie_domain(input, &rewrite.cookie_domain)
+            } else if name.eq_ignore_ascii_case("path") {
+                rewrite_cookie_path(input, &rewrite.cookie_path)
+            } else {
+                None
+            };
+            if let Some(next) = replacement {
+                let prefix = segment.strip_suffix(raw.trim_start_matches([' ', '\t']))?;
+                rewritten.push_str(prefix);
+                rewritten.push_str(&next);
+                changed = true;
+                continue;
+            }
+        }
+        rewritten.push_str(segment);
+    }
     changed.then_some(rewritten)
 }
 
-fn rewrite_cookie_attribute(
-    segment: &str,
-    attribute: &str,
-    rules: &[ResponseHeaderRewriteRuleConfig],
-    rewrite_value: fn(
-        CookieAttributeValue<'_>,
-        &[ResponseHeaderRewriteRuleConfig],
-    ) -> Option<String>,
-) -> Option<String> {
-    if rules.is_empty() {
-        return None;
-    }
-    let value_start = cookie_attribute_value_start(segment, attribute)?;
-    let value = CookieAttributeValue::new(&segment[value_start..]);
-    let rewritten_value = rewrite_value(value, rules)?;
-    let mut rewritten = String::with_capacity(value_start + rewritten_value.len());
-    rewritten.push_str(&segment[..value_start]);
-    rewritten.push_str(&rewritten_value);
-    Some(rewritten)
-}
-
-fn cookie_attribute_value_start(segment: &str, attribute: &str) -> Option<usize> {
-    let bytes = segment.as_bytes();
-    let mut cursor = 0;
-    while bytes
-        .get(cursor)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        cursor += 1;
-    }
-    if cursor + attribute.len() > bytes.len()
-        || !bytes[cursor..cursor + attribute.len()].eq_ignore_ascii_case(attribute.as_bytes())
-    {
-        return None;
-    }
-    cursor += attribute.len();
-    while bytes
-        .get(cursor)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        cursor += 1;
-    }
-    if bytes.get(cursor) != Some(&b'=') {
-        return None;
-    }
-    cursor += 1;
-    while bytes
-        .get(cursor)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        cursor += 1;
-    }
-    Some(cursor)
-}
-
-#[derive(Clone, Copy)]
-struct CookieAttributeValue<'a> {
-    normalized: &'a str,
-}
-
-impl<'a> CookieAttributeValue<'a> {
-    fn new(value: &'a str) -> Self {
-        let normalized = normalize_cookie_attribute_value(value);
-        Self { normalized }
-    }
-}
-
-fn normalize_cookie_attribute_value(value: &str) -> &str {
-    let value = trim_cookie_attribute_ascii_whitespace(value);
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .unwrap_or(value)
-}
-
-fn trim_cookie_attribute_ascii_whitespace(value: &str) -> &str {
-    value.trim_matches(|character| matches!(character, ' ' | '\t'))
-}
-
-fn normalized_cookie_domain(value: &str) -> &str {
-    normalize_cookie_attribute_value(value)
-        .strip_prefix('.')
-        .unwrap_or_else(|| normalize_cookie_attribute_value(value))
-}
-
-fn rewrite_cookie_domain(
-    value: CookieAttributeValue<'_>,
-    rules: &[ResponseHeaderRewriteRuleConfig],
-) -> Option<String> {
-    let value = value
-        .normalized
-        .strip_prefix('.')
-        .unwrap_or(value.normalized);
+fn rewrite_cookie_domain(value: &str, rules: &[ResponseHeaderRewriteRuleConfig]) -> Option<String> {
+    // A quoted Domain is not a DNS name. Never turn it into a valid cookie.
+    let domain = value.strip_prefix('.').unwrap_or(value);
     for rule in rules {
-        if value.eq_ignore_ascii_case(normalized_cookie_domain(&rule.from)) {
+        if domain.eq_ignore_ascii_case(rule.from.strip_prefix('.').unwrap_or(&rule.from)) {
+            fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
+                "rewrite", "from", &rule.from,
+            )
+            .ok()?;
+            fluxheim_config::config_header::validate_cookie_domain_rewrite_endpoint(
+                "rewrite", "to", &rule.to,
+            )
+            .ok()?;
             return Some(rule.to.clone());
         }
     }
     None
 }
 
-fn rewrite_cookie_path(
-    value: CookieAttributeValue<'_>,
-    rules: &[ResponseHeaderRewriteRuleConfig],
-) -> Option<String> {
-    rewrite_header_prefix(value.normalized, rules)
+fn rewrite_cookie_path(value: &str, rules: &[ResponseHeaderRewriteRuleConfig]) -> Option<String> {
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    for rule in rules {
+        if let Some(rest) = value.strip_prefix(&rule.from)
+            && (rest.is_empty() || rest.starts_with('/') || rule.from.ends_with('/'))
+        {
+            fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
+                "rewrite", "from", &rule.from,
+            )
+            .ok()?;
+            fluxheim_config::config_header::validate_cookie_path_rewrite_endpoint(
+                "rewrite", "to", &rule.to,
+            )
+            .ok()?;
+            return Some(format!("{}{rest}", rule.to));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -329,9 +326,8 @@ mod tests {
     use fluxheim_config::{ResponseHeaderRewriteConfig, ResponseHeaderRewriteRuleConfig};
 
     use super::{
-        RouteRegexCaptures, SPOOFABLE_CLIENT_IP_HEADERS, join_header_values,
-        join_header_values_with_separator, rewrite_header_prefix, rewrite_refresh_url,
-        rewrite_set_cookie_value,
+        RouteRegexCaptures, SPOOFABLE_CLIENT_IP_HEADERS, join_forwarded_request_header,
+        rewrite_header_prefix, rewrite_refresh_url, rewrite_set_cookie_value,
     };
 
     #[test]
@@ -349,6 +345,59 @@ mod tests {
             rewrite_header_prefix("http://backend.internal@evil.example/login", &rules),
             None
         );
+    }
+
+    #[test]
+    fn refresh_accepts_bare_and_comma_targets_without_scanning_inside_urls() {
+        let rules = [ResponseHeaderRewriteRuleConfig {
+            from: "http://origin.test/App".into(),
+            to: "https://public.test/path".into(),
+        }];
+        for prefix in ["0,URL=", "1.5; ", "0; url = ", "2 "] {
+            let input = format!("{prefix}HTTP://Origin.TEST/App/a");
+            assert_eq!(
+                rewrite_refresh_url(&input, &rules),
+                Some(format!("{prefix}https://public.test/path/a"))
+            );
+        }
+        for input in [
+            "0; http://origin.test/app/a",
+            "0; http://origin.test/Application",
+            "1; /outer;url=http://origin.test/App",
+        ] {
+            assert_eq!(rewrite_refresh_url(input, &rules), None);
+        }
+    }
+
+    #[test]
+    fn replacements_are_checked_even_without_config_loading() {
+        let rule = |from: &str, to: &str| ResponseHeaderRewriteRuleConfig {
+            from: from.into(),
+            to: to.into(),
+        };
+        for to in ["/new\r\nX-Test: value", "//bad.test"] {
+            assert!(rewrite_header_prefix("/old/path", &[rule("/old", to)]).is_none());
+            assert!(rewrite_refresh_url("0; /old", &[rule("/old", to)]).is_none());
+        }
+        let mut rewrite = ResponseHeaderRewriteConfig {
+            cookie_path: vec![rule("/app", "/new; Secure")],
+            cookie_domain: vec![rule("origin.test", "co.uk")],
+            ..Default::default()
+        };
+        assert!(
+            rewrite_set_cookie_value("id=1; Path=/app; Domain=origin.test", &rewrite).is_none()
+        );
+        rewrite.cookie_path[0].to = "/new".into();
+        rewrite.cookie_domain[0].to = "site.test".into();
+        assert!(
+            rewrite_set_cookie_value("id=1; Path=/application; Domain=\"origin.test\"", &rewrite)
+                .is_none()
+        );
+        assert_eq!(
+            rewrite_set_cookie_value("id=1; Path=/app/item", &rewrite),
+            Some("id=1; Path=/new/item".into())
+        );
+        assert!(rewrite_set_cookie_value("id=1\r\n; Path=/app", &rewrite).is_none());
     }
 
     #[test]
@@ -411,7 +460,7 @@ mod tests {
                 "quoted=1; Domain=\"backend.internal\"; Path=\"/app/admin\"; HttpOnly",
                 &rewrite
             ),
-            Some("quoted=1; Domain=example.test; Path=/admin; HttpOnly".to_owned())
+            Some("quoted=1; Domain=\"backend.internal\"; Path=/admin; HttpOnly".to_owned())
         );
         assert_eq!(
             rewrite_set_cookie_value("Domain=backend.internal; Secure", &rewrite),
@@ -444,16 +493,45 @@ mod tests {
     }
 
     #[test]
-    fn joins_repeated_header_values_for_forwarding() {
-        assert_eq!(join_header_values(std::iter::empty()), None);
+    fn joins_only_known_lists_with_a_bounded_output() {
+        let join =
+            |name, values: &[&str]| join_forwarded_request_header(name, values.iter().copied());
+        assert_eq!(join("cookie", &[]), Ok(None));
+        assert_eq!(join("Cookie", &["a=1", "b=2"]), Ok(Some("a=1; b=2".into())));
         assert_eq!(
-            join_header_values(["one", "two", "three"]),
-            Some("one, two, three".to_owned())
+            join("Accept", &["one", "", "two"]),
+            Ok(Some("one, , two".into()))
         );
-        assert_eq!(
-            join_header_values_with_separator(["a=1", "b=2"], "; "),
-            Some("a=1; b=2".to_owned())
+        for name in [
+            "Host",
+            "Content-Type",
+            "Content-Length",
+            "Authorization",
+            "Proxy-Authorization",
+            "X-Custom",
+            "Transfer-Encoding",
+        ] {
+            assert!(join(name, &["", "value"]).is_err());
+            assert!(join(name, &["value", "value"]).is_err());
+        }
+        assert!(join("cookie", &[""; 129]).is_err());
+        assert!(join("cookie", &[&"a".repeat(65534), "b"]).is_err());
+        assert!(join("cookie", &[&"a".repeat(65534), ""]).is_ok());
+    }
+
+    #[test]
+    fn debug_omits_identity_and_route_values() {
+        let tls = super::RequestTlsClientIdentity {
+            organization: Some("private-name".into()),
+            serial_number: Some("private-number".into()),
+            cert_sha256: Some("private-hash".into()),
+            ..Default::default()
+        };
+        let captures = RouteRegexCaptures::new(
+            vec![Some("private-token".into())],
+            std::collections::BTreeMap::from([("private-name".into(), "private-value".into())]),
         );
+        assert!(!format!("{tls:?} {captures:?}").contains("private"));
     }
 
     #[test]

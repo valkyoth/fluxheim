@@ -471,7 +471,7 @@ impl NativeHttp1Handler for NativeHttp1HostRouter {
             if let Some(geoip) = &self.geoip {
                 request.geo_context = proxy
                     .resolve_client(request, None)
-                    .ip()
+                    .and_then(|client| client.ip())
                     .and_then(|client_ip| self.telemetry.geoip.lookup(geoip, client_ip));
             }
         }

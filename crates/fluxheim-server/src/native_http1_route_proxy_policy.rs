@@ -128,7 +128,7 @@ impl NativeHttp1RouteProxy {
         &self,
         request: &NativeHttp1Request,
         selected: Option<&NativeHttp1RouteProxyRoute>,
-    ) -> ForwardedClient {
+    ) -> Option<ForwardedClient> {
         #[cfg(not(feature = "privacy-mode"))]
         if !self.trusted_sources.is_empty() {
             return ForwardedClient::resolve(request, &self.trusted_sources);

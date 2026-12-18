@@ -38,14 +38,18 @@ fn native_cached_conditional_not_modified(
     entry: &NativeMemoryCacheEntry,
     request: &NativeHttp1Request,
 ) -> bool {
-    if let Some(if_none_match) = native_joined_request_header_values(request, "if-none-match") {
+    let Ok(if_none_match) = native_joined_request_header_values(request, "if-none-match") else {
+        return false;
+    };
+    if let Some(if_none_match) = if_none_match {
         let Some(etag) = native_cached_header_value(entry, "etag") else {
             return false;
         };
         return native_if_none_match_matches(if_none_match.as_str(), etag);
     }
 
-    let Some(if_modified_since) = native_joined_request_header_values(request, "if-modified-since")
+    let Ok(Some(if_modified_since)) =
+        native_joined_request_header_values(request, "if-modified-since")
     else {
         return false;
     };
@@ -72,14 +76,16 @@ fn native_cached_header_value<'a>(
         .map(|(_, value)| value.as_str())
 }
 
-fn native_joined_request_header_values(request: &NativeHttp1Request, name: &str) -> Option<String> {
-    fluxheim_headers::join_header_values(
+fn native_joined_request_header_values(
+    request: &NativeHttp1Request,
+    name: &str,
+) -> Result<Option<String>, fluxheim_headers::HeaderPolicyError> {
+    fluxheim_headers::join_forwarded_request_header(
+        name,
         request
             .headers
             .iter()
-            .filter(move |(header_name, value)| {
-                header_name.eq_ignore_ascii_case(name) && !value.trim().is_empty()
-            })
+            .filter(move |(header_name, _)| header_name.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str()),
     )
 }

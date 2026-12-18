@@ -151,8 +151,8 @@ become allowed just by sending X-Forwarded-For, X-Real-IP or a certificate heade
 
 When the direct peer is a configured `server.trusted_proxies` member, ordinary
 builds can restore the client through X-Forwarded-For, examining hops from right
-to left and stopping at the first untrusted IP. A malformed examined hop causes
-fallback to the direct peer. Entries left of the selected address are not all
+to left and stopping at the first untrusted IP. An invalid or over-limit
+examined suffix returns 400. Entries left of the selected address are not all
 validated. Trust only controlled proxies that sanitize their inputs.
 
 ```toml

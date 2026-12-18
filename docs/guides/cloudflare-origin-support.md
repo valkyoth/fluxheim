@@ -67,7 +67,8 @@ tests, use a catch-all range, or assume that a CDN DNS record blocks direct acce
 
 For a trusted direct peer, the generic address resolver walks X-Forwarded-For
 right to left and stops at the first non-trusted hop. Without a trusted peer or
-usable chain, it uses the peer address. CF-Connecting-IP, CF-IPCountry and CF-Ray
+with no field, it uses the peer address. Malformed or excessive examined hops
+from a trusted peer return 400. CF-Connecting-IP, CF-IPCountry and CF-Ray
 do not establish this trust or supply a native visitor identity.
 
 Cloudflare's header and Worker/transform behavior depends on the request path
@@ -85,7 +86,7 @@ Keep these controls separate:
   the address for access policy and generated fields before stripping. Verify
   the CDN's actual chain and keep stripping enabled.
 - Default request-header stripping removes known spoofable identity fields,
-  including CF-Connecting-IP. It does not certify every remaining `CF-*` header
+  including CF-Connecting-IP, CF-IPCountry and CF-Visitor. It does not certify every remaining `CF-*` header
   or turn a Ray ID into an authorization credential or native trace identity.
 
 ## Client Certificates And AOP

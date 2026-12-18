@@ -76,6 +76,7 @@ def checks(port):
         "X-Forwarded-Host": "spoof.example.test", "X-Forwarded-Proto": "https",
         "Forwarded": "for=198.51.100.92", "CF-Connecting-IP": "198.51.100.93",
         "X-Forwarded-Client-Cert": "spoof", "X-Internal-User": "spoof",
+        "X-Forwarded-Prefix": "/ignored", "X-Original-URL": "/ignored", "CF-IPCountry": "XX",
         "X-Edge-Note": "inbound"})
     fields = captured["headers"]
     assert captured["path"] == "/internal/alpha?q=one"
@@ -89,7 +90,8 @@ def checks(port):
     assert fields["forwarded"] == ['for=127.0.0.1;host="api.example.test";proto=http']
     assert fields["x-edge-note"] == ["inbound", "first", "second"]
     assert fields["x-diagnostic-id"] == fields["x-request-id"]
-    for name in ("x-internal-user", "cf-connecting-ip", "x-forwarded-client-cert"):
+    for name in ("x-internal-user", "cf-connecting-ip", "x-forwarded-client-cert",
+                 "x-forwarded-prefix", "x-original-url", "cf-ipcountry"):
         assert name not in fields
     assert "x-request-query" not in capture(port)["headers"]
 
@@ -102,7 +104,7 @@ def main():
         disabled = replace_once(source, "[headers.request]\nenabled = true", "[headers.request]\nenabled = false")
         with gateway(disabled, upstream) as port:
             fields = capture(port, extra={"X-Real-IP": "198.51.100.90", "X-Internal-User": "spoof"})["headers"]
-            assert fields["x-real-ip"] == ["198.51.100.90"] and fields["x-internal-user"] == ["spoof"]
+            assert "x-real-ip" not in fields and fields["x-internal-user"] == ["spoof"]
             assert "x-public-host" not in fields
         variables = replace_once(source, '[headers.request.add]',
             '[headers.request.add]\nx-copy-agent = "{http.user-agent}"\nx-absent = "prefix-{http.user-agent}"\nx-cert = "{tls.client_cert_sha256}"\nx-organization = "{tls.client_cert_organization}"\nx-cipher = "{tls.cipher}"')
@@ -156,7 +158,7 @@ def main():
                 for name in ("x-real-ip", "x-forwarded-for", "x-client-address"):
                     assert fields[name] == ["198.51.100.9"], name
                 assert fields["forwarded"] == ['for=198.51.100.9;host="api.example.test";proto=http']
-            assert request(port, extra={"X-Forwarded-For": "198.51.100.9, invalid"})[0] == 403
+            assert request(port, extra={"X-Forwarded-For": "198.51.100.9, invalid"})[0] == 400
         for strip in ("true", "false"):
             append = replace_once(trusted, "strip_inbound_client_ip_headers = true",
                                   "strip_inbound_client_ip_headers = " + strip)

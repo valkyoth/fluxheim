@@ -70,6 +70,8 @@ async fn websocket_invalid_offers_return_400_without_connecting() {
     .with_websocket_enabled(true);
     let addr = proxy_listener_for(proxy).await;
     for fields in [
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nConnection: X-Forwarded-For\r\n",
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: a\r\nAuthorization: b\r\n",
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bad\r\n",
         "Sec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
         "Sec-WebSocket-Version: 13\r\n",

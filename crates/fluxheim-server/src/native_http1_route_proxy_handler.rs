@@ -79,7 +79,11 @@ impl NativeHttp1RouteProxy {
                     NativeHttp1Response::new(404, "Not Found", b"not found\n").close_connection(),
                 );
             }
-            let client = self.resolve_client(&request, selected_route);
+            let Some(client) = self.resolve_client(&request, selected_route) else {
+                return headers.rejection(
+                    NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
+                );
+            };
             client.bind(&mut request);
             let client_ip = client.ip();
             access_log::client(client_ip);
@@ -429,8 +433,9 @@ impl NativeHttp1Handler for NativeHttp1RouteProxy {
         let limit = route
             .and_then(|r| r.max_request_body_bytes)
             .or(self.max_request_body_bytes);
+        let client = self.resolve_client(request, route)?;
         php.upload_plan(&request.method, limit)
-            .map(|plan| plan.for_client(self.resolve_client(request, route).ip()))
+            .map(|plan| plan.for_client(client.ip()))
     }
 
     fn streams_grpc(&self, request: &NativeHttp1Request) -> bool {
@@ -572,7 +577,16 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         }
-        let client = self.resolve_client(&request, selected_route);
+        let Some(client) = self.resolve_client(&request, selected_route) else {
+            return write_takeover_rejection(
+                headers,
+                &mut stream,
+                400,
+                "Bad Request",
+                b"bad request\n",
+            )
+            .await;
+        };
         client.bind(&mut request);
         let client_ip = client.ip();
         access_log::client(client_ip);

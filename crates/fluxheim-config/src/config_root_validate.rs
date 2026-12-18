@@ -384,17 +384,36 @@ impl Config {
     fn validate_server_vhost(&self, vhost: &VhostConfig) -> Result<(), ConfigError> {
         vhost.validate(self.server.regex_enabled)?;
         let vhost_headers = self.headers.with_vhost_overlay(&vhost.headers);
+        let hosts = vhost.normalized_hosts();
+        let validate_domains = |policy: &crate::config_header::HeaderPolicyConfig| {
+            for rule in &policy.response.rewrite.cookie_domain {
+                let target = rule.to.trim_start_matches('.').to_ascii_lowercase();
+                if hosts.iter().any(|host| {
+                    host.trim_end_matches('.')
+                        .strip_suffix(&target)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+                }) {
+                    return Err(ConfigError::InvalidHeaderValue {
+                        field: "headers.response.rewrite",
+                        name: "cookie_domain.to".to_owned(),
+                    });
+                }
+            }
+            Ok(())
+        };
         vhost_headers
             .validate()
+            .and_then(|_| validate_domains(&vhost_headers))
             .map_err(|source| ConfigError::VhostSection {
                 vhost: vhost.name.clone(),
                 section: "headers",
                 source: Box::new(source),
             })?;
         for route in &vhost.routes {
-            vhost_headers
-                .with_vhost_overlay(&route.headers)
+            let route_headers = vhost_headers.with_vhost_overlay(&route.headers);
+            route_headers
                 .validate()
+                .and_then(|_| validate_domains(&route_headers))
                 .map_err(|source| ConfigError::RouteSection {
                     vhost: vhost.name.clone(),
                     route: route.name.clone(),

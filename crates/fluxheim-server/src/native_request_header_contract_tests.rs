@@ -38,6 +38,62 @@ fn request() -> NativeHttp1Request {
 }
 
 #[test]
+fn connection_cannot_nominate_generated_or_owned_fields() {
+    let mut config = RequestHeaderPolicyConfig::default();
+    config.add.insert("x-account".into(), "fixture".into());
+    config
+        .append
+        .insert("x-edge".into(), HeaderValues::Many(vec!["fixture".into()]));
+    let policy = NativeRouteRequestHeaderPolicy::from_policy(&config);
+    for token in [
+        "X-Real-IP",
+        "Forwarded",
+        "X-Account",
+        "X-Edge",
+        "X-Auth",
+        "bad/name",
+    ] {
+        let mut req = request();
+        req.headers
+            .push(("Connection".into(), format!("close, {token}")));
+        assert!(
+            !policy.apply_except(&mut req, None, &["x-auth".into()]),
+            "{token}"
+        );
+    }
+}
+
+#[test]
+fn forwarding_namespace_and_identity_aliases_are_removed_from_fields_and_trailers() {
+    for enabled in [true, false] {
+        let mut req = request();
+        for name in [
+            "X-Forwarded-Custom",
+            "CF-IPCountry",
+            "X-Original-URL",
+            "X-ARR-SSL",
+            "X-Client-Cert",
+            "X-Remote-Addr",
+        ] {
+            req.headers.push((name.into(), "untrusted".into()));
+            req.trailers.push((name.into(), "untrusted".into()));
+        }
+        let policy = NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig {
+            enabled,
+            ..Default::default()
+        });
+        assert!(policy.apply(&mut req, None));
+        assert!(
+            req.headers
+                .iter()
+                .chain(&req.trailers)
+                .all(|(_, v)| v != "untrusted")
+        );
+        assert_eq!(request_header_value(&req, "user-agent"), Some("fixture"));
+    }
+}
+
+#[test]
 fn supported_request_variables_have_native_values() {
     let request = request();
     for (variable, expected) in [
@@ -278,7 +334,7 @@ fn template_inputs_do_not_restore_removed_fields_or_copy_authorizer_outputs() {
 fn forwarding_privacy_does_not_promote_the_socket_peer_to_proxy_metadata() {
     let policy = NativeRouteRequestHeaderPolicy::from_policy(&RequestHeaderPolicyConfig::default());
     let mut req = request();
-    let client = policy.resolve_client(&req);
+    let client = policy.resolve_client(&req).unwrap();
     assert_eq!(client.address, req.peer_addr);
     assert!(policy.apply_resolved(&mut req, None, &[], &client));
     assert!(req.effective_client_addr.is_none());

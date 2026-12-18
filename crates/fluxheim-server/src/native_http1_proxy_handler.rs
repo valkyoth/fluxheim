@@ -65,7 +65,19 @@ impl NativeHttp1Proxy {
         client: Option<ForwardedClient>,
     ) -> Pin<Box<dyn Future<Output = Result<(), crate::NativeHttp1Error>> + Send + 'a>> {
         Box::pin(async move {
-            let client = client.unwrap_or_else(|| self.request_headers.resolve_client(&request));
+            let Some(client) = client
+                .or_else(|| self.request_headers.resolve_client(&request))
+                .filter(|_| fluxheim_headers::request_header_policy(&request.headers).is_ok())
+            else {
+                return crate::native_http1_route_action::write_takeover_rejection(
+                    headers,
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    b"bad request\n",
+                )
+                .await;
+            };
             let Some(offer) = websocket_offer(&request) else {
                 return crate::native_http1_route_action::write_takeover_rejection(
                     headers,
@@ -139,17 +151,7 @@ impl NativeHttp1Proxy {
             let owned = auth.output_headers();
             return self
                 .request_headers
-                .apply_resolved(request, None, owned, client)
-                && !request
-                    .headers
-                    .iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
-                    .flat_map(|(_, v)| v.split(','))
-                    .any(|token| {
-                        owned
-                            .iter()
-                            .any(|name| name.eq_ignore_ascii_case(token.trim()))
-                    });
+                .apply_resolved(request, None, owned, client);
         }
         self.request_headers
             .apply_resolved(request, None, &[], client)
@@ -209,6 +211,12 @@ impl NativeHttp1Proxy {
             }
             Err(error) => {
                 observe("error");
+                if error.kind() == std::io::ErrorKind::InvalidInput {
+                    return Some(
+                        NativeHttp1Response::new(400, "Bad Request", b"bad request\n")
+                            .close_connection(),
+                    );
+                }
                 log::debug!(
                     target: "fluxheim::auth_request",
                     "native auth_request failed: {error}"
@@ -232,7 +240,14 @@ impl NativeHttp1Proxy {
         client: Option<ForwardedClient>,
         #[cfg(feature = "wasm")] wasm_hooks: Option<&NativeWasmHooks>,
     ) -> NativeHttp1Response {
-        let client = client.unwrap_or_else(|| self.request_headers.resolve_client(&request));
+        let Some(client) = client
+            .or_else(|| self.request_headers.resolve_client(&request))
+            .filter(|_| fluxheim_headers::request_header_policy(&request.headers).is_ok())
+        else {
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection(),
+            );
+        };
         #[cfg(feature = "auth-request")]
         if let Some(rejection) = self.authorize_proxy_request(&mut request).await {
             return self.response_headers.rejection(rejection);

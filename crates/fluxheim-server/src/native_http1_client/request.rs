@@ -14,6 +14,7 @@ pub(super) async fn write_upstream_request<S>(
 where
     S: AsyncWrite + Unpin,
 {
+    let connection = connection_policy(request)?;
     let target = upstream_origin_target(request)?;
     stream
         .write_all(format!("{} {target} HTTP/1.1\r\n", request.method).as_bytes())
@@ -31,7 +32,6 @@ where
             .write_all(format!("content-length: {}\r\n", request.body.len()).as_bytes())
             .await?;
     }
-    let connection_tokens = connection_tokens(request);
     let attempt_traceparent = crate::native_request_telemetry::attempt_traceparent();
     for (name, value) in &request.headers {
         let value = if name.eq_ignore_ascii_case("traceparent") {
@@ -39,7 +39,7 @@ where
         } else {
             value
         };
-        if upstream_hop_by_hop_header(name, &connection_tokens)
+        if upstream_hop_by_hop_header(name, connection.connection_listed_headers())
             || upstream_owned_header_for_request(name, request)
         {
             continue;
@@ -72,6 +72,7 @@ where
             "native WebSocket upgrade request body is not supported",
         )));
     }
+    let connection = connection_policy(request)?;
     let target = upstream_origin_target(request)?;
     stream
         .write_all(format!("{} {target} HTTP/1.1\r\n", request.method).as_bytes())
@@ -81,7 +82,6 @@ where
         .await?;
     stream.write_all(b"connection: Upgrade\r\n").await?;
     stream.write_all(b"upgrade: websocket\r\n").await?;
-    let connection_tokens = connection_tokens(request);
     let attempt_traceparent = crate::native_request_telemetry::attempt_traceparent();
     for (name, value) in &request.headers {
         let value = if name.eq_ignore_ascii_case("traceparent") {
@@ -89,7 +89,7 @@ where
         } else {
             value
         };
-        if upstream_hop_by_hop_header(name, &connection_tokens)
+        if upstream_hop_by_hop_header(name, connection.connection_listed_headers())
             || upstream_websocket_owned_header(name)
             || name.eq_ignore_ascii_case("sec-websocket-extensions")
         {
@@ -185,16 +185,11 @@ pub(super) fn valid_request_host<'a>(
     }
 }
 
-pub(super) fn connection_tokens(request: &NativeHttp1Request) -> Vec<String> {
-    request
-        .headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect()
+pub(super) fn connection_policy(
+    request: &NativeHttp1Request,
+) -> Result<fluxheim_headers::HopByHopRequestHeaderPolicy, NativeHttp1Error> {
+    fluxheim_headers::request_header_policy(&request.headers)
+        .map_err(|_| fluxheim_protocol::Http1ParseError::InvalidHeaderValue.into())
 }
 
 pub(super) fn upstream_hop_by_hop_header(name: &str, connection_tokens: &[String]) -> bool {

@@ -86,7 +86,7 @@ impl NativeAuthRequest {
         request: &NativeHttp1Request,
     ) -> std::io::Result<NativeAuthRequestDecision> {
         let auth = self.clone();
-        let input = self.input(request);
+        let input = self.input(request)?;
         let service_permit = self.inflight.clone().try_acquire_owned().map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
@@ -120,14 +120,16 @@ impl NativeAuthRequest {
         .map_err(|error| std::io::Error::other(error.to_string()))?
     }
 
-    fn input(&self, request: &NativeHttp1Request) -> NativeAuthRequestInput {
+    fn input(&self, request: &NativeHttp1Request) -> std::io::Result<NativeAuthRequestInput> {
         let mut headers = Vec::new();
         for name in &self.forward_headers {
-            if let Some(value) = native_auth_input_header_value(name, request) {
+            if let Some(value) = native_auth_input_header_value(name, request)
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+            {
                 headers.push((name.clone(), SecretString::from_string(value)));
             }
         }
-        NativeAuthRequestInput { headers }
+        Ok(NativeAuthRequestInput { headers })
     }
 
     fn client_config(&self) -> ureq::config::Config {
@@ -163,7 +165,7 @@ impl NativeAuthRequest {
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
-            let body = zeroize::Zeroizing::new(
+            let body = sanitization::SecretVec::from_vec(
                 response
                     .body_mut()
                     .with_config()
@@ -318,39 +320,50 @@ mod admission_tests {
 
 // A reserved context field has exactly one source. Missing context means omit,
 // never look for a similarly named inbound assertion.
-fn native_auth_input_header_value(name: &str, request: &NativeHttp1Request) -> Option<String> {
+fn native_auth_input_header_value(
+    name: &str,
+    request: &NativeHttp1Request,
+) -> Result<Option<String>, fluxheim_headers::HeaderPolicyError> {
     if name.eq_ignore_ascii_case("x-original-uri")
         || name.eq_ignore_ascii_case("x-forwarded-uri")
         || name.eq_ignore_ascii_case("x-auth-request-redirect")
     {
-        return Some(request.target.clone());
+        return Ok(Some(request.target.clone()));
     }
     if name.eq_ignore_ascii_case("x-forwarded-for") || name.eq_ignore_ascii_case("x-real-ip") {
         #[cfg(not(feature = "privacy-mode"))]
         {
-            return request.peer_addr.map(|peer| peer.ip().to_string());
+            return Ok(request.peer_addr.map(|peer| peer.ip().to_string()));
         }
         #[cfg(feature = "privacy-mode")]
         {
-            return None;
+            return Ok(None);
         }
     }
     if name.eq_ignore_ascii_case("x-forwarded-host") {
         let mut hosts = native_request_header_values(request, "host");
-        let host = hosts.next()?;
-        return (!host.trim().is_empty() && hosts.next().is_none()).then(|| host.to_owned());
+        return Ok(hosts
+            .next()
+            .filter(|h| !h.trim().is_empty() && hosts.next().is_none())
+            .map(str::to_owned));
     }
     if name.eq_ignore_ascii_case("x-forwarded-proto") {
-        return Some(
+        return Ok(Some(
             if request.downstream_tls {
                 "https"
             } else {
                 "http"
             }
             .to_owned(),
-        );
+        ));
     }
-    native_request_header_values_joined_for_auth(request, name)
+    if fluxheim_headers::is_forwarding_header(name) {
+        return Ok(None);
+    }
+    fluxheim_headers::join_forwarded_request_header(
+        name,
+        native_request_header_values(request, name),
+    )
 }
 
 impl NativeAuthRequest {
@@ -408,16 +421,6 @@ fn native_request_header_values<'a>(
         .iter()
         .filter(move |(header_name, _)| header_name.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
-}
-
-fn native_request_header_values_joined_for_auth(
-    request: &NativeHttp1Request,
-    name: &str,
-) -> Option<String> {
-    fluxheim_headers::join_forwarded_request_header(
-        name,
-        native_request_header_values(request, name),
-    )
 }
 
 #[cfg(test)]

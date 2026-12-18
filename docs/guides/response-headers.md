@@ -296,21 +296,26 @@ from = "/internal/"
 to = "/app/"
 ```
 
-Location matches the whole value's prefix. Refresh matches the URL after `url=`
-and preserves the surrounding delay and matched quote style. Rules are
+Location matches the whole value's prefix. Refresh supports a bare target
+or `url=` after the delay (for example `0; /internal/login` or
+`0, URL="/internal/login"`) and preserves the delay and quote style. Rules are
 first-match, in configuration order; child rules append after parent rules.
 Put narrow rules first at the owning scope. Inherited broad rules can shadow
 child rules. Duplicate `from` values in an effective rule list fail validation.
 
-Only an **authority-only** HTTP/HTTPS prefix gets the `/`, `?`, `#` or end-of-value
-boundary check that prevents matching `http://origin.example.test@evil.test/`.
-Path-containing and path-only prefixes are literal: `/internal` also matches
+HTTP/HTTPS scheme and authority matching ignores ASCII case. Paths remain
+case-sensitive. A prefix without a trailing slash must end at a boundary
+(`/`, `?`, `#` or end of value): `/internal` no longer matches
 `/internalized`. Use trailing slashes to restrict the example to descendants;
 that intentionally does not match the bare `/internal` value. This is not a
 regex engine, URL normalization or an exact-path matcher.
 
 Cookie Domain matching ignores case and a leading dot; it is an exact domain
-match, not a subdomain wildcard. Cookie Path uses the literal prefix rule above.
+match, not a subdomain wildcard. Quoted Domain values are not rewritten.
+Use the site's own DNS name as the destination. Public suffixes (including
+private suffixes in the bundled list), IPs and parent domains of configured
+vhost names are rejected. Cookie Path matches complete path segments only:
+`/app` matches `/app/login` but not `/application`.
 Each Set-Cookie line stays separate. The cookie's initial name/value pair and
 unrelated attributes are preserved. Rewriting does not add Secure, HttpOnly or
 SameSite, nor rewrite response HTML/JavaScript URLs. It is not a cookie security

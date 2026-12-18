@@ -37,7 +37,8 @@ and feature restrictions; see [privacy mode](../guides/zero-retention-privacy-mo
 | `Content-Type` | Body media type | Read by cache/compression/gRPC policies; write for local bodies; pass application values | PHP uses CGI content metadata; [PHP](../guides/php-runtime-support.md), [compression](../guides/compression.md) |
 | `Content-Length` | Message body length | Read framing; write/recompute for generated or transformed bodies | Not a free-form framing override; [proxy transport](proxy-transport-options.md) |
 | `Transfer-Encoding` | HTTP/1 transfer framing | Read framing; filter/reconstruct across proxy hops | Do not combine manually with Content-Length; [reverse proxy](../guides/reverse-proxy.md) |
-| `Connection` | Options for this connection | Read; remove hop-local fields, including names listed by this field | Upgrade handling is separate; [WebSocket](../guides/websocket.md) |
+| `Connection` | Options for this connection | Remove hop-local fields; reject nominations of protected request fields | Upgrade handling is separate; [WebSocket](../guides/websocket.md) |
+| `HTTP2-Settings` | Parameters for an h2c upgrade | Never relay inbound settings to the origin | Fluxheim generates its own [upstream settings](proxy-transport-options.md) |
 | `Keep-Alive` | HTTP/1 connection hints | Remove from ordinary proxied requests | Does not configure Fluxheim's pool; [transport options](proxy-transport-options.md) |
 | `Proxy-Connection` | Legacy proxy connection hints | Remove from ordinary proxied requests | Not an end-to-end application field; [transport options](proxy-transport-options.md) |
 | `TE` | Transfer/trailer capability | Hop-by-hop; Fluxheim generates `te: trailers` for gRPC POSTs to H2 origins | [gRPC limits](../guides/grpc.md) |
@@ -77,8 +78,32 @@ client. Append adds the trusted suffix and observed peer, not unchecked claims.
 | `Fly-Client-IP` | Provider client-address assertion | Remove under default spoof stripping |
 | `X-ProxyUser-IP` | Proxy client-address assertion | Remove under default spoof stripping |
 | `X-Forwarded-Client-Cert` | Forwarded certificate assertion | Remove under default spoof stripping; not native TLS certificate verification |
+| `X-Forwarded-Port` | Claimed public port | Strip by default |
+| `X-Forwarded-Prefix` | Claimed application mount point | Strip by default |
+| `X-Forwarded-Server` | Claimed forwarding server | Strip by default |
+| `X-Forwarded-Scheme` | Alternate scheme assertion | Strip by default |
+| `X-Forwarded-SSL` | Claimed TLS status | Strip by default |
+| `Front-End-Https` | Front-end TLS flag | Strip by default |
+| `X-URL-Scheme` | Claimed original scheme | Strip by default |
+| `X-Original-URL` | Original URL assertion | Strip by default |
+| `X-Rewrite-URL` | Alternative request target | Strip by default |
+| `X-Original-Host` | Original host assertion | Strip by default |
+| `X-Host` | Alternate host assertion | Strip by default |
+| `X-Originating-IP` | Claimed originating address | Strip by default |
+| `X-Remote-IP` | Claimed remote IP | Strip by default |
+| `X-Remote-Addr` | Alternate remote address | Strip by default |
+| `SSL-Client-Cert` | Forwarded TLS certificate | Strip by default |
+| `X-Client-Cert` | Client certificate assertion | Strip by default |
+| `X-SSL-Client-Cert` | Client TLS certificate assertion | Strip by default |
+| `X-Client-Verify` | Claimed certificate verification result | Strip by default |
+| `X-ARR-SSL` | Forwarded TLS metadata | Strip by default |
+| `CF-Visitor` | CDN visitor scheme metadata | Strip by default |
+| `CF-IPCountry` | CDN country assertion | Strip by default; not a native GeoIP result |
 
-Other `CF-*` names, including `CF-Ray` and `CF-IPCountry`, are not automatically
+The default policy also strips the entire `X-Forwarded-*` family,
+`CF-IPCountry`, `CF-Visitor` and additional platform-specific aliases listed
+in the [request-header guide](../guides/request-headers.md#trusted-proxies-and-client-identity).
+Other `CF-*` names, including `CF-Ray`, are not automatically
 interpreted, authenticated or converted into native trace/GeoIP policy. Do not
 assume the stripping list removes every vendor field. See
 [CDN origin boundaries](../guides/cloudflare-origin-support.md).

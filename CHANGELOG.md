@@ -196,6 +196,15 @@ behavior when the change improves security or project direction.
   now adds the observed proxy instead of repeating the client. A trusted
   listener PROXY source takes priority over HTTP claims.
 
+- Reject malformed or oversized examined X-Forwarded-For suffixes from
+  trusted peers instead of using the proxy as the client. Built-in identity
+  stripping also applies to untrusted requests with header generation off.
+  Remove repeated credentials and Connection nominations of gateway-owned
+  fields before upgrading. See [request headers](docs/guides/request-headers.md).
+- Review [redirect and cookie rewrites](docs/guides/response-headers.md#redirect-and-cookie-rewriting):
+  prefixes now respect path segments, quoted cookie domains stay unchanged,
+  and public suffixes and vhost parent domains are not valid destinations.
+
 - Render request-header replacements and appends from the same sanitized
   inputs. Host self-replacement now preserves the client authority; chained
   substitutions no longer depend on field order. `{request_id}` follows the

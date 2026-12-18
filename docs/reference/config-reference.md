@@ -1311,8 +1311,8 @@ examples, template availability and trust limitations.
 emits `X-Real-IP` from the client address used by access policy.
 `replace` emits this address alone. `append` rebuilds the examined suffix
 and adds the direct peer, removing adjacent duplicates. A verified listener
-PROXY source takes priority over HTTP claims. X-Forwarded-For inputs exceeding
-32 hops or 4096 bytes fall back to the observed peer.
+PROXY source takes priority over HTTP claims. An examined X-Forwarded-For
+suffix exceeding 32 hops or 4096 bytes returns 400.
 In privacy builds client-IP forwarding remains stripped.
 IPv4-mapped IPv6 socket addresses such as
 `::ffff:192.0.2.10` are normalized to IPv4 before trusted-proxy, access-policy,
@@ -1324,8 +1324,8 @@ The inbound identity denylist includes `Client-IP`, `X-Client-IP`,
 `X-Envoy-External-Address`, `X-Original-Forwarded-For`, `X-Azure-ClientIP`,
 `Fly-Client-IP`, `X-ProxyUser-IP`, `X-Forwarded-Client-Cert`, and the generated
 forwarded host/protocol fields. A malformed `X-Forwarded-For` hop examined by
-the right-to-left client-IP helper causes fallback to the directly observed
-peer. Hops left of the selected untrusted address are not all validated.
+the right-to-left client-IP helper returns 400. Hops left of the selected
+untrusted address are discarded.
 Add deployment-specific
 identity headers to `headers.request.remove` when an upstream or edge product
 uses a name outside Fluxheim's built-in list.
@@ -1604,15 +1604,16 @@ characters, and each header supports up to 32 rules. When `from` is an authority
 absolute URL prefix, Fluxheim only rewrites matches that end at the URL boundary or are
 followed by `/`, `?`, or `#`; this prevents authority-continuation values such
 as `http://backend.internal@evil.example/` from matching a backend origin
-prefix. Path-containing URL prefixes and path-only prefixes are literal:
-`/internal` also matches `/internalized`. Use trailing slashes when descendants,
+prefix. Scheme and host matching ignores ASCII case. Paths require a boundary:
+`/internal` does not match `/internalized`. Use trailing slashes when descendants,
 not arbitrary string continuations, are intended. First matching rule wins;
 child rules append after parent rules.
 
 `[[headers.response.rewrite.cookie_domain]]` and
 `[[headers.response.rewrite.cookie_path]]` rewrite `Set-Cookie` `Domain=` and
 `Path=` attributes. Domain rewrites are exact case-insensitive matches against
-safe ASCII domain labels. Path rewrites are prefix replacements and must use
+safe ASCII domain labels. Quoted domains are unchanged. Public suffixes
+and vhost parent domains are not valid targets. Path rewrites use segments and require
 absolute paths. Vhost and route response-header policies inherit global rewrite
 rules and can append additional rules.
 
@@ -2418,7 +2419,8 @@ privacy mode omits both IP headers; a missing or ambiguous Host omits
 `X-Forwarded-Host`. None of the reserved context fields fall back to inbound
 headers of the same name.
 Repeated `Cookie` fields are
-joined with `; ` before the auth subrequest, matching the origin request path.
+joined with `; ` before the auth subrequest. Repeated singleton or unknown
+projected fields are rejected rather than comma-joined.
 Any 2xx auth response allows the request and headers listed in
 `allow_response_headers` are copied into the upstream request. Incoming values
 of those names are removed even if the successful auth reply contains none.

@@ -79,8 +79,10 @@ chunked message), declared trailers, and requests carrying trailers are
 skipped. For HTTP/2, empty DATA ending the stream is eligible; nonempty DATA
 is not. These checks do not reject the primary request.
 
-Repeated allowlisted Cookie fields are joined with `; `; other repeated
-allowlisted fields use `, `. Leave credentials out of the allowlist unless
+Repeated allowlisted Cookie fields are joined with `; `. Only known list
+fields such as Accept and Accept-Language use comma joining. A repeated
+custom field or a projection over 128 values or 64 KiB skips the mirror.
+Forwarding identity aliases are excluded. Leave credentials out of the allowlist unless
 the shadow is authorized to receive them.
 
 ## Options

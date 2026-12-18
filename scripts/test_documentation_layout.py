@@ -87,7 +87,7 @@ class DocumentationLayoutTests(unittest.TestCase):
             source = (ROOT / "crates/fluxheim-headers/src" / file).read_text()
             match = re.search(r"pub const " + constant + r":.*?= &\[(.*?)\];", source, re.S)
             self.assertIsNotNone(match)
-            expected = set(re.findall(r'"([a-z-]+)"', match[1]))
+            expected = set(re.findall(r'"([a-z0-9-]+)"', match[1]))
             self.assertGreater(len(expected), 5)
             self.assertFalse(expected - names, f"undocumented {constant}: {expected - names}")
 

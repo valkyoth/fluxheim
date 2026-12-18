@@ -196,7 +196,11 @@ pub(crate) fn native_cached_full_body_range_request(
         }
         range = Some(value.trim());
     }
-    if let Some(if_range) = native_joined_request_header_values(request, "if-range")
+    if let Some(if_range) = fluxheim_headers::join_forwarded_request_header(
+        "if-range",
+        native_request_header_values(request, "if-range"),
+    )
+    .ok()?
         && !native_if_range_matches_cache(entry, if_range.trim())
     {
         return None;
@@ -428,10 +432,4 @@ fn native_request_header_values<'a>(
         .iter()
         .filter(move |(header_name, _)| header_name.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
-}
-
-fn native_joined_request_header_values(request: &NativeHttp1Request, name: &str) -> Option<String> {
-    fluxheim_headers::join_header_values(
-        native_request_header_values(request, name).filter(|value| !value.trim().is_empty()),
-    )
 }

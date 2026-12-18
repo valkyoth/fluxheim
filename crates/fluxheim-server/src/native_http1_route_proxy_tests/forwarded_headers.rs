@@ -241,7 +241,8 @@ async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
                     .await
                     .unwrap();
             });
-            for invalid in ["unknown", "", "198.51.100.10"] {
+            let too_many = ["203.0.113.10"; 33].join(",");
+            for invalid in ["unknown", "", "198.51.100.10", too_many.as_str()] {
                 let (status, _, _) = super::protocol_request::exchange(
                     router.clone(),
                     "/route",
@@ -254,15 +255,20 @@ async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
                     ],
                 )
                 .await;
-                assert_eq!(status, 403, "invalid={invalid:?} h2={h2}");
+                assert_eq!(
+                    status,
+                    if invalid == "198.51.100.10" { 403 } else { 400 },
+                    "invalid={invalid:?} h2={h2}"
+                );
             }
+            let prefix = "192.0.2.4, ".repeat(400);
             let (status, _, body) = super::protocol_request::exchange(
                 router,
                 "/route",
                 h2,
                 "GET",
                 &[
-                    ("x-forwarded-for", "192.0.2.4, [::ffff:198.51.100.9]"),
+                    ("x-forwarded-for", &format!("{prefix}[::ffff:198.51.100.9]")),
                     ("x-forwarded-for", "203.0.113.10"),
                     ("x-real-ip", "192.0.2.4"),
                     ("forwarded", "for=192.0.2.4"),

@@ -4,6 +4,48 @@ use crate::config_header_hardening::reporting_endpoints_header_value;
 use crate::{ResponseHardeningProfile, ResponsePermissionsPolicyConfig};
 
 #[test]
+fn cookie_rewrites_reject_public_suffixes_and_parent_scopes() {
+    for (host, target, valid) in [
+        ("app.example.test", "app.example.test", true),
+        ("app.example.test", ".EXAMPLE.test", false),
+        ("*.example.test", "example.test", false),
+        ("example.test", "co.uk", false),
+        ("example.test", ".GitHub.io", false),
+        ("example.test", "invalid-.test", false),
+        ("example.test", "example.test.", false),
+    ] {
+        for section in [
+            "headers.response",
+            "vhosts.headers.response",
+            "vhosts.routes.headers.response",
+        ] {
+            let text = format!(
+                r#"
+                [[vhosts]]
+                name = "fixture"
+                hosts = ["{host}"]
+                [[vhosts.routes]]
+                name = "route"
+                path_prefix = "/"
+                [vhosts.routes.proxy]
+                upstreams = ["127.0.0.1:8081"]
+                [[{section}.rewrite.cookie_domain]]
+                from = "origin.test"
+                to = "{target}"
+            "#
+            );
+            let config: Config = toml::from_str(&text).unwrap();
+            let result = config.validate();
+            assert_eq!(
+                result.is_ok(),
+                valid,
+                "{section}: {host} -> {target}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parses_response_header_policy() {
     let config: Config = toml::from_str(
         r#"

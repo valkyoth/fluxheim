@@ -40,6 +40,24 @@ fn request() -> NativeHttp1Request {
 }
 
 #[test]
+fn auth_projection_rejects_repeated_credentials_and_custom_singletons() {
+    let mut policy = auth();
+    for name in ["Authorization", "X-Account"] {
+        policy.forward_headers = vec![name.into()];
+        let mut req = request();
+        req.headers.push((name.into(), "".into()));
+        req.headers
+            .push((name.to_ascii_lowercase(), "second".into()));
+        assert!(policy.input(&req).is_err());
+    }
+    let mut req = request();
+    policy.forward_headers = vec!["x-forwarded-prefix".into()];
+    req.headers
+        .push(("X-Forwarded-Prefix".into(), "/ignored".into()));
+    assert!(policy.input(&req).unwrap().headers.is_empty());
+}
+
+#[test]
 fn auth_context_omits_unavailable_metadata_without_inbound_fallback() {
     let mut request = request();
     request.headers.clear();
@@ -76,6 +94,7 @@ fn auth_context_omits_unavailable_metadata_without_inbound_fallback() {
 fn project(request: &NativeHttp1Request) -> Vec<(String, String)> {
     auth()
         .input(request)
+        .unwrap()
         .headers
         .into_iter()
         .map(|(name, value)| (name, value.try_with_secret(str::to_owned).unwrap()))

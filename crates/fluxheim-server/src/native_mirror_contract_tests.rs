@@ -72,7 +72,8 @@ fn mirror_projects_only_end_to_end_allowlisted_values() {
         "X-Fluxheim-Mirror",
         "X-Fluxheim-Mirror-Signature",
         "X-Hop",
-        "X-List",
+        "X-Forwarded-Prefix",
+        "Accept",
     ] {
         policy.forward_headers.push(name.into());
     }
@@ -81,23 +82,34 @@ fn mirror_projects_only_end_to_end_allowlisted_values() {
         ("COOKIE".into(), "b=2".into()),
         ("connection".into(), "close, x-hop".into()),
         ("x-hop".into(), "ignore".into()),
+        ("x-forwarded-prefix".into(), "/ignore".into()),
         ("Content-Length".into(), "0".into()),
         ("cache-control".into(), "public".into()),
         ("expect".into(), "100-continue".into()),
         ("te".into(), "trailers".into()),
         ("x-fluxheim-mirror".into(), "1".into()),
         ("x-fluxheim-mirror-signature".into(), "client".into()),
-        ("x-list".into(), "one".into()),
-        ("x-list".into(), "two".into()),
+        ("accept".into(), "one".into()),
+        ("accept".into(), "two".into()),
     ]);
     let selected = policy.request(&request).unwrap();
     assert_eq!(
-        selected.headers,
+        selected
+            .headers
+            .into_iter()
+            .map(|(name, value)| (name, value.try_with_secret(str::to_owned).unwrap()))
+            .collect::<Vec<_>>(),
         [
             ("cookie".into(), "a=1; b=2".into()),
-            ("X-List".into(), "one, two".into())
+            ("Accept".into(), "one, two".into())
         ]
     );
+    policy.forward_headers.push("authorization".into());
+    request.headers.extend([
+        ("Authorization".into(), "".into()),
+        ("authorization".into(), "second".into()),
+    ]);
+    assert!(policy.request(&request).is_none());
 }
 
 #[test]

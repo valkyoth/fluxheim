@@ -58,7 +58,7 @@ below describe the ordinary build; privacy behavior is discussed separately.
 
 | Field | Default | Behavior |
 | --- | --- | --- |
-| `enabled` | `true` | Apply forwarding and mutations. False skips both, including normal spoof stripping; it does not disable unrelated proxy transport filtering. |
+| `enabled` | `true` | False skips generation and custom mutations. Built-in stripping still applies to untrusted input. |
 | `strip_inbound_client_ip_headers` | `true` | Remove known identity fields before generation. False only allows pass-through from a trusted HTTP peer, without a listener-supplied PROXY address. |
 | `x_forwarded_for` | `replace` | `off`: remove X-Forwarded-For. `replace`: write one effective client IP. `append`: regenerate a normalized chain ending in the observed proxy. Neither mode copies unchecked prefixes. |
 | `x_real_ip` | `true` | Replace X-Real-IP with the effective client IP, or remove it when unavailable. False stops generation; it does not remove an existing field when stripping is also false. |
@@ -118,12 +118,13 @@ Fluxheim first checks for a source supplied by a trusted
 over any HTTP claim. Otherwise only a trusted socket peer can supply
 X-Forwarded-For. Forwarded, CF-Connecting-IP and other names are not inputs.
 
-For a trusted HTTP peer the limit is 32 hops and 4096 bytes across all
-X-Forwarded-For fields, counting a comma between fields. Fluxheim walks
-from the right, skipping trusted proxies until the first untrusted IP.
-Earlier claims are discarded. If every hop is trusted, it uses just the
-nearest reported address. An over-limit chain, an empty or malformed hop
-encountered on the walk, or a missing chain falls back to the socket peer.
+For a trusted HTTP peer, Fluxheim walks all X-Forwarded-For fields from
+the right, skipping trusted proxies until the first untrusted IP. Only this
+examined suffix counts toward 32 hops and 4096 bytes, including separators.
+Earlier claims are discarded but still count toward the request head limit.
+If every hop is trusted, Fluxheim uses the nearest reported address. If
+the field is absent, it uses the socket peer. An empty or malformed examined
+hop or an over-limit suffix instead returns **400** before access decisions.
 IPv4-mapped IPv6 addresses are normalized to IPv4.
 
 For example, the trusted socket peer `192.0.2.10` sends this field, with
@@ -153,10 +154,13 @@ forwarded = true
 The built-in stripping list is:
 
 ```text
-x-forwarded-for, x-real-ip, forwarded, x-forwarded-host, x-forwarded-proto,
+x-forwarded-*, x-real-ip, forwarded, front-end-https, x-url-scheme,
 cf-connecting-ip, true-client-ip, x-client-ip, client-ip, x-cluster-client-ip,
 fastly-client-ip, x-envoy-external-address, x-original-forwarded-for,
-x-azure-clientip, fly-client-ip, x-proxyuser-ip, x-forwarded-client-cert
+x-azure-clientip, fly-client-ip, x-proxyuser-ip, cf-visitor, cf-ipcountry,
+x-original-url, x-rewrite-url, x-original-host, x-host, x-originating-ip,
+x-remote-ip, x-remote-addr, ssl-client-cert, x-client-cert, x-ssl-client-cert,
+x-client-verify, x-arr-ssl
 ```
 
 It does not remove arbitrary names such as `x-internal-user`, Authorization,
@@ -310,6 +314,14 @@ disabled; when enabled they are stripped after generic mutations too.
 fields, request targets, diagnostic IDs and available TLS metadata can still
 be forwarded. Only expose necessary metadata, and inspect the actual upstream
 request in the intended build profile.
+
+Configure each origin to trust only the generated address field agreed with
+the gateway, for example X-Real-IP. Use `remove` for custom aliases.
+Stripping covers trailers too. Repeating singleton credentials or asking
+`Connection` to remove identity, framing, authorization outputs or configured
+replacement/append fields makes a proxy request invalid (400). Connection
+options are limited to 128 tokens and 8192 bytes across field values.
+Only a single `chunked` transfer coding is accepted on HTTP/1.1.
 
 Transport rules also apply: HTTP/1 hop-by-hop fields and Connection-nominated
 fields are filtered, framing is owned by the writer, and Via/internal peer-fill

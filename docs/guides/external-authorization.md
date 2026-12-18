@@ -140,7 +140,11 @@ protocol-control fields.
 ## Forward Only Required Context
 
 No client headers go to auth by default. Repeated Cookie fields are joined with
-`; `; other repeated values use comma joining. Allowlisted credentials remain
+`; `. Only known list fields such as Accept and Accept-Language are joined
+with commas. Repeated credentials or ambiguous custom fields return 400
+instead of forwarding a combined value. Projection is limited to 128 values
+and 64 KiB per field, including separators. The built-in forwarding aliases
+are omitted except for the generated context below. Allowlisted credentials remain
 sensitive even when sent to an internal service.
 
 | Allowlisted name | Current native source |

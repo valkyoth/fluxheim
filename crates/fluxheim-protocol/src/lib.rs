@@ -116,29 +116,34 @@ pub fn append_fluxheim_via_value(existing: &str) -> String {
 }
 
 pub fn response_rewrite_prefix_matches(value: &str, prefix: &str) -> bool {
-    if !value.starts_with(prefix) {
+    if prefix.is_empty() {
         return false;
     }
-    if !response_rewrite_prefix_requires_authority_boundary(prefix) {
-        return true;
-    }
-    matches!(
-        value.as_bytes().get(prefix.len()),
-        None | Some(b'/' | b'?' | b'#')
-    )
-}
-
-fn response_rewrite_prefix_requires_authority_boundary(prefix: &str) -> bool {
-    let Some(authority_and_path) = prefix
-        .strip_prefix("http://")
-        .or_else(|| prefix.strip_prefix("https://"))
-    else {
+    let Some((head, rest)) = value.split_at_checked(prefix.len()) else {
         return false;
     };
-    !authority_and_path
-        .as_bytes()
-        .iter()
-        .any(|byte| matches!(byte, b'/' | b'?' | b'#'))
+    if let Some((scheme, tail)) = prefix.split_once("://")
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    {
+        let path = tail
+            .find(['/', '?', '#'])
+            .and_then(|i| tail.get(i..))
+            .unwrap_or("");
+        let Some((origin, suffix)) =
+            prefix.split_at_checked(prefix.len().saturating_sub(path.len()))
+        else {
+            return false;
+        };
+        let Some((actual, actual_suffix)) = head.split_at_checked(origin.len()) else {
+            return false;
+        };
+        if !actual.eq_ignore_ascii_case(origin) || suffix != actual_suffix {
+            return false;
+        }
+    } else if head != prefix {
+        return false;
+    }
+    prefix.ends_with('/') || rest.is_empty() || rest.starts_with(['/', '?', '#'])
 }
 
 #[cfg(test)]
@@ -228,5 +233,15 @@ mod tests {
             "http://backend.internal."
         ));
         assert!(response_rewrite_prefix_matches("/old/path", "/old"));
+        assert!(!response_rewrite_prefix_matches("/older", "/old"));
+        assert!(response_rewrite_prefix_matches(
+            "HTTPS://EXAMPLE.test/a?b",
+            "https://example.test/a"
+        ));
+        assert!(!response_rewrite_prefix_matches(
+            "https://example.test/A",
+            "https://example.test/a"
+        ));
+        assert!(!response_rewrite_prefix_matches("/é", "/a"));
     }
 }
