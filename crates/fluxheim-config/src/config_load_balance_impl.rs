@@ -3,7 +3,7 @@ use crate::config_header::valid_http_header_name;
 use crate::config_path::{validate_non_world_writable_parent, validate_path};
 
 use super::{
-    LoadBalanceConfig, LoadBalanceConfigFragment, LoadBalancePersistenceMode, LoadBalanceSelection,
+    LoadBalanceConfig, LoadBalanceConfigFragment, LoadBalanceSelection,
     MAX_BOUNDED_LOAD_FACTOR_PER_MILLE, MIN_BOUNDED_LOAD_FACTOR_PER_MILLE,
     default_bounded_load_factor_per_mille,
 };
@@ -42,6 +42,9 @@ impl LoadBalanceConfig {
         }
         if let Some(persistence) = fragment.persistence {
             self.persistence.merge(persistence);
+        }
+        if let Some(allow) = fragment.runtime_allow_private_backends {
+            self.runtime_allow_private_backends = allow;
         }
         if let Some(path) = fragment.runtime_state_file {
             self.runtime_state_file = Some(path);
@@ -124,25 +127,6 @@ impl LoadBalanceConfig {
                 "proxy.load_balance.runtime_state_file",
                 Some(path),
             )?;
-            if self.persistence.enabled
-                && matches!(
-                    self.persistence.mode,
-                    LoadBalancePersistenceMode::Header | LoadBalancePersistenceMode::Cookie
-                )
-            {
-                let persistence_mode = match self.persistence.mode {
-                    LoadBalancePersistenceMode::Header => "header",
-                    LoadBalancePersistenceMode::Cookie => "cookie",
-                    LoadBalancePersistenceMode::SourceIp => "source-ip",
-                    LoadBalancePersistenceMode::ManagedCookie => "managed-cookie",
-                };
-                log::warn!(
-                    target: "fluxheim::security",
-                    "proxy.load_balance.runtime_state_file is configured with raw {} persistence; client affinity identifiers are written to disk at {}. Use managed-cookie mode or an encrypted, access-restricted volume for session-bearing identifiers.",
-                    persistence_mode,
-                    path.display()
-                );
-            }
         }
         self.queue.validate()?;
         Ok(())

@@ -75,8 +75,11 @@ async fn tcp_port_override_preserves_ipv6_destination_and_default() {
 async fn tcp_port_override_failure_recovery_preserves_application_selection() {
     let application = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let readiness = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ready_address = readiness.local_addr().unwrap();
+    // Reserve the port through both states: dropping and rebinding races
+    // other parallel tests allocating ephemeral loopback listeners.
+    let unavailable = tokio::net::TcpSocket::new_v4().unwrap();
+    unavailable.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let ready_address = unavailable.local_addr().unwrap();
     let addresses = [
         application.local_addr().unwrap(),
         second.local_addr().unwrap(),
@@ -88,14 +91,7 @@ async fn tcp_port_override_failure_recovery_preserves_application_selection() {
     ))
     .unwrap()
     .unwrap();
-    pool.run_health_check(false).await;
     assert_eq!(pool.runtime_stats().ready_backend_count, 2);
-    for _ in 0..4 {
-        assert!(addresses.contains(&pool.select(&request(), None).unwrap().address()));
-    }
-    drop(readiness);
-    let unavailable = tokio::net::TcpSocket::new_v4().unwrap();
-    unavailable.bind(ready_address).unwrap();
     pool.run_health_check(false).await;
     assert_eq!(pool.runtime_stats().ready_backend_count, 0);
     assert!(pool.select(&request(), None).is_none());

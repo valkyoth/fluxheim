@@ -39,10 +39,27 @@ impl FluxHealthCheck for FluxExecHealthCheck {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
+            .kill_on_drop(true)
             .spawn()
             .map_err(|error| FluxError::io("spawn exec health check command", error))?;
-        match tokio::time::timeout(self.timeout, child.wait()).await {
+        #[cfg(unix)]
+        let mut group = ProbeGroup(
+            child
+                .id()
+                .and_then(|id| rustix::process::Pid::from_raw(id as i32)),
+        );
+        let result = tokio::time::timeout(self.timeout, child.wait()).await;
+        // Never signal a PID after reaping the leader.
+        #[cfg(unix)]
+        if result.is_ok() {
+            group.0 = None;
+        } else {
+            drop(group);
+        }
+        match result {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(status)) => Err(FluxError::io(
                 "exec health check failed",
@@ -72,6 +89,18 @@ impl FluxHealthCheck for FluxExecHealthCheck {
 
     fn backend_summary(&self, target: &Backend) -> String {
         format!("{} via exec", target.addr)
+    }
+}
+
+#[cfg(unix)]
+struct ProbeGroup(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for ProbeGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
     }
 }
 

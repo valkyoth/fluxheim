@@ -40,7 +40,7 @@ async fn load_balancer_queue_waits_for_saturated_pool_capacity() {
             queue: LoadBalanceQueueConfig {
                 max_waiting: 1,
                 timeout_ms: 250,
-                retry_interval_ms: 5,
+                retry_interval_ms: 250,
             },
             ..LoadBalanceConfig::default()
         },

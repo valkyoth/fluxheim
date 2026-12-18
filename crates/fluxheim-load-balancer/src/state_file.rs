@@ -1,15 +1,38 @@
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use super::LoadBalancerRuntimeStateSnapshot;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 const MAX_RUNTIME_STATE_FILE_BYTES: u64 = 16 * 1024 * 1024;
-#[cfg(unix)]
-const RUNTIME_STATE_FILE_MODE: u32 = 0o600;
+
+// Persist only the random MAC key, never the client inputs. A missing key
+// intentionally starts affinity cold; a damaged or insecure key is an error.
+pub(super) fn affinity_secret(path: &Path) -> io::Result<sanitization::SecretVec> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut name = name.to_os_string();
+    name.push(".affinity-key");
+    let path = path.with_file_name(name);
+    let mut secret = sanitization::SecretVec::from_fn(32, |_| 0);
+    if !path_exists_without_following_symlinks(&path)? {
+        secret
+            .with_secret_mut(getrandom::fill)
+            .map_err(|_| io::Error::other("affinity entropy unavailable"))?;
+        match secret.with_secret(|bytes| publish(&path, bytes, false)) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut file = fluxheim_config::fs_trust::open_confidential_file(&path)?;
+    secret.with_secret_mut(|buf| file.read_exact(buf))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(secret)
+}
 
 pub(super) fn load_runtime_state_file(
     path: &Path,
@@ -17,28 +40,56 @@ pub(super) fn load_runtime_state_file(
     if !path_exists_without_following_symlinks(path)? {
         return Ok(None);
     }
-    let raw = read_regular_file_to_string_with_limit(path, MAX_RUNTIME_STATE_FILE_BYTES)?;
-    serde_json::from_str(&raw)
-        .map(Some)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    let mut file = fluxheim_config::fs_trust::open_confidential_file(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_RUNTIME_STATE_FILE_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // A v1 file may contain raw client identifiers. Skip those rows without
+    // materializing them and retain the independent administrative overrides.
+    let mut bytes = sanitization::SecretVec::from_fn(len as usize, |_| 0);
+    bytes.with_secret_mut(|buf| file.read_exact(buf))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[derive(serde::Deserialize)]
+    struct Policy {
+        version: u16,
+        runtime_overrides: super::policy::RuntimeBackendPolicySnapshot,
+    }
+    bytes.with_secret(|buf| {
+        let policy: Policy = serde_json::from_slice(buf)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if policy.version == 1 {
+            return Ok(Some(LoadBalancerRuntimeStateSnapshot {
+                version: super::runtime_state::LOAD_BALANCER_RUNTIME_STATE_VERSION,
+                runtime_overrides: policy.runtime_overrides,
+                persistence: None,
+            }));
+        }
+        serde_json::from_slice(buf)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    })
 }
 
 pub(super) fn write_runtime_state_file(
     path: &Path,
     snapshot: &LoadBalancerRuntimeStateSnapshot,
 ) -> io::Result<()> {
-    let raw = serde_json::to_vec_pretty(snapshot)
+    let mut raw = serde_json::to_vec(snapshot)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    raw.push(b'\n');
     if raw.len() as u64 > MAX_RUNTIME_STATE_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "load balancer runtime state file exceeds size limit",
         ));
     }
-    write_atomically(path, &raw)
+    publish(path, &raw, true)
 }
 
-fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(super) fn publish(path: &Path, contents: &[u8], replace: bool) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -48,45 +99,62 @@ fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     require_real_directory(parent)?;
     require_plain_write_destination(path)?;
 
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".load-balancer-state.tmp-")
-        .tempfile_in(parent)?;
     #[cfg(unix)]
-    temporary
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(RUNTIME_STATE_FILE_MODE))?;
-    temporary.write_all(contents)?;
-    temporary.write_all(b"\n")?;
-    temporary.as_file().sync_all()?;
-
-    let persisted = temporary.persist(path).map_err(|error| error.error)?;
-    sync_after_persist(&persisted, parent)
-}
-
-fn read_regular_file_to_string_with_limit(path: &Path, max_bytes: u64) -> io::Result<String> {
-    let file = open_regular_file(path)?;
-    let metadata = file.metadata()?;
-    if metadata.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "load balancer runtime state file exceeds size limit",
-        ));
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, renameat, unlinkat};
+        let directory = fluxheim_config::fs_trust::open_listener_directory(parent)?;
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let nonce = getrandom::u64().map_err(|_| io::Error::other("temporary name unavailable"))?;
+        let temp = format!(".load-balancer-{nonce:016x}.tmp");
+        let mut file = File::from(openat(
+            &directory,
+            temp.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::from_raw_mode(0o600),
+        )?);
+        let result = (|| -> io::Result<()> {
+            file.write_all(contents)?;
+            file.sync_all()?;
+            if replace {
+                renameat(&directory, temp.as_str(), &directory, name)?;
+            } else {
+                linkat(
+                    &directory,
+                    temp.as_str(),
+                    &directory,
+                    name,
+                    AtFlags::empty(),
+                )?;
+            }
+            Ok(())
+        })();
+        if result.is_err() || !replace {
+            let removed = unlinkat(&directory, temp.as_str(), AtFlags::empty());
+            result?;
+            removed?;
+        }
+        rustix::fs::fsync(&directory)?;
+        Ok(())
     }
-
-    let mut contents = String::new();
-    let mut limited = file.take(max_bytes.saturating_add(1));
-    limited.read_to_string(&mut contents)?;
-    if contents.len() as u64 > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "load balancer runtime state file changed while reading and exceeded size limit",
-        ));
+    #[cfg(windows)]
+    {
+        let mut temp = tempfile::Builder::new()
+            .prefix(".load-balancer-")
+            .tempfile_in(parent)?;
+        fluxheim_config::fs_trust::harden_confidential_file(temp.as_file_mut())?;
+        temp.write_all(contents)?;
+        temp.as_file().sync_all()?;
+        let persisted = if replace {
+            temp.persist(path)
+        } else {
+            temp.persist_noclobber(path)
+        }
+        .map_err(|error| error.error)?;
+        persisted.sync_all()?;
+        fluxheim_config::fs_trust::sync_directory(parent)
     }
-    Ok(contents)
-}
-
-fn open_regular_file(path: &Path) -> io::Result<File> {
-    fluxheim_config::fs_trust::open_regular_file(path)
+    #[cfg(not(any(unix, windows)))]
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn require_real_directory(path: &Path) -> io::Result<()> {
@@ -113,18 +181,6 @@ fn require_plain_write_destination(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn sync_after_persist(_file: &File, parent: &Path) -> io::Result<()> {
-    let directory = File::open(parent)?;
-    directory.sync_all()
-}
-
-#[cfg(windows)]
-fn sync_after_persist(file: &File, parent: &Path) -> io::Result<()> {
-    file.sync_all()?;
-    fluxheim_config::fs_trust::sync_directory(parent)
-}
-
 fn path_exists_without_following_symlinks(path: &Path) -> io::Result<bool> {
     optional_symlink_metadata(path).map(|metadata| metadata.is_some())
 }
@@ -144,12 +200,40 @@ mod tests {
     use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
 
     #[test]
+    #[cfg(unix)]
+    fn affinity_key_is_stable_and_rejects_insecure_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique_temp_path("lb-affinity-key");
+        fs::create_dir_all(&dir).unwrap();
+        let path = safe_child_path(&dir, "state.json");
+        let first = affinity_secret(&path).unwrap();
+        let second = affinity_secret(&path).unwrap();
+        assert!(first.with_secret(|a| second.with_secret(|b| a == b)));
+        let file = safe_child_path(&dir, "state.json.affinity-key");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(affinity_secret(&path).is_err());
+        assert!(load_runtime_state_file(&file).is_err());
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_admin_policy_but_drops_client_rows() {
+        let dir = unique_temp_path("lb-legacy");
+        fs::create_dir_all(&dir).unwrap();
+        let path = safe_child_path(&dir, "state.json");
+        publish(&path,br#"{"version":1,"runtime_overrides":{"states":[],"weights":[{"key":5,"weight":3,"changed_at_unix_secs":1}]},"persistence":{"entries":[{"key":[65,66],"backend_key":5,"ttl_remaining_secs":1}]}}"#,true).unwrap();
+        let migrated = load_runtime_state_file(&path).unwrap().unwrap();
+        assert_eq!(migrated.version, 2);
+        assert!(migrated.persistence.is_none());
+        assert_eq!(migrated.runtime_overrides.weights[0].weight, 3);
+    }
+
+    #[test]
     fn runtime_state_file_round_trips_json_snapshot() {
         let dir = unique_temp_path("lb-runtime-state-file");
         std::fs::create_dir_all(&dir).unwrap();
         let path = safe_child_path(&dir, "state.json");
         let snapshot = LoadBalancerRuntimeStateSnapshot {
-            version: 1,
+            version: 2,
             runtime_overrides: policy::RuntimeBackendPolicySnapshot {
                 states: Vec::new(),
                 weights: Vec::new(),
@@ -164,7 +248,7 @@ mod tests {
         );
 
         let replacement = LoadBalancerRuntimeStateSnapshot {
-            version: 2,
+            version: 3,
             runtime_overrides: policy::RuntimeBackendPolicySnapshot {
                 states: Vec::new(),
                 weights: Vec::new(),

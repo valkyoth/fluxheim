@@ -24,6 +24,7 @@ impl UpstreamLoadBalancerService {
         ready: background::FluxBackgroundReady,
     ) {
         self.inner.task().run(shutdown, ready).await;
+        self.load_balancer.flush_after_shutdown().await;
     }
 
     pub fn into_native_service(self) -> fluxheim_runtime::FluxBackgroundService<Self> {
@@ -56,6 +57,6 @@ impl fluxheim_runtime::FluxBackgroundTask for UpstreamLoadBalancerService {
         shutdown: background::FluxShutdown,
         ready: background::FluxBackgroundReady,
     ) {
-        self.inner.task().run(shutdown, ready).await;
+        UpstreamLoadBalancerService::start(self, shutdown, ready).await;
     }
 }

@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use sanitization::SecretString;
+use sanitization::SecretVec;
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use fluxheim_common::{FluxError, FluxResult};
 
@@ -45,6 +45,19 @@ pub(super) fn fetch_proxy_upstreams_http(
     bearer_token_file: Option<PathBuf>,
     allow_private_backends: bool,
 ) -> io::Result<Vec<String>> {
+    if !fluxheim_config::config_http::valid_http_endpoint_url(url)
+        || !(url.starts_with("https://")
+            || (bearer_token_file.is_none()
+                && url
+                    .strip_prefix("http://")
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(fluxheim_config::config_net::http_authority_is_numeric_loopback)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "discovery requires HTTPS except anonymous numeric loopback",
+        ));
+    }
     let timeout = Duration::from_secs(5);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -56,16 +69,8 @@ pub(super) fn fetch_proxy_upstreams_http(
         .get(url)
         .header("accept", "application/json")
         .header("cache-control", "no-store");
-    let bearer_token = if let Some(path) = bearer_token_file {
-        Some(read_http_discovery_bearer_token(&path)?)
-    } else {
-        None
-    };
-    if let Some(token) = bearer_token.as_ref() {
-        let header_value = http_discovery_bearer_authorization_value(token)?;
-        request = header_value
-            .try_with_secret(|value| request.header("authorization", value))
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if let Some(path) = bearer_token_file {
+        request = request.header("authorization", discovery_authorization_header(&path)?);
     }
     let mut response = request
         .call()
@@ -100,6 +105,16 @@ pub(super) fn fetch_proxy_upstreams_http(
     parse_proxy_upstreams_http_body(&body, allow_private_backends)
 }
 
+pub(super) fn discovery_authorization_header(path: &Path) -> io::Result<http::HeaderValue> {
+    let token = read_http_discovery_bearer_token(path)?;
+    let mut header = http_discovery_bearer_authorization_value(&token)?
+        .try_with_secret(http::HeaderValue::from_str)
+        .map_err(|_| io::ErrorKind::InvalidData)?
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 fn read_http_discovery_bearer_token(path: &Path) -> io::Result<SecretString> {
     let file = fluxheim_config::fs_trust::open_confidential_file(path)?;
     let metadata = file.metadata()?;
@@ -116,17 +131,17 @@ fn read_http_discovery_bearer_token(path: &Path) -> io::Result<SecretString> {
         ));
     }
 
-    let mut token = Zeroizing::new(String::new());
-    let mut limited = file.take(MAX_HTTP_DISCOVERY_BEARER_TOKEN_BYTES.saturating_add(1));
-    limited.read_to_string(&mut token)?;
-    if token.len() as u64 > MAX_HTTP_DISCOVERY_BEARER_TOKEN_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "HTTP discovery bearer token file changed while reading and became too large",
-        ));
+    let mut token = SecretVec::from_fn(metadata.len() as usize, |_| 0);
+    let mut file = file;
+    token.with_secret_mut(|buf| file.read_exact(buf))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    validate_http_discovery_bearer_token(&token)?;
-    Ok(SecretString::from_secret_str(token.trim()))
+    token.with_secret(|buf| {
+        let value = std::str::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData)?;
+        validate_http_discovery_bearer_token(value)?;
+        Ok(SecretString::from_secret_str(value.trim()))
+    })
 }
 
 fn http_discovery_bearer_authorization_value(token: &SecretString) -> io::Result<SecretString> {
@@ -271,6 +286,7 @@ fn restricted_discovery_ipv4(ip: Ipv4Addr) -> bool {
         || (first == 100 && (64..=127).contains(&second))
         || (first == 192 && second == 0 && third == 0)
         || (first == 192 && second == 0 && third == 2)
+        || (first == 192 && second == 88 && third == 99)
         || (first == 198 && matches!(second, 18 | 19))
         || (first == 198 && second == 51 && third == 100)
         || (first == 203 && second == 0 && third == 113)
@@ -298,14 +314,12 @@ fn restricted_discovery_ipv6(ip: Ipv6Addr) -> bool {
             return true;
         }
     }
-    if segments[0] == 0x2001 && segments[1] == 0x0000 {
-        let raw = ((segments[6] as u32) << 16) | u32::from(segments[7]);
-        let embedded = Ipv4Addr::from(!raw);
-        if restricted_discovery_ipv4(embedded) {
-            return true;
-        }
-    }
     ip.is_unspecified()
+        || segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+        || segments[..3] == [0x64, 0xff9b, 1]
+        || (segments[0] == 0x2001 && segments[1] < 0x200)
+        || (segments[0] == 0x3fff && segments[1] < 0x1000)
+        || segments[0] & 0xffc0 == 0xfec0
         || ip.is_loopback()
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00

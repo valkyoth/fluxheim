@@ -306,9 +306,10 @@ pub(super) fn validate_http_health_response_body(
     expected_body_contains: &[String],
 ) -> Result<(), HttpHealthCheckError> {
     for expected in expected_body_contains {
-        if !body
-            .windows(expected.len())
-            .any(|window| window == expected.as_bytes())
+        if expected.is_empty()
+            || !body
+                .windows(expected.len())
+                .any(|window| window == expected.as_bytes())
         {
             return Err(HttpHealthCheckError::new(
                 HealthErrorKind::ReadError,

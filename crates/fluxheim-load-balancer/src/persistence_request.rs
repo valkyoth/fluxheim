@@ -75,13 +75,19 @@ pub(super) fn request_header_key(
     request: &impl LoadBalancerRequestView,
     name: &str,
 ) -> Option<Vec<u8>> {
-    let mut key = Vec::new();
+    let mut key = Vec::with_capacity(MAX_PERSISTENCE_KEY_BYTES);
     for bytes in request.header_values(name) {
-        key.extend_from_slice(&bytes.len().to_le_bytes());
-        key.extend_from_slice(bytes);
-        if key.len() > MAX_PERSISTENCE_KEY_BYTES {
+        if key
+            .len()
+            .saturating_add(std::mem::size_of::<usize>())
+            .saturating_add(bytes.len())
+            > MAX_PERSISTENCE_KEY_BYTES
+        {
+            sanitization::SecureSanitize::secure_sanitize(&mut key);
             return None;
         }
+        key.extend_from_slice(&bytes.len().to_le_bytes());
+        key.extend_from_slice(bytes);
     }
     (!key.is_empty()).then_some(key)
 }

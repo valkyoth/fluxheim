@@ -128,6 +128,11 @@ than assuming that separate route pools share counters or persistence entries.
 | Static compatible hash layout | `nginx-consistent-*-hash` (Ketama), `maglev-*-hash` | Static-ring restrictions apply; no discovery or runtime backend-set edits |
 | Latency-aware balancing | `least-time` | Prefer the lowest weighted response-header latency; unknown/stale eligible members are sampled first |
 
+Native consistent and bounded-load consistent selectors use weighted rendezvous
+scoring. Upgrading can remap existing keys. The nginx-compatible Ketama ring
+retains predictable CRC32 placement for interoperability. Do not rely on that
+placement to prevent callers choosing a particular backend.
+
 For a header key, change these fields in the pool:
 
 ```toml
@@ -197,6 +202,13 @@ reachability, not that an application or its database is ready.
 | `postgres` | PostgreSQL responds to the pre-authentication SSLRequest probe | [PostgreSQL monitor](../../examples/load-balancer-postgres-health.toml) |
 
 Database monitors do not log in, run application queries or prove schema health.
+The MySQL monitor reads the greeting without completing authentication.
+Repeated probes may count toward `max_connect_errors` and block the proxy
+host. Prefer a credentialed readiness command or a separate readiness endpoint
+when host blocking is enabled. Check the database host cache before restoring
+traffic. Exec probes should run in the foreground: cancellation stops the child
+and, on Unix, its process group, not descendants that detach from it.
+
 The Redis/MySQL/PostgreSQL monitors currently reject `upstream_tls = true`;
 their probes are not TLS-enabled database clients.
 They monitor a pool; they do not turn an HTTP proxy into a database proxy. Use
@@ -305,7 +317,7 @@ owns request framing and rejects that override.
 A timeout, malformed/incomplete response, failed health result, cancellation or
 server-requested closure discards the connection. Removed/retargeted members
 lose their cached connections; replacing the monitor configuration creates a
-separate pool, and shutdown closes the pool. Reusable exchanges have one
+separate pool, and shutdown closes the pool. Both fresh and reused exchanges have one
 `read_timeout_secs` deadline covering request write, response and trailers,
 rather than restarting that deadline for every body fragment.
 
@@ -323,8 +335,11 @@ separate from the active probe: a passing `/healthz` does not imply every reques
 works. Use [queue-passive.toml](../../examples/load-balancer/queue-passive.toml)
 as a starting point.
 
-With no explicit passive status list/ranges, all 5xx responses count as failures.
-Specify `failure_statuses` or `failure_status_ranges` to narrow this. The minimum
+Without explicit status lists/ranges, only 502, 503 and 504 count as passive
+HTTP failures. Transport errors count independently. To keep the old behavior
+set `failure_status_ranges = [{ start = 500, end = 599 }]` under
+`[proxy.load_balance.passive_health]`. A late success from before ejection
+does not cancel the cooldown. The minimum
 healthy-member setting affects selection during ejection; it is not a promise
 that the application always has that many healthy servers. In status, an `open`
 circuit means passive ejection, not a separate configurable circuit-breaker.
@@ -335,7 +350,8 @@ the ramp when otherwise no member is available.
 
 Queueing is disabled by default. Set **both** `max_waiting` and `timeout_ms` to
 positive values to wait briefly when no member can be selected. The queue is
-bounded per pool and retries selection at `retry_interval_ms`. It does not
+bounded per pool. Releasing a backend permit wakes one waiter. One waiter at a
+time also checks for health changes at `retry_interval_ms`. The queue does not
 reserve a backend permit while waiting, guarantee FIFO fairness, or replace
 application capacity planning. If admission/waiting fails, the first selection
 returns `all_down_status` (502 by default; the example uses 503).
@@ -475,7 +491,8 @@ ttl_secs = 300
 table_max_entries = 4096
 ```
 
-- `source-ip`: convenient, but many clients behind NAT can share one key.
+- `source-ip`: groups IPv6 clients by /64 and treats IPv4-mapped addresses
+  like IPv4. Clients behind NAT or on a shared prefix can share one key.
 - `header`: change mode to `"header"` and add `header = "x-session"`.
 - `cookie`: change mode to `"cookie"` and add `cookie = "session"`; the
   application must already provide the request cookie.
@@ -508,7 +525,9 @@ by the service user. Relative file paths are resolved from the configuration.
 periodically resolves configured service names. Set
 `upstream_dns_allow_private_backends = true` only when private application
 networks are intentional. Without a refresh interval, hostname resolution does
-not provide periodic DNS discovery.
+not provide periodic DNS discovery. A DNS refresh has a five-second deadline
+and accepts at most 256 answers across all names. Up to 16 resolver workers
+can run per process. A timed-out OS lookup retains its slot until it exits.
 
 **HTTP control plane:** [discovery-http.toml](../../examples/load-balancer/discovery-http.toml)
 polls a numeric-loopback test service. A real remote service must use HTTPS and
@@ -522,10 +541,11 @@ A bare array is also accepted. Send `Content-Type: application/json`; if a
 content type is supplied, it must be JSON-compatible. Responses are bounded to
 64 KiB, redirects are not followed, and fetches have a five-second timeout.
 Private backend addresses require the explicit allow-private flag. Protect any
-bearer-token file and use HTTPS for secrets. Do not publish this discovery API
+bearer-token file. Bearer authentication requires HTTPS even on loopback.
+Only anonymous numeric loopback endpoints can use HTTP. Do not publish this discovery API
 without authorization and independent control-plane protection.
 
-Discovered sets must have 2-64 distinct addresses. Invalid later refreshes keep
+File and HTTP feeds must have 2-64 distinct addresses. Invalid later refreshes keep
 the previous set; an unusable initial source cannot establish a working pool.
 Static parallel attributes (weights, aliases, tags, priorities, localities,
 caps and backup/drain/disabled lists) are incompatible with discovery. Maglev
@@ -556,15 +576,43 @@ than a transaction that stops all concurrent requests.
 Runtime weight overrides apply to round-robin, least-connections, least-sessions
 and least-time, not the hash/static-ring or power-of-two selectors. Runtime
 backend-set edits are for static mutable pools, not discovery or static-ring
-pools. They are not written back to the TOML file.
+pools. They are not written back to the TOML file. With active health enabled,
+new runtime members and discovered members (including the initial discovery)
+must pass the configured success threshold before receiving traffic. Statically
+configured members retain their startup behavior.
+
+To allow administrators to add or retarget members to private or loopback
+addresses, opt in only for pools where the control operator may select those
+destinations. This is separate from the DNS and HTTP discovery settings.
+
+```toml
+[proxy.load_balance]
+runtime_allow_private_backends = true
+```
+
+Runtime weights must be 1-1000. The sum of the larger of each configured
+weight and its override may not exceed 65535, so resetting an override fits.
 
 Optional `runtime_state_file = "/var/lib/fluxheim/load-balancer/app.json"` under
 the pool's `load_balance` table saves supported member overrides and persistence
 entries across restarts. It does **not** persist runtime backend-set edits or
-managed-cookie signing keys and does not replicate state between servers. Header
-and cookie persistence can write identifying values to disk: protect the file,
-its directory and backups accordingly. Provision the private directory before
-startup; do not use a shared writable temporary directory.
+managed-cookie signing keys and does not replicate state between servers.
+
+Provision a private directory before startup. For this example, Fluxheim
+creates `app.json.affinity-key` next to `app.json` when persistence is enabled.
+Protect and back up both files together. The key must remain confidential
+(0600 on Unix). Losing it starts affinity cold; an unreadable or malformed key
+prevents pool construction. Do not use shared writable temporary directories.
+
+Version 2 stores keyed digests, not raw IPs, cookies or headers. Version 1
+administrative overrides are imported, but old affinity rows are discarded.
+Retire legacy copies and backups containing raw values. Request-driven writes
+are coalesced at one-second intervals; a sudden stop can lose recent mappings.
+Only the 65,536 latest-expiring entries are considered for each checkpoint.
+Counts may briefly include expired entries while bounded cleanup catches up.
+Do not treat affinity as authentication. Fluxheim sanitizes its owned secret
+buffers; HTTP-library header copies and provider-owned key schedules have
+their own lifetimes and cannot be guaranteed to be wiped by Fluxheim.
 
 Pools with background health/discovery services impose process-upgrade reload
 constraints. Do not assume every pool edit is a live snapshot change. Use the

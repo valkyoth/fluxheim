@@ -124,6 +124,13 @@ fn runtime_backend_policy_rejects_oversized_persistent_override_table() {
         assert!(policy.set_runtime_backend_state(key, LoadBalancerRuntimeBackendState::Disabled));
     }
 
+    let extra = MAX_RUNTIME_BACKEND_POLICY_OVERRIDE_ENTRIES as u64;
+    assert!(policy.set_runtime_backend_state(extra, LoadBalancerRuntimeBackendState::ForcedDown));
+    assert!(!policy.set_runtime_backend_state(extra, LoadBalancerRuntimeBackendState::Disabled));
+    assert_eq!(
+        policy.runtime_backend_state(extra),
+        Some(LoadBalancerRuntimeBackendState::ForcedDown)
+    );
     assert!(!policy.set_runtime_backend_state(
         MAX_RUNTIME_BACKEND_POLICY_OVERRIDE_ENTRIES as u64,
         LoadBalancerRuntimeBackendState::Disabled

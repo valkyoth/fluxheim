@@ -153,6 +153,46 @@ fn runtime_state_file_restores_configured_balancer_state() {
     );
 }
 
+#[tokio::test]
+async fn affinity_burst_flushes_on_shutdown_without_plaintext() {
+    let dir = unique_temp_path("lb-burst");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = safe_child_path(&dir, "state.json");
+    let config = ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+        load_balance: LoadBalanceConfig {
+            runtime_state_file: Some(path.clone()),
+            persistence: LoadBalancePersistenceConfig {
+                enabled: true,
+                table_max_entries: 1024,
+                ttl_secs: 60,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let pool = UpstreamLoadBalancer::from_proxy_config(&config)
+        .unwrap()
+        .unwrap();
+    for i in 0..=255 {
+        pool.select(&request(), Some(Ipv4Addr::new(192, 0, 2, i).into()))
+            .unwrap();
+    }
+    pool.flush_after_shutdown().await;
+    let snapshot = super::state_file::load_runtime_state_file(&path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.version, 2);
+    let entries = snapshot.persistence.unwrap().entries;
+    assert_eq!(entries.len(), 256);
+    assert!(entries.iter().all(|row| row.key.len() == 32));
+    let restored = UpstreamLoadBalancer::from_proxy_config(&config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.runtime_stats().persistence.entry_count, 256);
+}
+
 #[test]
 fn runtime_state_file_ignores_invalid_state_without_poisoning_pool() {
     install_test_crypto_provider();
@@ -187,11 +227,11 @@ fn runtime_state_file_restore_is_all_or_nothing() {
     std::fs::create_dir_all(&dir).unwrap();
     let state_file = safe_child_path(&dir, "lb-state.json");
     let disabled_key = backend_key(&FluxBackend::new("127.0.0.1:3001").unwrap());
-    std::fs::write(
+    super::state_file::publish(
         &state_file,
         format!(
             r#"{{
-  "version": 1,
+  "version": 2,
   "runtime_overrides": {{
     "states": [
       {{
@@ -205,14 +245,17 @@ fn runtime_state_file_restore_is_all_or_nothing() {
   "persistence": {{
     "entries": [
       {{
-        "key": [],
+        "key": {zero_digest:?},
         "backend_key": {disabled_key},
-        "ttl_remaining_secs": 60
+        "ttl_remaining_secs": 0
       }}
     ]
   }}
-}}"#
-        ),
+}}"#,
+            zero_digest = [0; 32]
+        )
+        .as_bytes(),
+        true,
     )
     .unwrap();
     let config = ProxyConfig {

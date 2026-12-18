@@ -166,7 +166,8 @@ fn builds_round_robin_from_proxy_upstreams_file() {
     assert!(stats.discovery.refresh_enabled);
     assert_eq!(stats.discovery.update_frequency_secs, Some(5));
     assert_eq!(stats.discovery.success_count, 1);
-    assert!(balancer.select(&request(), None).is_some());
+    assert_eq!(stats.ready_backend_count, 0);
+    assert!(balancer.select(&request(), None).is_none());
 }
 
 #[test]
@@ -196,5 +197,6 @@ fn builds_round_robin_from_dns_refreshed_proxy_upstreams() {
     assert!(stats.discovery.refresh_enabled);
     assert_eq!(stats.discovery.update_frequency_secs, Some(2));
     assert_eq!(stats.discovery.success_count, 1);
-    assert!(balancer.select(&request(), None).is_some());
+    assert_eq!(stats.ready_backend_count, 0);
+    assert!(balancer.select(&request(), None).is_none());
 }

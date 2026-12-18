@@ -17,16 +17,19 @@ use super::selection_hash::fnv1a64_with_seed;
 #[derive(Debug)]
 pub struct LoadBalancedConnectionPermit {
     counter: Arc<AtomicUsize>,
+    available: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for LoadBalancedConnectionPermit {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::AcqRel);
+        self.available.notify_one();
     }
 }
 
 #[derive(Clone)]
 pub struct LoadBalancedUpstreamReporter {
+    selected_at: Instant,
     backend_key: u64,
     passive_health: Option<Arc<PassiveHealthState>>,
     slow_start: Option<Arc<SlowStartState>>,
@@ -42,6 +45,7 @@ impl LoadBalancedUpstreamReporter {
     ) -> Self {
         Self {
             backend_key,
+            selected_at: Instant::now(),
             passive_health,
             slow_start,
             latency,
@@ -63,7 +67,8 @@ impl LoadBalancedUpstreamReporter {
             };
         };
         let failed = passive_health.status_is_failure(status, latency);
-        let ejected_at = passive_health.record_status(self.backend_key, status, latency);
+        let ejected_at =
+            passive_health.record_status(self.backend_key, status, latency, self.selected_at);
         if let Some(restart_at) = ejected_at {
             self.reset_slow_start(restart_at);
         }
@@ -155,7 +160,7 @@ impl PassiveHealthState {
         {
             return true;
         }
-        state.ejected_until = None;
+        // Keep the expired deadline as a watermark for late completions.
         false
     }
 
@@ -193,11 +198,17 @@ impl PassiveHealthState {
             })
     }
 
-    fn record_status(&self, key: u64, status: u16, latency: Option<Duration>) -> Option<Instant> {
+    fn record_status(
+        &self,
+        key: u64,
+        status: u16,
+        latency: Option<Duration>,
+        selected_at: Instant,
+    ) -> Option<Instant> {
         if self.status_is_failure(status, latency) {
             self.record_failure(key)
         } else {
-            self.record_success(key);
+            self.record_success(key, selected_at);
             None
         }
     }
@@ -218,12 +229,18 @@ impl PassiveHealthState {
         None
     }
 
-    fn record_success(&self, key: u64) {
+    fn record_success(&self, key: u64, selected_at: Instant) {
         let mut backends = self
             .backends
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(state) = backends.get_mut(&key) {
+            if state
+                .ejected_until
+                .is_some_and(|until| selected_at <= until)
+            {
+                return;
+            }
             state.consecutive_failures = 0;
             state.ejected_until = None;
         }
@@ -248,7 +265,7 @@ impl PassiveHealthState {
 
     pub(super) fn failure_status(&self, status: u16) -> bool {
         if self.failure_statuses.is_empty() && self.failure_status_ranges.is_empty() {
-            return (500..=599).contains(&status);
+            return matches!(status, 502..=504);
         }
         self.failure_statuses.contains(&status)
             || self
@@ -344,6 +361,8 @@ impl SlowStartState {
 
 #[derive(Default)]
 pub(super) struct BackendConnectionCounters {
+    pub(super) available: Arc<tokio::sync::Notify>,
+    pub(super) retry_leader: tokio::sync::Mutex<()>,
     counters: Mutex<std::collections::HashMap<u64, Arc<AtomicUsize>>>,
 }
 
@@ -375,7 +394,12 @@ impl BackendConnectionCounters {
             let next = current.checked_add(1)?;
             match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
             {
-                Ok(_) => return Some(LoadBalancedConnectionPermit { counter }),
+                Ok(_) => {
+                    return Some(LoadBalancedConnectionPermit {
+                        counter,
+                        available: self.available.clone(),
+                    });
+                }
                 Err(observed) => current = observed,
             }
         }

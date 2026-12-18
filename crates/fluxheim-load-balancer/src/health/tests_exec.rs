@@ -119,3 +119,35 @@ async fn exec_health_check_runs_command_and_reports_status() {
     .unwrap();
     assert!(failure.check(&backend).await.is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_exec_probe_stops_child_and_descendant() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let leaked = dir.path().join("leaked");
+    let check = super::exec::FluxExecHealthCheck {
+        command: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "(sleep 1; echo child >> \"$2\") & echo ready > \"$1\"; wait; echo parent >> \"$2\""
+                .into(),
+            "probe".into(),
+            started.display().to_string(),
+            leaked.display().to_string(),
+        ]
+        .into(),
+        timeout: std::time::Duration::from_secs(10),
+        consecutive_failure: 1,
+        consecutive_success: 1,
+    };
+    let backend = Backend::new("127.0.0.1:8080").unwrap();
+    tokio::select! {
+        _=check.check(&backend)=>panic!("probe exited before cancellation"),
+        result=tokio::time::timeout(std::time::Duration::from_secs(2),async{
+            while !started.exists() {tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+        })=>result.unwrap(),
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(!leaked.exists());
+}

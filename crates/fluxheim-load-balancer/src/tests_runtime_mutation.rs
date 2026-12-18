@@ -116,6 +116,7 @@ fn runtime_backend_set_mutations_update_static_pool() {
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
         upstreams: vec!["127.0.0.1:3000".to_owned(), "127.0.0.1:3001".to_owned()],
         load_balance: LoadBalanceConfig {
+            runtime_allow_private_backends: true,
             max_iterations: 8,
             ..LoadBalanceConfig::default()
         },
@@ -280,6 +281,7 @@ fn runtime_backend_set_remove_clears_runtime_override_state() {
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
         upstreams: vec!["127.0.0.1:3000".to_owned(), "127.0.0.1:3001".to_owned()],
         load_balance: LoadBalanceConfig {
+            runtime_allow_private_backends: true,
             max_iterations: 8,
             ..LoadBalanceConfig::default()
         },
@@ -308,7 +310,55 @@ fn runtime_backend_set_remove_clears_runtime_override_state() {
     let stats = balancer.runtime_stats();
     assert_eq!(stats.runtime_overridden_backend_count, 0);
     assert_eq!(stats.runtime_forced_down_backend_count, 0);
-    assert_eq!(stats.primary_available_backend_count, 2);
+    // The new member has no override, but still awaits active health.
+    assert_eq!(stats.primary_available_backend_count, 1);
+}
+
+#[test]
+fn runtime_members_respect_private_and_weight_limits() {
+    let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    assert!(
+        balancer
+            .add_runtime_backend_member("169.254.169.254:80", 1)
+            .is_err()
+    );
+    assert!(
+        balancer
+            .update_runtime_backend_member("127.0.0.1:3001", Some("10.0.0.1:80"), None)
+            .is_err()
+    );
+    for w in [0, 1001, usize::MAX] {
+        assert!(
+            balancer
+                .set_runtime_backend_weight("127.0.0.1:3000", Some(w))
+                .is_err()
+        );
+    }
+    for port in 1..=65 {
+        balancer
+            .add_runtime_backend_member(&format!("8.8.8.8:{port}"), 1000)
+            .unwrap();
+    }
+    assert!(
+        balancer
+            .add_runtime_backend_member("8.8.8.8:66", 534)
+            .is_err()
+    );
+    assert!(
+        balancer
+            .set_runtime_backend_weight("127.0.0.1:3000", Some(535))
+            .is_err()
+    );
+    assert!(
+        balancer
+            .add_runtime_backend_member("8.8.8.8:66", 533)
+            .is_ok()
+    );
 }
 
 #[test]

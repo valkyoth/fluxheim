@@ -89,11 +89,15 @@ impl FluxHealthCheck for FluxHttpHealthCheck {
                 self.connection_timeout,
             )
             .await?;
-            if self.req.grpc {
-                execute_grpc_health_check(stream, &self.req, self.read_timeout).await?
-            } else {
-                execute_http1_health_check(stream, &self.req, self.read_timeout).await?
-            }
+            tokio::time::timeout(self.read_timeout, async {
+                if self.req.grpc {
+                    execute_grpc_health_check(stream, &self.req, self.read_timeout).await
+                } else {
+                    execute_http1_health_check(stream, &self.req, self.read_timeout).await
+                }
+            })
+            .await
+            .map_err(|_| failure("health response deadline exceeded"))??
         };
         validate_http_health_response(
             &response,

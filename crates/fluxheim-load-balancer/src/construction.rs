@@ -29,7 +29,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::RoundRobin(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::LeastConnections => {
                 let Some(inner) = configured_load_balancer(config, &backend_policy)? else {
@@ -39,7 +39,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::LeastConnections(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::LeastSessions => {
                 let Some(inner) = configured_load_balancer(config, &backend_policy)? else {
@@ -49,7 +49,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::LeastSessions(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::LeastTime => {
                 let Some(inner) = configured_load_balancer(config, &backend_policy)? else {
@@ -62,7 +62,7 @@ impl UpstreamLoadBalancer {
                     },
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::PowerOfTwo => {
                 let Some(inner) = configured_load_balancer(config, &backend_policy)? else {
@@ -72,7 +72,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::PowerOfTwo(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::SourceHash
             | LoadBalanceSelection::UriHash
@@ -85,7 +85,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::FnvHash(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::ConsistentSourceHash
             | LoadBalanceSelection::ConsistentUriHash
@@ -98,7 +98,7 @@ impl UpstreamLoadBalancer {
                     UpstreamLoadBalancerInner::ConsistentHash(Arc::new(inner)),
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::NginxConsistentSourceHash
             | LoadBalanceSelection::NginxConsistentUriHash
@@ -115,7 +115,7 @@ impl UpstreamLoadBalancer {
                     },
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::BoundedLoadConsistentSourceHash
             | LoadBalanceSelection::BoundedLoadConsistentUriHash
@@ -131,7 +131,7 @@ impl UpstreamLoadBalancer {
                     },
                     config,
                     backend_policy,
-                )))
+                )?))
             }
             LoadBalanceSelection::MaglevSourceHash
             | LoadBalanceSelection::MaglevUriHash
@@ -148,7 +148,7 @@ impl UpstreamLoadBalancer {
                     },
                     config,
                     backend_policy,
-                )))
+                )?))
             }
         }
     }

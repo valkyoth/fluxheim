@@ -3,11 +3,10 @@ ignore = [
 ]
 
 [database]
-path = "/tmp/fluxheim-cargo-audit-advisory-db"
 url = "https://github.com/RustSec/advisory-db.git"
 fetch = true
 stale = false
 
 [yanked]
-enabled = false
-update_index = false
+enabled = true
+update_index = true

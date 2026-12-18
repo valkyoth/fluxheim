@@ -48,8 +48,14 @@ pub(super) fn configured_load_balancer(
     } else if let Some(refresh_secs) = config.upstream_dns_refresh_secs {
         load_balancer.set_update_frequency(Some(Duration::from_secs(refresh_secs.clamp(1, 300))));
     }
-    initialize_membership(&load_balancer, config)?;
-    apply_disabled_backend_enablement(&load_balancer, config);
+    // Static members retain startup readiness. Discovered addresses, including
+    // the initial generation, must pass configured active checks first.
+    let dynamic = config.upstreams_file.is_some()
+        || config.upstreams_http_url.is_some()
+        || config.upstream_dns_refresh_secs.is_some();
+    if !dynamic {
+        initialize_membership(&load_balancer, config)?;
+    }
     if config.load_balance.health_check.enabled {
         let health_check = configured_health_check(config, backend_policy.health_weights())?;
         load_balancer.set_health_check(health_check);
@@ -58,6 +64,10 @@ pub(super) fn configured_load_balancer(
         )));
         load_balancer.set_parallel_health_check(config.load_balance.health_check.parallel);
     }
+    if dynamic {
+        initialize_membership(&load_balancer, config)?;
+    }
+    apply_disabled_backend_enablement(&load_balancer, config);
 
     Ok(Some(load_balancer))
 }
@@ -196,7 +206,7 @@ where
         inner,
     );
     let load_balancer =
-        UpstreamLoadBalancer::from_inner(wrap(inner_service.task()), config, backend_policy);
+        UpstreamLoadBalancer::from_inner(wrap(inner_service.task()), config, backend_policy)?;
     let service = UpstreamLoadBalancerService::new(inner_service, load_balancer.clone());
     Ok(Some((load_balancer, service)))
 }
@@ -224,7 +234,7 @@ pub(super) fn background_maglev_service_for(
         },
         config,
         backend_policy,
-    );
+    )?;
     let service = UpstreamLoadBalancerService::new(inner_service, load_balancer.clone());
     Ok(Some((load_balancer, service)))
 }

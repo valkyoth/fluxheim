@@ -117,7 +117,7 @@ fn run_process(
             key,
             message,
         )
-    });
+    })?;
     #[cfg(all(feature = "load-balancer", feature = "metrics"))]
     fluxheim_load_balancer::set_load_balancer_event_recorder(
         crate::metrics::record_load_balancer_event,

@@ -63,6 +63,8 @@ pub struct LoadBalanceConfig {
     #[serde(default)]
     pub runtime_state_file: Option<PathBuf>,
     #[serde(default)]
+    pub runtime_allow_private_backends: bool,
+    #[serde(default)]
     pub queue: LoadBalanceQueueConfig,
 }
 
@@ -81,6 +83,7 @@ pub struct LoadBalanceConfigFragment {
     retry: Option<LoadBalanceRetryConfigFragment>,
     persistence: Option<LoadBalancePersistenceConfigFragment>,
     runtime_state_file: Option<PathBuf>,
+    runtime_allow_private_backends: Option<bool>,
     queue: Option<LoadBalanceQueueConfigFragment>,
 }
 
@@ -109,6 +112,7 @@ impl Default for LoadBalanceConfig {
             retry: LoadBalanceRetryConfig::default(),
             persistence: LoadBalancePersistenceConfig::default(),
             runtime_state_file: None,
+            runtime_allow_private_backends: false,
             queue: LoadBalanceQueueConfig::default(),
         }
     }

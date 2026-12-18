@@ -53,7 +53,7 @@ Refresh failures preserve the last accepted set, not a newly supplied bad set.
 | `upstreams_file_refresh_secs` | `5` | 1-300 seconds |
 | `upstreams_http_url` | Omitted | HTTPS control-plane URL, or HTTP with a numeric loopback IP; no credentials, query or fragment |
 | `upstreams_http_refresh_secs` | `5` | 1-300 seconds |
-| `upstreams_http_bearer_token_file` | Omitted | Protected bearer-token file; bounded to 4096 bytes; use HTTPS when transmitting secrets |
+| `upstreams_http_bearer_token_file` | Omitted | Protected bearer-token file; bounded to 4096 bytes; HTTPS mandatory even on loopback |
 | `upstreams_http_allow_private_backends` | `false` | Permit private/loopback backend addresses returned by the feed, not permission to use a remote plaintext collector |
 | `upstream_dns_refresh_secs` | Omitted | 1-300 seconds enables periodic resolution of `upstreams` service names |
 | `upstream_dns_allow_private_backends` | `false` | Permit private/loopback discovered addresses; requires DNS refresh enabled |
@@ -79,6 +79,7 @@ These fields belong to `[proxy.load_balance]`:
 | `all_down_status` | `502` | HTTP 500-599 returned when first selection cannot obtain a member |
 | `bounded_load_factor_per_mille` | `1250` | 1000-10000; a nondefault value requires bounded-load consistent selection |
 | `runtime_state_file` | Omitted | Protected local state file; supported overrides/persistence only, not backend-set edits or managed-cookie signing keys |
+| `runtime_allow_private_backends` | `false` | Allow adding or retargeting runtime members to restricted addresses, including private and loopback IPs |
 
 | Canonical selector(s) | Aliases / requirements |
 | --- | --- |
@@ -166,7 +167,7 @@ Fields under `[proxy.load_balance.passive_health]`:
 | `failure_status_ranges` | `[]` | Up to 64 inclusive `{ start, end }` ranges in 500-599 |
 | `max_latency_ms` | `0` | 0-600000; 0 disables latency classification; completed native HTTP response-header wait at or above this threshold counts as a passive failure, subject to ejection/floor policy |
 
-Empty status lists/ranges classify all 5xx as failures. A custom list narrows
+Empty status lists/ranges classify 502, 503 and 504 as failures. A custom list replaces
 that set; transport failures remain relevant independently.
 
 Fields under `[proxy.load_balance.slow_start]`:
@@ -187,7 +188,7 @@ Fields under `[proxy.load_balance.queue]`:
 | --- | --- | --- |
 | `max_waiting` | `0` | Maximum waiting requests, 0-100000; 0 disables queueing |
 | `timeout_ms` | `0` | 0-60000; must be positive exactly when `max_waiting` is positive |
-| `retry_interval_ms` | `10` | 1-1000 milliseconds between selection attempts |
+| `retry_interval_ms` | `10` | 1-1000 ms between shared fallback attempts; released capacity wakes a waiter immediately |
 
 Example: `max_waiting = 32`, `timeout_ms = 200`, `retry_interval_ms = 10`.
 Queueing is local per pool, bounded, and does not hold a backend permit while
@@ -245,8 +246,9 @@ Fields under `[proxy.load_balance.persistence]`; see the
 Nondefault managed-cookie attributes are valid only in managed-cookie mode.
 These attributes do not make an application session authenticated. Local signing
 keys, entry tables and runtime overrides are not cluster-replicated. The optional
-runtime state file does not preserve cookie signing keys and can contain raw
-header/cookie persistence identifiers; treat it as private data.
+runtime state file does not preserve cookie signing keys. It stores keyed
+digests and uses a separate confidential `.affinity-key` file. See
+[pool operation and migration](../guides/load-balancer.md#operate-a-pool).
 
 ## Verification Boundary
 

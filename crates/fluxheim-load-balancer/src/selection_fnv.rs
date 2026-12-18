@@ -7,7 +7,7 @@ use super::selection::{
 };
 use super::selection_candidate::{SelectionContext, backend_candidate_allowed};
 use super::selection_hash::{fnv_route_secret, fnv1a64_with_seed};
-use super::selection_weight::weighted_backend_indices;
+use super::selection_weight::weighted_index;
 
 pub(super) fn select_fnv_hash(
     inner: &impl BackendContainer,
@@ -48,16 +48,12 @@ fn select_fnv_hash_with_backup_policy(
     if backends.is_empty() {
         return None;
     }
-    let weighted = weighted_backend_indices(&backends);
-    if weighted.is_empty() {
-        return None;
-    }
 
     let mut seen = std::collections::HashSet::new();
     let mut index = fnv1a64_with_seed(key, fnv_route_secret());
     for step in 0..max_iterations.max(1) {
         let candidate_index = if step == 0 {
-            weighted[index as usize % weighted.len()]
+            weighted_index(&backends, index as usize)?
         } else {
             index = fnv1a64_with_seed(&index.to_le_bytes(), fnv_route_secret());
             index as usize % backends.len()

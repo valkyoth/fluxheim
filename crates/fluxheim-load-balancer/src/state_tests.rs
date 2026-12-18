@@ -71,3 +71,19 @@ fn passive_latency_threshold_is_inclusive_and_zero_disables_it() {
     let state = PassiveHealthState::from_config(&config);
     assert!(!state.status_is_failure(200, Some(Duration::MAX)));
 }
+
+#[test]
+fn late_completion_does_not_cancel_ejection() {
+    let health =
+        super::PassiveHealthState::from_config(&fluxheim_config::LoadBalancePassiveHealthConfig {
+            consecutive_failure: 1,
+            ejection_secs: 60,
+            ..Default::default()
+        });
+    let selected = std::time::Instant::now();
+    assert!(!health.failure_status(500));
+    assert!(health.failure_status(503));
+    assert!(health.record_failure(1).is_some());
+    health.record_success(1, selected);
+    assert!(health.key_is_currently_ejected(1));
+}

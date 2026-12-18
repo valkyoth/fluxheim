@@ -6,6 +6,34 @@ use super::FluxHealthCheck;
 use super::tests_reuse_fixture::{Fixture, OK};
 
 #[tokio::test]
+async fn non_pooled_probes_share_one_response_deadline() {
+    use tokio::io::AsyncWriteExt;
+    for grpc in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let backend = super::Backend::new(&addr.to_string()).unwrap();
+        let mut check = super::tests_reuse_fixture::check(addr, grpc, false);
+        check.read_timeout = Duration::from_millis(100);
+        let slow = async {
+            let (mut client, _) = listener.accept().await.unwrap();
+            loop {
+                if client.write_all(&[0x41]).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            _=slow=>unreachable!(),
+            result=tokio::time::timeout(Duration::from_millis(600),check.check(&backend))=>{
+                assert!(result.unwrap().is_err());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn reuse_isolates_backends_even_with_the_same_readiness_port() {
     let fixture = Fixture::start(false).await;
     let mut check = fixture.check(false, true);

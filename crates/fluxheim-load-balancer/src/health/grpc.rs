@@ -25,7 +25,10 @@ pub(super) async fn execute_grpc_health_check(
     request: &HealthHttpRequest,
     read_timeout: Duration,
 ) -> FluxResult<(HealthHttpResponse, Vec<u8>)> {
-    let builder = h2::client::Builder::new();
+    let mut builder = h2::client::Builder::new();
+    builder
+        .max_header_list_size(super::http::HTTP_HEALTH_CHECK_MAX_HEADER_BYTES as u32)
+        .enable_push(false);
     let (mut client, connection) = tokio::time::timeout(read_timeout, builder.handshake(stream))
         .await
         .map_err(|_| {

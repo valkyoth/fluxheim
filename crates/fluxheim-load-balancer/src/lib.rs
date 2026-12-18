@@ -36,6 +36,7 @@ mod metrics;
 mod persistence;
 mod persistence_cookie;
 mod persistence_request;
+mod persistence_table;
 mod policy;
 mod policy_config;
 mod policy_runtime;
@@ -121,6 +122,9 @@ pub struct UpstreamLoadBalancer {
     health_check_protocol: Option<LoadBalanceHealthCheckProtocol>,
     runtime_state_file: Option<Arc<PathBuf>>,
     runtime_state_save_lock: Arc<std::sync::Mutex<()>>,
+    checkpoint: Arc<std::sync::Mutex<runtime_state::Checkpoint>>,
+    membership_lock: Arc<std::sync::Mutex<()>>,
+    runtime_allow_private_backends: bool,
     round_robin_cursor: Arc<AtomicUsize>,
     state_prune_counter: Arc<AtomicUsize>,
     counters: Arc<BackendConnectionCounters>,
@@ -149,7 +153,7 @@ impl UpstreamLoadBalancer {
             .persistence
             .as_ref()
             .and_then(|persistence| persistence.key(request, client_ip));
-        if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key.as_deref())
+        if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key.as_ref())
             && let Some(backend_key) = persistence.lookup(key)
         {
             let persisted = self
@@ -171,7 +175,7 @@ impl UpstreamLoadBalancer {
             return self.select_fresh(
                 request,
                 client_ip,
-                persistence_key.as_deref(),
+                persistence_key.as_ref(),
                 Some(LoadBalancerPersistenceOutcome::Fallback),
             );
         }
@@ -179,7 +183,7 @@ impl UpstreamLoadBalancer {
         self.select_fresh(
             request,
             client_ip,
-            persistence_key.as_deref(),
+            persistence_key.as_ref(),
             persistence_key
                 .as_ref()
                 .map(|_| LoadBalancerPersistenceOutcome::Miss),
@@ -190,14 +194,17 @@ impl UpstreamLoadBalancer {
         &self,
         request: &R,
         client_ip: Option<IpAddr>,
-        persistence_key: Option<&[u8]>,
+        persistence_key: Option<&persistence_table::Key>,
         persistence_outcome: Option<LoadBalancerPersistenceOutcome>,
     ) -> Option<SelectedUpstream>
     where
         R: LoadBalancerRequestView,
     {
         self.prune_stale_backend_state_periodically();
-        let key = self.key_source.request_key(request, client_ip);
+        let key = self
+            .key_source
+            .request_key(request, client_ip)
+            .map(sanitization::SecretVec::from_vec);
         let persistence_entry_counts = self
             .persistence
             .as_ref()
@@ -207,16 +214,22 @@ impl UpstreamLoadBalancer {
             .map_or_else(std::collections::HashMap::new, |persistence| {
                 persistence.runtime_counts().1
             });
-        let selected = self.inner.select(LoadBalancerSelectInputs {
-            key: key.as_deref(),
-            max_iterations: self.max_iterations,
-            passive_health: self.passive_health.as_deref(),
-            slow_start: self.slow_start.as_deref(),
-            counters: &self.counters,
-            backend_policy: &self.backend_policy,
-            persistence_entry_counts: &persistence_entry_counts,
-            round_robin_cursor: &self.round_robin_cursor,
-        })?;
+        let select = |key: Option<&[u8]>| {
+            self.inner.select(LoadBalancerSelectInputs {
+                key,
+                max_iterations: self.max_iterations,
+                passive_health: self.passive_health.as_deref(),
+                slow_start: self.slow_start.as_deref(),
+                counters: &self.counters,
+                backend_policy: &self.backend_policy,
+                persistence_entry_counts: &persistence_entry_counts,
+                round_robin_cursor: &self.round_robin_cursor,
+            })
+        };
+        let selected = match key {
+            Some(key) => key.with_secret(|bytes| select(Some(bytes))),
+            None => select(None),
+        }?;
         let selected = self.prepare_selected(selected, persistence_outcome)?;
         if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key) {
             persistence.record(key, backend_key(&selected.backend));
@@ -235,7 +248,7 @@ impl UpstreamLoadBalancer {
 
     fn fresh_selection_needs_persistence_counts(
         &self,
-        persistence_key: Option<&[u8]>,
+        persistence_key: Option<&persistence_table::Key>,
         persistence: &LoadBalancerPersistenceState,
     ) -> bool {
         self.selection == LoadBalanceSelection::LeastSessions
@@ -297,7 +310,7 @@ impl UpstreamLoadBalancer {
         inner: UpstreamLoadBalancerInner,
         config: &ProxyConfig,
         backend_policy: BackendSelectionPolicy,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let balancer =
             Self {
                 inner,
@@ -313,11 +326,14 @@ impl UpstreamLoadBalancer {
                 slow_start: config.load_balance.slow_start.enabled.then(|| {
                     Arc::new(SlowStartState::from_config(&config.load_balance.slow_start))
                 }),
-                persistence: config.load_balance.persistence.enabled.then(|| {
-                    Arc::new(LoadBalancerPersistenceState::from_config(
+                persistence: if config.load_balance.persistence.enabled {
+                    Some(Arc::new(LoadBalancerPersistenceState::with_storage(
                         &config.load_balance.persistence,
-                    ))
-                }),
+                        config.load_balance.runtime_state_file.as_deref(),
+                    )?))
+                } else {
+                    None
+                },
                 passive_health_policy: config.load_balance.passive_health.clone(),
                 slow_start_policy: config.load_balance.slow_start.clone(),
                 persistence_policy: config.load_balance.persistence.clone(),
@@ -330,6 +346,9 @@ impl UpstreamLoadBalancer {
                     .then_some(config.load_balance.health_check.protocol),
                 runtime_state_file: config.load_balance.runtime_state_file.clone().map(Arc::new),
                 runtime_state_save_lock: Arc::new(std::sync::Mutex::new(())),
+                checkpoint: Arc::default(),
+                membership_lock: Arc::default(),
+                runtime_allow_private_backends: config.load_balance.runtime_allow_private_backends,
                 round_robin_cursor: Arc::new(AtomicUsize::new(0)),
                 state_prune_counter: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::new(BackendConnectionCounters::default()),
@@ -343,7 +362,7 @@ impl UpstreamLoadBalancer {
                 )),
             };
         balancer.load_runtime_state_if_configured();
-        balancer
+        Ok(balancer)
     }
 
     fn prune_stale_backend_state_periodically(&self) {

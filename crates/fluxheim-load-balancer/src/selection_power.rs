@@ -9,7 +9,7 @@ use super::selection::{
 };
 use super::selection_candidate::{SelectionContext, backend_candidate_allowed};
 use super::selection_hash::random_u64;
-use super::selection_weight::weighted_backend_indices;
+use super::selection_weight::weighted_index;
 use super::state::{BackendConnectionCounters, PassiveHealthState, SlowStartState};
 
 pub(super) fn select_power_of_two(
@@ -75,13 +75,9 @@ fn select_weighted_random_candidate(
     if backends.is_empty() {
         return None;
     }
-    let weighted = weighted_backend_indices(&backends);
-    if weighted.is_empty() {
-        return None;
-    }
     let mut seen = std::collections::HashSet::new();
 
-    let weighted_candidate = &backends[weighted[random_u64() as usize % weighted.len()]];
+    let weighted_candidate = &backends[weighted_index(&backends, random_u64() as usize)?];
     if random_candidate_allowed(
         snapshot,
         weighted_candidate,

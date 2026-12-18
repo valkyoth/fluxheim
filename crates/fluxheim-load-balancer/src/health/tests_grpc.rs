@@ -172,6 +172,16 @@ async fn grpc_health_check_uses_native_h2_client() {
 
 #[tokio::test]
 async fn grpc_health_check_rejects_non_ok_trailer_status() {
+    assert!(!grpc_response_accepted("14", 1).await);
+}
+
+#[tokio::test]
+async fn fresh_grpc_probe_enforces_header_list_limit() {
+    assert!(grpc_response_accepted("0", 1).await);
+    assert!(!grpc_response_accepted("0", 8192).await);
+}
+
+async fn grpc_response_accepted(status: &'static str, padding: usize) -> bool {
     let (client, server) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
         let mut connection = h2::server::handshake(server).await.unwrap();
@@ -181,6 +191,7 @@ async fn grpc_health_check_rejects_non_ok_trailer_status() {
         let (_request, mut respond) = result.unwrap();
         let response = http::Response::builder()
             .status(200)
+            .header("x-padding", "a".repeat(padding))
             .header("content-type", "application/grpc")
             .body(())
             .unwrap();
@@ -188,7 +199,7 @@ async fn grpc_health_check_rejects_non_ok_trailer_status() {
         send.send_data(Bytes::from(grpc_frame(&[0x08, 0x01]).unwrap()), false)
             .unwrap();
         let mut trailers = HeaderMap::new();
-        trailers.insert("grpc-status", HeaderValue::from_static("14"));
+        trailers.insert("grpc-status", HeaderValue::from_static(status));
         send.send_trailers(trailers).unwrap();
         drive_h2_test_server_to_close(connection).await;
     });
@@ -204,8 +215,8 @@ async fn grpc_health_check_rejects_non_ok_trailer_status() {
     let result =
         super::execute_grpc_health_check(Box::new(client), &request, Duration::from_secs(1)).await;
 
-    assert!(result.is_err());
     server.await.unwrap();
+    result.is_ok()
 }
 
 async fn drive_h2_test_server_to_close<T>(mut connection: h2::server::Connection<T, Bytes>)

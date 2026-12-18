@@ -73,6 +73,16 @@ impl RuntimeBackendPolicyOverrides {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let target = match state {
+            LoadBalancerRuntimeBackendState::Drained => Some(&overrides.drain),
+            LoadBalancerRuntimeBackendState::Disabled => Some(&overrides.disabled),
+            LoadBalancerRuntimeBackendState::ForcedDown => Some(&overrides.forced_down),
+            LoadBalancerRuntimeBackendState::Normal
+            | LoadBalancerRuntimeBackendState::ManualResume => None,
+        };
+        if target.is_some_and(|set| !runtime_override_key_has_capacity(set, key)) {
+            return false;
+        }
         overrides.drain.remove(&key);
         overrides.disabled.remove(&key);
         overrides.forced_down.remove(&key);
@@ -83,25 +93,16 @@ impl RuntimeBackendPolicyOverrides {
                 true
             }
             LoadBalancerRuntimeBackendState::Drained => {
-                if !runtime_override_key_has_capacity(&overrides.drain, key) {
-                    return false;
-                }
                 overrides.drain.insert(key);
                 overrides.changed_at_unix_secs.insert(key, unix_secs());
                 true
             }
             LoadBalancerRuntimeBackendState::Disabled => {
-                if !runtime_override_key_has_capacity(&overrides.disabled, key) {
-                    return false;
-                }
                 overrides.disabled.insert(key);
                 overrides.changed_at_unix_secs.insert(key, unix_secs());
                 true
             }
             LoadBalancerRuntimeBackendState::ForcedDown => {
-                if !runtime_override_key_has_capacity(&overrides.forced_down, key) {
-                    return false;
-                }
                 overrides.forced_down.insert(key);
                 overrides.changed_at_unix_secs.insert(key, unix_secs());
                 true
@@ -115,6 +116,9 @@ impl RuntimeBackendPolicyOverrides {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(weight) = weight {
+            if !(1..=MAX_RUNTIME_BACKEND_WEIGHT).contains(&weight) {
+                return false;
+            }
             if !overrides.weights.contains_key(&key)
                 && overrides.weights.len() >= MAX_RUNTIME_BACKEND_POLICY_OVERRIDE_ENTRIES
             {

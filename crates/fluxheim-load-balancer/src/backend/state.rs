@@ -21,6 +21,16 @@ struct FluxBackendHealthInner {
 #[derive(Clone)]
 pub(super) struct FluxBackendHealth(Arc<Mutex<FluxBackendHealthInner>>);
 
+#[test]
+fn new_checked_member_must_pass_success_threshold() {
+    let member = FluxBackendHealth::new_member(true);
+    assert!(!member.ready());
+    assert!(!member.observe(true, 2));
+    assert!(member.observe(true, 2));
+    assert!(member.ready());
+    assert!(FluxBackendHealth::new_member(false).ready());
+}
+
 impl Default for FluxBackendHealth {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(FluxBackendHealthInner {
@@ -32,6 +42,12 @@ impl Default for FluxBackendHealth {
 }
 
 impl FluxBackendHealth {
+    pub(super) fn new_member(check_enabled: bool) -> Self {
+        let member = Self::default();
+        member.lock().healthy = !check_enabled;
+        member
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, FluxBackendHealthInner> {
         self.0.lock().unwrap_or_else(|_| {
             fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::BackendHealthPoisoned)

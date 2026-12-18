@@ -108,10 +108,12 @@ fn validate_proxy_upstreams_http_discovery(proxy: &ProxyConfig) -> Result<(), Co
             }
             if let Some(rest) = url.strip_prefix("http://") {
                 let authority = rest.split('/').next().unwrap_or_default();
-                if !http_authority_is_numeric_loopback(authority) {
+                if proxy.upstreams_http_bearer_token_file.is_some()
+                    || !http_authority_is_numeric_loopback(authority)
+                {
                     return Err(ConfigError::InvalidProxyUpstreamPolicy {
                         field: "proxy.upstreams_http_url",
-                        reason: "must use https:// unless the endpoint is numeric loopback http://",
+                        reason: "must use https:// unless the endpoint is numeric loopback http:// without a bearer token",
                     });
                 }
             }

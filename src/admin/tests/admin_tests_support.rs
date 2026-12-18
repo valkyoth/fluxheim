@@ -109,6 +109,10 @@ pub(super) fn load_balancer_admin_config() -> Config {
             proxy: ProxyConfig {
                 upstreams: vec!["127.0.0.1:3001".to_owned(), "127.0.0.1:3002".to_owned()],
                 upstream_aliases: vec!["app-a".to_owned(), "app-b".to_owned()],
+                load_balance: fluxheim_config::LoadBalanceConfig {
+                    runtime_allow_private_backends: true,
+                    ..Default::default()
+                },
                 ..ProxyConfig::default()
             },
             cache: CacheConfig::default(),

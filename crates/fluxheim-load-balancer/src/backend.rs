@@ -122,7 +122,10 @@ impl FluxLoadBalancerRuntime {
             let mut next_health = HashMap::with_capacity(new_backends.len());
             for backend in &new_backends {
                 let key = backend_key(backend);
-                let backend_health = old_health.get(&key).cloned().unwrap_or_default();
+                let backend_health = old_health
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| FluxBackendHealth::new_member(self.health_check.is_some()));
                 if let Some(enabled) = enablement.get(&key) {
                     backend_health.enable(*enabled);
                 }
@@ -247,7 +250,9 @@ impl FluxLoadBalancerRuntime {
         let mut next_backends = (*snapshot.backends).clone();
         next_backends.insert(backend);
         let mut next_health = (*snapshot.health).clone();
-        next_health.entry(key).or_default();
+        next_health
+            .entry(key)
+            .or_insert_with(|| FluxBackendHealth::new_member(self.health_check.is_some()));
         let backend_count = next_backends.len();
         self.publish_snapshot(FluxBackendSnapshot {
             backends: Arc::new(next_backends),
@@ -344,10 +349,10 @@ impl FluxLoadBalancerRuntime {
         let mut next_health = (*snapshot.health).clone();
         if current_key != updated_key {
             next_health.remove(&current_key);
-            next_health.entry(updated_key).or_default();
-        } else {
-            next_health.entry(updated_key).or_default();
         }
+        next_health
+            .entry(updated_key)
+            .or_insert_with(|| FluxBackendHealth::new_member(self.health_check.is_some()));
         let backend_count = next_backends.len();
         self.publish_snapshot(FluxBackendSnapshot {
             backends: Arc::new(next_backends),
@@ -373,7 +378,12 @@ impl FluxLoadBalancerRuntime {
             }
 
             if next_update <= now {
-                if let Err(error) = self.update().await {
+                let result = tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for_shutdown() => return,
+                    result = self.update() => result,
+                };
+                if let Err(error) = result {
                     log::warn!("load-balancer discovery update failed: {error}");
                 }
                 next_update = checked_next_wake(now, self.update_frequency.unwrap_or(NEVER));

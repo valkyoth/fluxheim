@@ -131,6 +131,15 @@ fn rejects_invalid_proxy_upstreams_http_discovery() {
     )
     .unwrap();
     plaintext_loopback.validate().unwrap();
+    let mut authenticated = plaintext_loopback;
+    authenticated.proxy.upstreams_http_bearer_token_file = Some("missing-token".into());
+    assert!(
+        authenticated
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("without a bearer token")
+    );
 
     let token_only: Config = toml::from_str(
         r#"

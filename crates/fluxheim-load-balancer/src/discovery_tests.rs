@@ -188,7 +188,23 @@ fn rejects_empty_or_control_character_http_discovery_bearer_token() {
 }
 
 #[test]
-fn fetches_http_discovery_with_json_accept_and_bearer_token() {
+fn rejects_special_discovery_destinations() {
+    for address in [
+        "64:ff9b::a00:1",
+        "64:ff9b:1::1",
+        "fec0::1",
+        "2001:2::1",
+        "3fff::1",
+        "192.88.99.1",
+    ] {
+        assert!(super::discovery_http::restricted_discovery_ip(
+            address.parse().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn fetches_anonymous_loopback_discovery_but_requires_https_for_tokens() {
     let root = unique_temp_path("lb-http-discovery-token");
     std::fs::create_dir_all(&root).unwrap();
     let token_path = safe_child_path(&root, "token.txt");
@@ -205,6 +221,20 @@ fn fetches_http_discovery_with_json_accept_and_bearer_token() {
         std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    let header = super::discovery_http::discovery_authorization_header(&token_path).unwrap();
+    assert!(header.is_sensitive());
+    assert_eq!(header, "Bearer secret-token");
+    for (url, token) in [
+        ("http://127.0.0.1:1/", Some(token_path.clone())),
+        ("http://discovery.test/", None),
+    ] {
+        assert_eq!(
+            fetch_proxy_upstreams_http(url, token, true)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = mpsc::channel();
@@ -234,12 +264,8 @@ fn fetches_http_discovery_with_json_accept_and_bearer_token() {
         stream.write_all(body).unwrap();
     });
 
-    let upstreams = fetch_proxy_upstreams_http(
-        &format!("http://{address}/v1/upstreams"),
-        Some(token_path),
-        true,
-    )
-    .unwrap();
+    let upstreams =
+        fetch_proxy_upstreams_http(&format!("http://{address}/v1/upstreams"), None, true).unwrap();
     handle.join().unwrap();
     let request = receiver.recv().unwrap();
 
@@ -248,5 +274,5 @@ fn fetches_http_discovery_with_json_accept_and_bearer_token() {
     assert!(request.contains("GET /v1/upstreams HTTP/1.1"));
     assert!(lower_request.contains("accept: application/json"));
     assert!(lower_request.contains("cache-control: no-store"));
-    assert!(lower_request.contains("authorization: bearer secret-token"));
+    assert!(!lower_request.contains("authorization:"));
 }

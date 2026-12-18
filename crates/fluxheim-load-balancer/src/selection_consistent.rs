@@ -17,29 +17,7 @@ pub(super) fn select_consistent_hash(
     inner: &impl BackendContainer,
     inputs: LoadBalancerSelectInputs<'_>,
 ) -> Option<SelectedUpstream> {
-    let snapshot = backend_container_snapshot(inner);
-    let context = SelectionContext {
-        passive_health: inputs.passive_health,
-        slow_start: inputs.slow_start,
-        counters: inputs.counters,
-        backend_policy: inputs.backend_policy,
-    };
-    for pass in selection_passes(inputs.backend_policy) {
-        if !priority_activation_satisfied(&snapshot, context, pass) {
-            continue;
-        }
-        if let Some(backend) = select_consistent_hash_with_backup_policy(
-            &snapshot,
-            inputs.key.unwrap_or_default(),
-            inputs.max_iterations,
-            context,
-            pass,
-            None,
-        ) {
-            return Some(SelectedUpstream::new(backend));
-        }
-    }
-    None
+    select_ranked(inner, inputs, None)
 }
 
 pub(super) fn select_nginx_consistent_hash(
@@ -81,6 +59,14 @@ pub(super) fn select_bounded_load_consistent(
     factor_per_mille: u16,
     inputs: LoadBalancerSelectInputs<'_>,
 ) -> Option<SelectedUpstream> {
+    select_ranked(inner, inputs, Some(factor_per_mille))
+}
+
+fn select_ranked(
+    inner: &impl BackendContainer,
+    inputs: LoadBalancerSelectInputs<'_>,
+    factor: Option<u16>,
+) -> Option<SelectedUpstream> {
     let snapshot = backend_container_snapshot(inner);
     let context = SelectionContext {
         passive_health: inputs.passive_health,
@@ -88,60 +74,36 @@ pub(super) fn select_bounded_load_consistent(
         counters: inputs.counters,
         backend_policy: inputs.backend_policy,
     };
+    let candidates = consistent_hash_candidates(
+        &snapshot,
+        inputs.key.unwrap_or_default(),
+        inputs.backend_policy,
+    );
     for pass in selection_passes(inputs.backend_policy) {
         if !priority_activation_satisfied(&snapshot, context, pass) {
             continue;
         }
-        if let Some(backend) = select_bounded_load_consistent_with_backup_policy(
-            &snapshot,
-            inputs.key.unwrap_or_default(),
-            inputs.max_iterations,
-            context,
-            pass,
-            factor_per_mille,
-        ) {
-            return Some(SelectedUpstream::new(backend));
+        let bound =
+            factor.and_then(|factor| bounded_load_snapshot(&snapshot, context, pass, factor));
+        // Retry unbounded only when the load ceiling excluded all candidates.
+        for limit in bound.iter().map(Some).chain(std::iter::once(None)) {
+            for (_, _, backend) in candidates.iter().take(inputs.max_iterations.max(1)) {
+                if backend_candidate_allowed(&snapshot, backend, context, pass)
+                    && limit.is_none_or(|bound| {
+                        bounded_load_permits(
+                            backend,
+                            context.counters,
+                            context.backend_policy,
+                            bound,
+                        )
+                    })
+                {
+                    return Some(SelectedUpstream::new(backend.clone()));
+                }
+            }
         }
     }
     None
-}
-
-fn select_bounded_load_consistent_with_backup_policy(
-    snapshot: &BackendContainerSnapshot,
-    key: &[u8],
-    max_iterations: usize,
-    context: SelectionContext<'_>,
-    pass: SelectionPass,
-    factor_per_mille: u16,
-) -> Option<Backend> {
-    let Some(bound) = bounded_load_snapshot(snapshot, context, pass, factor_per_mille) else {
-        return select_consistent_hash_with_backup_policy(
-            snapshot,
-            key,
-            max_iterations,
-            context,
-            pass,
-            None,
-        );
-    };
-    select_consistent_hash_with_backup_policy(
-        snapshot,
-        key,
-        max_iterations,
-        context,
-        pass,
-        Some(&bound),
-    )
-    .or_else(|| {
-        select_consistent_hash_with_backup_policy(
-            snapshot,
-            key,
-            max_iterations,
-            context,
-            pass,
-            None,
-        )
-    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,33 +153,12 @@ fn bounded_load_permits(
     left <= right
 }
 
-fn select_consistent_hash_with_backup_policy(
-    snapshot: &BackendContainerSnapshot,
-    key: &[u8],
-    max_iterations: usize,
-    context: SelectionContext<'_>,
-    pass: SelectionPass,
-    bound: Option<&BoundedLoadSnapshot>,
-) -> Option<Backend> {
-    let candidates = consistent_hash_candidates(snapshot, key, context.backend_policy);
-    let limit = max_iterations.max(1).min(candidates.len());
-    candidates
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, backend)| backend)
-        .find(|backend| {
-            backend_candidate_allowed(snapshot, backend, context, pass)
-                && bound.is_none_or(|bound| {
-                    bounded_load_permits(backend, context.counters, context.backend_policy, bound)
-                })
-        })
-}
-
 fn consistent_hash_candidates(
     snapshot: &BackendContainerSnapshot,
     key: &[u8],
     backend_policy: &BackendSelectionPolicy,
-) -> Vec<(u64, u64, Backend)> {
+) -> Vec<(f64, u64, Backend)> {
+    let key = fnv1a64_with_seed(key, consistent_route_secret());
     let mut candidates: Vec<_> = snapshot
         .backends()
         .iter()
@@ -231,17 +172,31 @@ fn consistent_hash_candidates(
             )
         })
         .collect();
-    candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    candidates.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+    });
     candidates
 }
 
-fn consistent_backend_score(key: &[u8], backend_key: u64, weight: usize) -> u64 {
-    let mut best = 0u64;
-    for replica in 0..weight.max(1) {
-        let mut hash = fnv1a64_with_seed(key, consistent_route_secret());
-        hash = fnv1a64_with_seed(&backend_key.to_le_bytes(), hash);
-        hash = fnv1a64_with_seed(&(replica as u64).to_le_bytes(), hash);
-        best = best.max(hash);
-    }
-    best
+fn consistent_backend_score(key: u64, backend_key: u64, weight: usize) -> f64 {
+    // Weighted rendezvous: one exponential sample per backend, independent
+    // of weight. SplitMix64 finalization and a midpoint keep U strictly in (0,1).
+    let mut hash = key ^ backend_key;
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
+    let u = ((hash >> 12) as f64 + 0.5) / (1_u64 << 52) as f64;
+    weight.max(1) as f64 / -u.ln()
+}
+
+#[test]
+fn rendezvous_scores_are_finite_and_proportional() {
+    assert!(consistent_backend_score(0, 0, 1000).is_finite());
+    let wins = (0..10000)
+        .filter(|&key| consistent_backend_score(key, 1, 3) > consistent_backend_score(key, 2, 1))
+        .count();
+    assert!((7200..7800).contains(&wins));
 }

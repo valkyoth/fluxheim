@@ -64,6 +64,10 @@ impl UpstreamLoadBalancer {
         let queued_at = Instant::now();
         let deadline = queued_at + Duration::from_millis(self.queue_policy.timeout_ms);
         loop {
+            // Register before checking capacity to avoid losing releases.
+            let available = self.counters.available.notified();
+            tokio::pin!(available);
+            available.as_mut().enable();
             if let Some(selected) = self.select(request, client_ip) {
                 return LoadBalancerSelectionResult {
                     selected: Some(selected),
@@ -71,18 +75,29 @@ impl UpstreamLoadBalancer {
                     queue_wait: Some(queued_at.elapsed()),
                 };
             }
-            let now = Instant::now();
-            if now >= deadline {
+            // Only one waiter per pool polls for changes without a permit
+            // release (e.g. active-health recovery). Cancellation hands off.
+            let retry = async {
+                let _leader = self.counters.retry_leader.lock().await;
+                tokio::time::sleep(Duration::from_millis(
+                    self.queue_policy.retry_interval_ms.max(1),
+                ))
+                .await;
+            };
+            let wake = async {
+                tokio::select! { _ = available => (), _ = retry => () }
+            };
+            if tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), wake)
+                .await
+                .is_err()
+                || Instant::now() >= deadline
+            {
                 return LoadBalancerSelectionResult {
                     selected: None,
                     queue_outcome: Some(LoadBalancerQueueOutcome::Timeout),
                     queue_wait: Some(queued_at.elapsed()),
                 };
             }
-            let sleep_for = deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(self.queue_policy.retry_interval_ms));
-            tokio::time::sleep(sleep_for).await;
         }
     }
 

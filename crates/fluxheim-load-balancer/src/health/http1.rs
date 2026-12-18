@@ -76,7 +76,8 @@ async fn read_http1_response_header(
             )
             .into_flux());
         }
-        let read = tokio::time::timeout(read_timeout, stream.read(&mut chunk))
+        let remaining = (HTTP_HEALTH_CHECK_MAX_HEADER_BYTES - buffer.len()).min(chunk.len());
+        let read = tokio::time::timeout(read_timeout, stream.read(&mut chunk[..remaining]))
             .await
             .map_err(|_| {
                 FluxError::timeout(
@@ -98,6 +99,34 @@ async fn read_http1_response_header(
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+#[tokio::test]
+async fn strict_health_response_framing() {
+    assert!(super::http::validate_http_health_response_body(b"ok", &[String::new()]).is_err());
+    assert!(parse_http1_response_header(b"HTTP/1.1 200 OK\r\nFoo : x").is_err());
+    let mut stream: BoxedHealthIo = Box::new(tokio::io::empty());
+    assert!(
+        read_http1_chunked_body(
+            &mut stream,
+            b"+1\r\nx\r\n0\r\n\r\n".to_vec(),
+            Duration::from_secs(1)
+        )
+        .await
+        .is_err()
+    );
+    for extra in [0, 1] {
+        let mut bytes = b"HTTP/1.1 200 OK\r\nFoo: ".to_vec();
+        bytes.resize(HTTP_HEALTH_CHECK_MAX_HEADER_BYTES - 4 + extra, b'x');
+        bytes.extend_from_slice(b"\r\n\r\n");
+        let mut stream: BoxedHealthIo = Box::new(std::io::Cursor::new(bytes));
+        assert_eq!(
+            read_http1_response_header(&mut stream, Duration::from_secs(1))
+                .await
+                .is_ok(),
+            extra == 0
+        );
+    }
 }
 
 fn parse_http1_response_header(header_block: &[u8]) -> FluxResult<HealthHttpResponse> {
@@ -147,7 +176,7 @@ fn parse_http1_response_header(header_block: &[u8]) -> FluxResult<HealthHttpResp
             )
             .into_flux());
         };
-        let name = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|error| {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
             FluxError::io(
                 "parse HTTP health check response header",
                 io::Error::new(io::ErrorKind::InvalidData, error),
@@ -265,7 +294,12 @@ async fn read_http1_chunked_body(
                 io::Error::new(io::ErrorKind::InvalidData, error),
             )
         })?;
-        let size_text = size_line.split(';').next().unwrap_or_default().trim();
+        let size_text = size_line.split(';').next().unwrap_or_default();
+        if !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(FluxError::InvalidInput(
+                "invalid health response chunk size",
+            ));
+        }
         let size = usize::from_str_radix(size_text, 16).map_err(|error| {
             FluxError::io(
                 "parse HTTP health check chunk size",

@@ -10,6 +10,44 @@ use super::{
 };
 
 impl UpstreamLoadBalancer {
+    fn validate_member_change(
+        &self,
+        previous: Option<u64>,
+        member: &super::Backend,
+        weight: Option<usize>,
+    ) -> io::Result<()> {
+        let key = backend_key(member);
+        if previous != Some(key)
+            && !self.runtime_allow_private_backends
+            && super::discovery_http::restricted_discovery_ip(member.addr.ip())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "restricted address requires runtime_allow_private_backends",
+            ));
+        }
+        let mut total = member.weight.max(weight.unwrap_or_default());
+        for other in self.inner.backends() {
+            if Some(backend_key(&other)) != previous {
+                // Reserve the larger value so resetting an override always fits.
+                let current = self
+                    .backend_policy
+                    .runtime_backend_weight(backend_key(&other))
+                    .unwrap_or_default();
+                total = total.saturating_add(other.weight.max(current));
+            }
+        }
+        if total > u16::MAX as usize
+            || weight.is_some_and(|w| !(1..=super::MAX_RUNTIME_BACKEND_WEIGHT).contains(&w))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid member weight or total weight exceeds 65535",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set_runtime_backend_state(
         &self,
         member: &str,
@@ -52,6 +90,10 @@ impl UpstreamLoadBalancer {
         member: &str,
         weight: Option<usize>,
     ) -> io::Result<LoadBalancerRuntimeBackendWeightMutation> {
+        let _membership = self
+            .membership_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !self.selection.supports_runtime_weight_override() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -62,6 +104,7 @@ impl UpstreamLoadBalancer {
             .inner
             .backend_by_member(member, &self.backend_aliases)?;
         let key = backend_key(&backend);
+        self.validate_member_change(Some(key), &backend, weight)?;
         if !self.backend_policy.set_runtime_backend_weight(key, weight) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -89,9 +132,14 @@ impl UpstreamLoadBalancer {
         member: &str,
         weight: usize,
     ) -> io::Result<LoadBalancerRuntimeBackendSetMutation> {
+        let _membership = self
+            .membership_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.validate_runtime_backend_set_mutation()?;
         let backend = runtime_backend_from_member(member, weight)?;
         let key = backend_key(&backend);
+        self.validate_member_change(None, &backend, None)?;
         let backend_count = self.inner.add_runtime_backend(backend.clone())?;
         self.save_runtime_state_if_configured_in_background("member_add");
         Ok(LoadBalancerRuntimeBackendSetMutation {
@@ -115,6 +163,10 @@ impl UpstreamLoadBalancer {
         &self,
         member: &str,
     ) -> io::Result<LoadBalancerRuntimeBackendSetMutation> {
+        let _membership = self
+            .membership_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.validate_runtime_backend_set_mutation()?;
         let backend = self
             .inner
@@ -162,6 +214,10 @@ impl UpstreamLoadBalancer {
         updated_member: Option<&str>,
         weight: Option<usize>,
     ) -> io::Result<LoadBalancerRuntimeBackendSetMutation> {
+        let _membership = self
+            .membership_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.validate_runtime_backend_set_mutation()?;
         let current = self
             .inner
@@ -197,6 +253,11 @@ impl UpstreamLoadBalancer {
         }
         let updated = runtime_backend_from_member(&updated_authority, updated_weight)?;
         let updated_key = backend_key(&updated);
+        self.validate_member_change(
+            Some(current_key),
+            &updated,
+            self.backend_policy.runtime_backend_weight(updated_key),
+        )?;
         let backend_count = self
             .inner
             .update_runtime_backend(&current, updated.clone())?;
