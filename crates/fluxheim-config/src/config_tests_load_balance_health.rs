@@ -69,6 +69,7 @@ fn health_check_port_override_keeps_protocol_and_range_validation() {
             protocol,
             ..LoadBalanceHealthCheckConfig::default()
         };
+        config.mysql_allow_unauthenticated_probe = protocol == Protocol::Mysql;
         if protocol == Protocol::Exec {
             let command = std::env::current_exe()
                 .unwrap()

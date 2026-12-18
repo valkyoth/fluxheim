@@ -38,6 +38,16 @@ impl LoadBalanceHealthCheckConfig {
         }
         self.validate_exec()?;
         self.validate_protocol_probe()?;
+        if (self.protocol == LoadBalanceHealthCheckProtocol::Mysql
+            && self.enabled
+            && !self.mysql_allow_unauthenticated_probe)
+            || (self.protocol != LoadBalanceHealthCheckProtocol::Mysql
+                && self.mysql_allow_unauthenticated_probe)
+        {
+            return Err(ConfigError::InvalidLoadBalanceHealthCheck {
+                field: "proxy.load_balance.health_check.mysql_allow_unauthenticated_probe",
+            });
+        }
         if self.reuse_connection && self.protocol == LoadBalanceHealthCheckProtocol::Tcp {
             return Err(ConfigError::InvalidLoadBalanceHealthCheck {
                 field: "proxy.load_balance.health_check.reuse_connection",
@@ -216,6 +226,40 @@ impl LoadBalanceHealthCheckConfig {
         Ok(())
     }
 
+    /// Open the exact configured executable without following links. Used by
+    /// server validation, pool construction and the last check before spawn.
+    pub fn open_probe_executable(command: &str) -> std::io::Result<std::fs::File> {
+        let path = Path::new(command);
+        if !valid_health_check_exec_command(command) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let file = crate::fs_trust::open_regular_file(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let stat = file.metadata()?;
+            if stat.mode() & 0o111 == 0
+                || stat.mode() & 0o6000 != 0
+                || stat.nlink() != 1
+                || path.canonicalize()?.as_os_str() != path.as_os_str()
+            {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn validate_exec_path(&self) -> Result<(), ConfigError> {
+        if self.enabled && self.protocol == LoadBalanceHealthCheckProtocol::Exec {
+            let error = || ConfigError::InvalidLoadBalanceHealthCheck {
+                field: "proxy.load_balance.health_check.exec_command",
+            };
+            Self::open_probe_executable(self.exec_command.as_deref().ok_or_else(error)?)
+                .map_err(|_| error())?;
+        }
+        Ok(())
+    }
+
     fn validate_exec(&self) -> Result<(), ConfigError> {
         if self.protocol != LoadBalanceHealthCheckProtocol::Exec {
             if self.exec_command.is_some()
@@ -387,6 +431,18 @@ fn valid_health_check_json_path(path: &str) -> bool {
 
 fn valid_health_check_exec_command(command: &str) -> bool {
     let path = Path::new(command);
+    #[cfg(windows)]
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        || !matches!(path.components().next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_)))
+        || path.components().any(
+            |entry| matches!(entry,Component::Normal(name) if name.to_string_lossy().contains(':')),
+        )
+    {
+        return false;
+    }
     !command.is_empty()
         && command.len() <= LB_HEALTH_CHECK_MAX_EXEC_COMMAND_BYTES
         && path.is_absolute()

@@ -99,6 +99,13 @@ impl LoadBalanceConfig {
                 reason: "least-sessions selection requires proxy.load_balance.persistence.enabled = true",
             });
         }
+        if self.selection == LoadBalanceSelection::LeastSessions
+            && self.persistence.mode == crate::LoadBalancePersistenceMode::ManagedCookie
+        {
+            return Err(ConfigError::InvalidLoadBalanceSelection {
+                reason: "least-sessions requires table-backed persistence; use source-ip, header or cookie",
+            });
+        }
         if !(500..=599).contains(&self.all_down_status) {
             return Err(ConfigError::InvalidLoadBalanceSelection {
                 reason: "proxy.load_balance.all_down_status must be an HTTP 5xx status",
@@ -139,4 +146,18 @@ impl LoadBalanceConfig {
         self.queue.validate()?;
         Ok(())
     }
+}
+
+#[test]
+fn least_sessions_needs_table_backed_affinity() {
+    let mut config = LoadBalanceConfig {
+        selection: LoadBalanceSelection::LeastSessions,
+        ..Default::default()
+    };
+    config.persistence.enabled = true;
+    config.persistence.mode = crate::LoadBalancePersistenceMode::ManagedCookie;
+    config.persistence.cookie = Some("sid".into());
+    assert!(
+        matches!(config.validate(),Err(ConfigError::InvalidLoadBalanceSelection{reason}) if reason.contains("table-backed"))
+    );
 }

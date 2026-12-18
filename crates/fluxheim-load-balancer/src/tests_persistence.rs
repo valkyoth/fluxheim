@@ -72,6 +72,23 @@ fn persistence_keys_reject_oversized_header_and_cookie_values() {
 }
 
 #[test]
+fn managed_cookie_rejects_least_sessions_at_pool_construction() {
+    install_test_crypto_provider();
+    let mut config = ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".to_owned(), "127.0.0.1:3001".to_owned()],
+        ..ProxyConfig::default()
+    };
+    config.load_balance.selection = fluxheim_config::LoadBalanceSelection::LeastSessions;
+    config.load_balance.persistence.enabled = true;
+    config.load_balance.persistence.mode = LoadBalancePersistenceMode::ManagedCookie;
+    config.load_balance.persistence.cookie = Some("sid".to_owned());
+    assert!(matches!(
+        UpstreamLoadBalancer::from_proxy_config(&config),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
 fn managed_cookie_persistence_reuses_selected_backend() {
     install_test_crypto_provider();
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
@@ -107,7 +124,7 @@ fn managed_cookie_persistence_reuses_selected_backend() {
     assert!(cookie.contains("; Secure"));
     assert!(cookie.contains("; SameSite=Strict"));
     let first_backend = backend_key(&first.backend);
-    assert_eq!(balancer.runtime_stats().persistence.entry_count, 1);
+    assert_eq!(balancer.runtime_stats().persistence.entry_count, 0);
 
     let cookie_value = cookie
         .strip_prefix("fluxheim_lb=")
@@ -124,7 +141,7 @@ fn managed_cookie_persistence_reuses_selected_backend() {
         Some(LoadBalancerPersistenceOutcome::Hit)
     );
     assert!(second.managed_affinity_cookie().is_none());
-    assert_eq!(balancer.runtime_stats().persistence.entry_count, 1);
+    assert_eq!(balancer.runtime_stats().persistence.entry_count, 0);
 
     let third = balancer.select(&persisted_request, None).unwrap();
     assert_eq!(backend_key(&third.backend), first_backend);
@@ -142,10 +159,27 @@ fn managed_cookie_persistence_reuses_selected_backend() {
         Some(LoadBalancerPersistenceOutcome::Hit)
     );
     assert_eq!(backend_key(&returning.backend), first_backend);
+    balancer
+        .set_runtime_backend_state(
+            &returning.backend.addr.to_string(),
+            LoadBalancerRuntimeBackendState::Disabled,
+        )
+        .unwrap();
+    let fallback = balancer.select(&persisted_request, None).unwrap();
+    assert_eq!(
+        fallback.persistence_outcome(),
+        Some(LoadBalancerPersistenceOutcome::Fallback)
+    );
+    assert_ne!(backend_key(&fallback.backend), first_backend);
+    assert!(fallback.managed_affinity_cookie().is_some());
+    balancer.clear_persistence();
+    let cleared = balancer.select(&persisted_request, None).unwrap();
+    assert_eq!(cleared.persistence_outcome(), None);
+    assert!(cleared.managed_affinity_cookie().is_some());
 }
 
 #[test]
-fn managed_cookie_missing_cookie_respects_persistence_table_bound() {
+fn managed_cookie_churn_never_populates_the_table() {
     install_test_crypto_provider();
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
         upstreams: vec!["127.0.0.1:3000".to_owned(), "127.0.0.1:3001".to_owned()],
@@ -172,14 +206,14 @@ fn managed_cookie_missing_cookie_respects_persistence_table_bound() {
     }
 
     let stats = balancer.runtime_stats();
-    assert_eq!(stats.persistence.entry_count, 4);
+    assert_eq!(stats.persistence.entry_count, 0);
     assert!(
         stats
             .backends
             .iter()
             .map(|backend| backend.persistence_entry_count)
             .sum::<usize>()
-            <= 4
+            == 0
     );
 }
 

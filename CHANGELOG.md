@@ -11,6 +11,12 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- [Load balancer migration](docs/guides/load-balancer.md): use authenticated
+  MySQL readiness checks or explicitly enable the unauthenticated greeting
+  probe. Exec checks require trusted executable paths. NGINX Ketama pools
+  allow a combined weight of 6,250. Managed affinity cookies are stateless;
+  old cookies are reissued. Use `least-connections` instead of
+  `least-sessions` with managed cookies.
 - Add [optional GeoIP observability](docs/guides/geoip-observability.md):
   request and denial maps, country trends, selected ASN groups, database
   health and separate log and trace switches. No geographic export by default.

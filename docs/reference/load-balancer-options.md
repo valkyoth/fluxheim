@@ -23,7 +23,7 @@ instead and is not a multi-member load balancer.
 | Field | Default | Meaning and constraints |
 | --- | --- | --- |
 | `upstreams` | `[]` | Backend authorities, e.g. `["127.0.0.1:9001", "127.0.0.1:9002"]`; no URL scheme; do not combine with `upstream`, file or HTTP discovery |
-| `upstream_weights` | `[]` (weight 1 each) | One integer per member, each 1-1000, total at most 65535 |
+| `upstream_weights` | `[]` (weight 1 each) | One integer per member, each 1-1000, total at most 6250 for Ketama or 65535 otherwise |
 | `upstream_priority_groups` | `[]` | One integer 0-1000 per member; higher groups preferred |
 | `upstream_priority_group_min_active` | `1` | Required active-member threshold before lower groups participate; at least 1, no more than member count; nondefault requires groups |
 | `upstream_localities` | `[]` | One locality token per member |
@@ -79,14 +79,14 @@ These fields belong to `[proxy.load_balance]`:
 | `all_down_status` | `502` | HTTP 500-599 returned when first selection cannot obtain a member |
 | `bounded_load_factor_per_mille` | `1250` | 1000-10000; a nondefault value requires bounded-load consistent selection |
 | `runtime_state_file` | Omitted | Protected local state file; supported overrides/persistence only, not backend-set edits or managed-cookie signing keys |
-| `checkpoint_secs` | `30` | 5-3600 seconds to batch affinity changes when a state file is configured; admin changes wake the writer early |
+| `checkpoint_secs` | `30` | 5-3600 seconds to batch affinity writes. A crash can lose this interval plus in-progress writes. Admin changes wake the writer early. |
 | `runtime_allow_private_backends` | `false` | Allow adding or retargeting runtime members to restricted addresses, including private and loopback IPs |
 
 | Canonical selector(s) | Aliases / requirements |
 | --- | --- |
 | `round-robin` | Weighted eligible-member rotation |
 | `least-connections` | `weighted-least-connections`, `ratio-least-connections` |
-| `least-sessions` | `least-session`; requires persistence enabled |
+| `least-sessions` | `least-session`; requires table-backed persistence, not managed cookies |
 | `least-time` | Weighted EWMA of completed native HTTP response-header wait; eligible unknown/stale members are resampled after 30 seconds without a sample |
 | `power-of-two` | `power-of-two-choices`, `two-choice`, `weighted-two-choice`, `weighted-random-two-choice` |
 | `source-hash`, `uri-hash`, `header-hash`, `cookie-hash` | Header/cookie variants require the respective key name |
@@ -113,6 +113,7 @@ rather than relying on them to be ignored.
 | --- | --- | --- |
 | `enabled` | `true` | Run background health checks |
 | `protocol` | `"tcp"` | `tcp`, `http`, `grpc`, `exec`, `redis`, `mysql`, `postgres` |
+| `mysql_allow_unauthenticated_probe` | `false` | Required for enabled MySQL greeting checks only. Prefer [authenticated readiness](../guides/load-balancer.md#authenticated-mysql-readiness). |
 | `interval_secs` | `1` | Positive interval between check rounds |
 | `consecutive_success` | `1` | Positive successful-probe threshold |
 | `consecutive_failure` | `1` | Positive failed-probe threshold |
@@ -236,7 +237,7 @@ Fields under `[proxy.load_balance.persistence]`; see the
 | `header` | Omitted | Required valid header name for `header` mode only |
 | `cookie` | Omitted | Required valid cookie-name token for `cookie`/`managed-cookie` only |
 | `ttl_secs` | `300` | 1-86400; local entry lifetime |
-| `table_max_entries` | `65536` | 1-1000000; bounded local table capacity |
+| `table_max_entries` | `65536` | 1-1000000; bounded local table capacity. Managed cookies use no rows. |
 | `managed_cookie_domain` | Omitted (host-only) | Optional nonempty ASCII domain up to 253 bytes; no controls, `;` or `,` |
 | `managed_cookie_path` | Omitted (`"/"`) | Absolute ASCII cookie path up to 256 bytes; no controls, `;` or `,` |
 | `managed_cookie_secure` | `true` | Browser sends cookie only over secure transport |

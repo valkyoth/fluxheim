@@ -138,6 +138,7 @@ async fn mysql_health_check_accepts_protocol_handshake() {
         load_balance: LoadBalanceConfig {
             health_check: LoadBalanceHealthCheckConfig {
                 protocol: LoadBalanceHealthCheckProtocol::Mysql,
+                mysql_allow_unauthenticated_probe: true,
                 consecutive_success: 2,
                 consecutive_failure: 4,
                 connect_timeout_secs: Some(2),
@@ -213,4 +214,16 @@ fn validates_postgres_health_check_response() {
     assert!(validate_postgres_health_response(b'N').is_ok());
     assert!(validate_postgres_health_response(b'E').is_err());
     assert!(validate_postgres_health_response(0).is_err());
+}
+
+#[test]
+fn direct_mysql_constructor_requires_explicit_opt_in() {
+    let mut proxy = ProxyConfig::default();
+    proxy.load_balance.health_check.protocol = LoadBalanceHealthCheckProtocol::Mysql;
+    assert!(configured_mysql_health_check(&proxy).is_err());
+    proxy
+        .load_balance
+        .health_check
+        .mysql_allow_unauthenticated_probe = true;
+    assert!(configured_mysql_health_check(&proxy).is_ok());
 }

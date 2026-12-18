@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use fluxheim_config::{LoadBalancePersistenceConfig, LoadBalancePersistenceMode};
 
 pub(super) use super::persistence_cookie::ManagedAffinityCookie;
-use super::persistence_cookie::{
-    MANAGED_COOKIE_KEY_BYTES, ManagedCookieConfig, managed_cookie_key, managed_cookie_token,
-};
+use super::persistence_cookie::ManagedCookieConfig;
 pub(super) use super::persistence_request::{LoadBalanceKeySource, cookie_key, request_header_key};
 
 #[cfg(test)]
@@ -58,6 +56,8 @@ pub(crate) struct LoadBalancerPersistenceEntrySnapshot {
     pub(crate) key: Key,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) confirmed: bool,
+    #[serde(default)]
+    pub(crate) network: u64,
     pub(crate) backend_key: u64,
     pub(crate) ttl_remaining_secs: u64,
 }
@@ -173,10 +173,7 @@ impl LoadBalancerPersistenceState {
                 .cookie
                 .as_deref()
                 .and_then(|cookie| cookie_key(request, cookie)),
-            LoadBalancePersistenceMode::ManagedCookie => self
-                .managed_cookie
-                .as_ref()
-                .and_then(|config| managed_cookie_key(request, config.name.as_str())),
+            LoadBalancePersistenceMode::ManagedCookie => None,
         }?;
         Some(SecretVec::from_vec(raw).with_secret(|bytes| self.digest(bytes)))
     }
@@ -199,11 +196,26 @@ impl LoadBalancerPersistenceState {
         self.lock().lookup(key, Instant::now())
     }
 
-    pub(super) fn record(&self, key: &Key, backend_key: u64) {
+    // Never use the subnet for routing and never retain its raw bytes.
+    fn network_tag(&self, ip: Option<IpAddr>) -> u64 {
+        let mut digest = match ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V4(ip)) => self.secret.sign("lb network quota", &ip.octets()[..3]),
+            Some(IpAddr::V6(ip)) => self.secret.sign("lb network quota", &ip.octets()[..8]),
+            None => return 0,
+        };
+        let mut tag = [0; 8];
+        tag.copy_from_slice(&digest[..8]);
+        digest.secure_sanitize();
+        u64::from_le_bytes(tag)
+    }
+
+    pub(super) fn record(&self, key: &Key, backend_key: u64, client_ip: Option<IpAddr>) {
+        let network = self.network_tag(client_ip);
         if let Some(expires_at) = Instant::now().checked_add(self.ttl) {
             self.lock().insert(
                 *key,
                 Entry {
+                    network,
                     backend_key,
                     expires_at,
                 },
@@ -213,6 +225,9 @@ impl LoadBalancerPersistenceState {
     }
 
     pub(super) fn clear(&self) -> usize {
+        if let Some(config) = &self.managed_cookie {
+            config.clear();
+        }
         let old = std::mem::take(&mut *self.lock());
         old.len()
     }
@@ -245,6 +260,7 @@ impl LoadBalancerPersistenceState {
                 |(key, entry, confirmed)| LoadBalancerPersistenceEntrySnapshot {
                     key,
                     confirmed,
+                    network: entry.network,
                     backend_key: entry.backend_key,
                     ttl_remaining_secs: entry
                         .expires_at
@@ -280,6 +296,11 @@ impl LoadBalancerPersistenceState {
         snapshot: &LoadBalancerPersistenceSnapshot,
         live_backend_keys: &std::collections::HashSet<u64>,
     ) -> Result<PreparedLoadBalancerPersistenceSnapshot, &'static str> {
+        if self.is_managed_cookie() {
+            return Ok(PreparedLoadBalancerPersistenceSnapshot {
+                entries: Table::default(),
+            });
+        }
         if snapshot.entries.len() > self.table_max_entries {
             return Err("load balancer persistence snapshot exceeds table limit");
         }
@@ -295,6 +316,7 @@ impl LoadBalancerPersistenceState {
             if !next.insert(
                 entry.key,
                 Entry {
+                    network: entry.network,
                     backend_key: entry.backend_key,
                     expires_at: now
                         .checked_add(Duration::from_secs(entry.ttl_remaining_secs))
@@ -318,19 +340,12 @@ impl LoadBalancerPersistenceState {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = prepared.entries;
     }
 
-    pub(super) fn new_managed_cookie(&self) -> Option<(Key, ManagedAffinityCookie)> {
-        let config = self.managed_cookie.as_ref()?;
-        let mut key = SecretVec::from_fn(MANAGED_COOKIE_KEY_BYTES, |_| 0);
-        if let Err(error) = key.with_secret_mut(getrandom::fill) {
-            log::error!("fatal: managed load-balancer cookie key generation failed: {error}");
-            fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::CookieKeyEntropyFailed);
-        }
-        key.with_secret(|bytes| {
-            let mut token = managed_cookie_token(config.name.as_bytes(), bytes)?;
-            let header_value = config.header_value(&token);
-            token.secure_sanitize();
-            Some((self.digest(bytes), ManagedAffinityCookie { header_value }))
-        })
+    pub(super) fn managed_backend(&self, request: &impl LoadBalancerRequestView) -> Option<u64> {
+        self.managed_cookie.as_ref()?.backend(request)
+    }
+
+    pub(super) fn new_managed_cookie(&self, backend: u64) -> Option<ManagedAffinityCookie> {
+        self.managed_cookie.as_ref()?.issue(backend)
     }
 }
 
@@ -345,6 +360,11 @@ mod tests {
         let key = |s: &str| state.key(&request, Some(s.parse().unwrap())).unwrap();
         assert_eq!(key("192.0.2.1"), key("::ffff:192.0.2.1"));
         assert_ne!(key("2001:db8::1"), key("2001:db8::2"));
+        let quota = |ip: &str| state.network_tag(Some(ip.parse().unwrap()));
+        assert_eq!(quota("2001:db8::1"), quota("2001:db8::2"));
+        assert_ne!(quota("2001:db8::1"), quota("2001:db8:0:1::1"));
+        assert_eq!(quota("192.0.2.1"), quota("::ffff:192.0.2.2"));
+        assert_ne!(quota("192.0.2.1"), quota("192.0.3.1"));
         assert_ne!(key("2001:db8::1"), key("2001:db8:1::1"));
         let cookie = LoadBalancerPersistenceState::from_config(&LoadBalancePersistenceConfig {
             mode: LoadBalancePersistenceMode::Cookie,
@@ -362,8 +382,8 @@ mod tests {
             table_max_entries: 16,
             ..LoadBalancePersistenceConfig::default()
         });
-        state.record(&state.digest(b"client-a"), 10);
-        state.record(&state.digest(b"client-b"), 20);
+        state.record(&state.digest(b"client-a"), 10, None);
+        state.record(&state.digest(b"client-b"), 20, None);
 
         let live_keys = [20].into_iter().collect::<std::collections::HashSet<_>>();
         let (entry_count, backend_counts) =
@@ -384,8 +404,8 @@ mod tests {
             table_max_entries: 16,
             ..LoadBalancePersistenceConfig::default()
         });
-        state.record(&state.digest(b"client-a"), 10);
-        state.record(&state.digest(b"client-b"), 20);
+        state.record(&state.digest(b"client-a"), 10, None);
+        state.record(&state.digest(b"client-b"), 20, None);
 
         let live_keys = [20].into_iter().collect::<std::collections::HashSet<_>>();
         state.prune_stale_for_live_backends(&live_keys);
@@ -402,8 +422,8 @@ mod tests {
             table_max_entries: 16,
             ..LoadBalancePersistenceConfig::default()
         });
-        state.record(&state.digest(b"client-a"), 10);
-        state.record(&state.digest(b"client-b"), 20);
+        state.record(&state.digest(b"client-a"), 10, None);
+        state.record(&state.digest(b"client-b"), 20, None);
 
         let live_keys = [10].into_iter().collect::<std::collections::HashSet<_>>();
         assert_eq!(state.lookup(&state.digest(b"client-a")), Some(10));
@@ -420,7 +440,7 @@ mod tests {
         });
         assert_eq!(restored.restore_snapshot(&snapshot, &live_keys).unwrap(), 1);
         for client in 0..32 {
-            restored.record(&restored.digest(&[client]), 10);
+            restored.record(&restored.digest(&[client]), 10, None);
         }
         assert_eq!(restored.lookup(&restored.digest(b"client-a")), Some(10));
         assert_eq!(restored.lookup(&restored.digest(b"client-b")), None);
@@ -434,7 +454,7 @@ mod tests {
             table_max_entries: 16,
             ..LoadBalancePersistenceConfig::default()
         });
-        state.record(&state.digest(b"client-a"), 10);
+        state.record(&state.digest(b"client-a"), 10, None);
 
         let live_keys = [10].into_iter().collect::<std::collections::HashSet<_>>();
         let invalid = LoadBalancerPersistenceSnapshot {
@@ -442,6 +462,7 @@ mod tests {
                 key: state.digest(b"client-b"),
                 backend_key: 10,
                 confirmed: false,
+                network: 0,
                 ttl_remaining_secs: 0,
             }],
         };
@@ -457,7 +478,7 @@ fn compact_checkpoint_reads_legacy_rows_and_rejects_bad_digests() {
     let legacy = serde_json::json!({"key":vec![255u8;32],"backend_key":1,"ttl_remaining_secs":4});
     let row: LoadBalancerPersistenceEntrySnapshot = serde_json::from_value(legacy).unwrap();
     let json = serde_json::to_string(&row).unwrap();
-    assert!(json.len() < 100);
+    assert!(json.len() < 115);
     assert_eq!(
         serde_json::from_str::<LoadBalancerPersistenceEntrySnapshot>(&json).unwrap(),
         row

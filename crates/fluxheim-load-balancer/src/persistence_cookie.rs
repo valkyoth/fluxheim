@@ -1,4 +1,4 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::crypto::MacKey;
@@ -11,7 +11,8 @@ use fluxheim_config::{LoadBalanceManagedCookieSameSite, LoadBalancePersistenceCo
 use super::persistence::LoadBalancerRequestView;
 use super::persistence_request::cookie_key;
 
-pub(super) const MANAGED_COOKIE_KEY_BYTES: usize = 16;
+// Nonce, backend identity and monotonic deadline (milliseconds since pool creation).
+const MANAGED_COOKIE_KEY_BYTES: usize = 16 + 8 + 8;
 const MANAGED_COOKIE_TAG_BYTES: usize = 32;
 const MANAGED_COOKIE_TOKEN_BYTES: usize = MANAGED_COOKIE_KEY_BYTES + MANAGED_COOKIE_TAG_BYTES;
 const MANAGED_COOKIE_HMAC_ROTATION: Duration = Duration::from_secs(86_400);
@@ -33,8 +34,10 @@ pub struct ManagedAffinityCookie {
     pub header_value: String,
 }
 
-#[derive(Clone, Debug)]
 pub(super) struct ManagedCookieConfig {
+    started: Instant,
+    ttl: Duration,
+    keys: Mutex<ManagedCookieHmacKeyRing>,
     pub(super) name: String,
     domain: Option<String>,
     path: String,
@@ -47,6 +50,15 @@ pub(super) struct ManagedCookieConfig {
 impl ManagedCookieConfig {
     pub(super) fn from_config(config: &LoadBalancePersistenceConfig) -> Self {
         Self {
+            started: Instant::now(),
+            ttl: Duration::from_secs(
+                config.ttl_secs.min(
+                    config
+                        .managed_cookie_max_age_secs
+                        .unwrap_or(config.ttl_secs),
+                ),
+            ),
+            keys: Mutex::new(ManagedCookieHmacKeyRing::new(Instant::now())),
             name: config.cookie.clone().unwrap_or_default(),
             domain: config.managed_cookie_domain.clone(),
             path: config
@@ -62,7 +74,57 @@ impl ManagedCookieConfig {
         }
     }
 
-    pub(super) fn header_value(&self, value: &str) -> String {
+    pub(super) fn clear(&self) {
+        *self.keys.lock().unwrap_or_else(|e| e.into_inner()) =
+            ManagedCookieHmacKeyRing::new(Instant::now());
+    }
+
+    pub(super) fn issue(&self, backend: u64) -> Option<ManagedAffinityCookie> {
+        let now = Instant::now();
+        let deadline = u64::try_from(
+            now.duration_since(self.started)
+                .checked_add(self.ttl)?
+                .as_millis(),
+        )
+        .ok()?;
+        let key = self
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current_key(now);
+        let mut data = SecretVec::from_fn(MANAGED_COOKIE_KEY_BYTES, |_| 0);
+        data.with_secret_mut(|buf| {
+            getrandom::fill(&mut buf[..16]).ok()?;
+            buf[16..24].copy_from_slice(&backend.to_le_bytes());
+            buf[24..].copy_from_slice(&deadline.to_le_bytes());
+            let mut token = managed_cookie_token(&key, self.name.as_bytes(), buf)?;
+            let header_value = self.header_value(&token);
+            token.secure_sanitize();
+            Some(ManagedAffinityCookie { header_value })
+        })
+    }
+
+    pub(super) fn backend(&self, request: &impl LoadBalancerRequestView) -> Option<u64> {
+        self.backend_at(request, Instant::now())
+    }
+
+    fn backend_at(&self, request: &impl LoadBalancerRequestView, now: Instant) -> Option<u64> {
+        let keys = self
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .verify_keys(now);
+        let data = managed_cookie_key(request, &self.name, &keys)?;
+        data.with_secret(|buf| {
+            let deadline = u64::from_le_bytes(buf[24..].try_into().ok()?);
+            if now.duration_since(self.started).as_millis() >= u128::from(deadline) {
+                return None;
+            }
+            Some(u64::from_le_bytes(buf[16..24].try_into().ok()?))
+        })
+    }
+
+    fn header_value(&self, value: &str) -> String {
         let mut header = format!("{}={}; Path={}", self.name, value, self.path);
         if let Some(domain) = &self.domain {
             header.push_str("; Domain=");
@@ -82,10 +144,11 @@ impl ManagedCookieConfig {
     }
 }
 
-pub(super) fn managed_cookie_key(
+fn managed_cookie_key(
     request: &impl LoadBalancerRequestView,
     name: &str,
-) -> Option<Vec<u8>> {
+    keys: &[Arc<MacKey>],
+) -> Option<SecretVec> {
     let encoded = SecretVec::from_vec(cookie_key(request, name)?);
     let token = SecretVec::from_vec(
         encoded
@@ -98,28 +161,30 @@ pub(super) fn managed_cookie_key(
         }
         let (key, tag) = token.split_at(MANAGED_COOKIE_KEY_BYTES);
         let mut matched = 0_u8;
-        for hmac_key in managed_cookie_hmac_keys_for_verify() {
-            let expected = managed_cookie_tag_with_key(&hmac_key, name.as_bytes(), key);
+        for hmac_key in keys {
+            let mut expected = managed_cookie_tag_with_key(hmac_key, name.as_bytes(), key);
             matched |= expected
                 .as_slice()
                 .ct_eq(tag)
                 .declassify_u8("load-balancer persistence-cookie tag result is public");
+            expected.secure_sanitize();
         }
         if matched != 1 {
             return None;
         }
-        Some(key.to_vec())
+        Some(SecretVec::from_slice(key))
     })
 }
 
-pub(super) fn managed_cookie_token(cookie_name: &[u8], key: &[u8]) -> Option<String> {
+fn managed_cookie_token(signing_key: &MacKey, cookie_name: &[u8], key: &[u8]) -> Option<String> {
     if key.len() != MANAGED_COOKIE_KEY_BYTES {
         return None;
     }
-    let tag = managed_cookie_tag_with_key(&managed_cookie_hmac_key_for_sign(), cookie_name, key);
+    let mut tag = managed_cookie_tag_with_key(signing_key, cookie_name, key);
     let mut token = Vec::with_capacity(MANAGED_COOKIE_TOKEN_BYTES);
     token.extend_from_slice(key);
     token.extend_from_slice(&tag);
+    tag.secure_sanitize();
     SecretVec::from_vec(token)
         .with_secret(|bytes| base64_ng::URL_SAFE_NO_PAD.encode_string(bytes).ok())
 }
@@ -138,25 +203,6 @@ fn managed_cookie_tag_with_key(
     message.extend_from_slice(cookie_name);
     message.extend_from_slice(key);
     SecretVec::from_vec(message).with_secret(|msg| hmac_key.sign("lb managed-cookie", msg))
-}
-
-fn managed_cookie_hmac_key_for_sign() -> Arc<MacKey> {
-    let mut key_ring = managed_cookie_hmac_key_ring()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    key_ring.current_key(Instant::now())
-}
-
-fn managed_cookie_hmac_keys_for_verify() -> Vec<Arc<MacKey>> {
-    let mut key_ring = managed_cookie_hmac_key_ring()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    key_ring.verify_keys(Instant::now())
-}
-
-fn managed_cookie_hmac_key_ring() -> &'static Mutex<ManagedCookieHmacKeyRing> {
-    static KEY_RING: OnceLock<Mutex<ManagedCookieHmacKeyRing>> = OnceLock::new();
-    KEY_RING.get_or_init(|| Mutex::new(ManagedCookieHmacKeyRing::new(Instant::now())))
 }
 
 struct ManagedCookieHmacKey {
@@ -289,23 +335,26 @@ mod tests {
     #[test]
     fn managed_cookie_hmac_binds_cookie_name() {
         let key = [9_u8; MANAGED_COOKIE_KEY_BYTES];
-        let token = managed_cookie_token(b"fluxheim_lb", &key).unwrap();
+        let keys = [random_managed_cookie_hmac_key()];
+        let token = managed_cookie_token(&keys[0], b"fluxheim_lb", &key).unwrap();
         let request = TestRequest::default().with_header("cookie", format!("fluxheim_lb={token}"));
 
-        assert_eq!(
-            managed_cookie_key(&request, "fluxheim_lb").as_deref(),
-            Some(key.as_slice())
+        assert!(
+            managed_cookie_key(&request, "fluxheim_lb", &keys)
+                .unwrap()
+                .with_secret(|bytes| bytes == key)
         );
-        assert_eq!(managed_cookie_key(&request, "other_lb"), None);
+        assert!(managed_cookie_key(&request, "other_lb", &keys).is_none());
 
         let replay = TestRequest::default().with_header("cookie", format!("other_lb={token}"));
-        assert_eq!(managed_cookie_key(&replay, "other_lb"), None);
+        assert!(managed_cookie_key(&replay, "other_lb", &keys).is_none());
     }
 
     #[test]
     fn managed_cookie_hmac_rejects_tampered_tag() {
         let key = [3_u8; MANAGED_COOKIE_KEY_BYTES];
-        let token = managed_cookie_token(b"fluxheim_lb", &key).unwrap();
+        let keys = [random_managed_cookie_hmac_key()];
+        let token = managed_cookie_token(&keys[0], b"fluxheim_lb", &key).unwrap();
         let mut tampered = token.into_bytes();
         let last = tampered
             .last_mut()
@@ -315,6 +364,29 @@ mod tests {
         let request =
             TestRequest::default().with_header("cookie", format!("fluxheim_lb={tampered}"));
 
-        assert_eq!(managed_cookie_key(&request, "fluxheim_lb"), None);
+        assert!(managed_cookie_key(&request, "fluxheim_lb", &keys).is_none());
+    }
+    #[test]
+    fn managed_cookie_is_pool_bound_expires_and_can_be_cleared() {
+        let make = || {
+            ManagedCookieConfig::from_config(&LoadBalancePersistenceConfig {
+                cookie: Some("sid".into()),
+                ttl_secs: 60,
+                managed_cookie_max_age_secs: Some(30),
+                ..Default::default()
+            })
+        };
+        let config = make();
+        let cookie = config.issue(123).unwrap();
+        let request = TestRequest::default()
+            .with_header("cookie", cookie.header_value.split(';').next().unwrap());
+        assert_eq!(config.backend(&request), Some(123));
+        assert_eq!(make().backend(&request), None);
+        assert_eq!(
+            config.backend_at(&request, Instant::now() + Duration::from_secs(31)),
+            None
+        );
+        config.clear();
+        assert_eq!(config.backend(&request), None);
     }
 }

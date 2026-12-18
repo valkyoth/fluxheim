@@ -21,7 +21,30 @@ pub(super) struct FluxExecHealthCheck {
 #[async_trait]
 impl FluxHealthCheck for FluxExecHealthCheck {
     async fn check(&self, target: &Backend) -> FluxResult<()> {
-        let mut command = tokio::process::Command::new(&self.command);
+        // Keep blocking ACL walks off the reactor. A timed-out inspection
+        // retains its slot until it returns, and can never spawn a process.
+        static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+        let permit = INSPECTIONS
+            .try_acquire()
+            .map_err(|_| FluxError::InvalidInput("exec probe inspection busy"))?;
+        let path = self.command.clone();
+        let deadline = tokio::time::Instant::now()
+            .checked_add(self.timeout)
+            .ok_or(FluxError::InvalidInput("exec probe timeout out of range"))?;
+        let (program, _pinned) = tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                trusted_program(path)
+            }),
+        )
+        .await
+        .map_err(|_| FluxError::timeout("inspect exec health check", "inspection deadline"))?
+        .map_err(|error| {
+            FluxError::io("exec health check inspection task", io::Error::other(error))
+        })?
+        .map_err(|error| FluxError::io("untrusted exec health check command", error))?;
+        let mut command = tokio::process::Command::new(program);
         let backend_addr = target.addr.to_string();
         let backend_inet = target.addr;
         command
@@ -57,11 +80,11 @@ impl FluxHealthCheck for FluxExecHealthCheck {
         };
         #[cfg(windows)]
         // Wait for the leader only. Dropping the outer job closes it on every exit.
-        let result = tokio::time::timeout(self.timeout, child.inner_mut().wait()).await;
+        let result = tokio::time::timeout_at(deadline, child.inner_mut().wait()).await;
         #[cfg(unix)]
-        let result = tokio::time::timeout(self.timeout, wait_group(&mut child)).await;
+        let result = tokio::time::timeout_at(deadline, wait_group(&mut child)).await;
         #[cfg(not(any(windows, unix)))]
-        let result = tokio::time::timeout(self.timeout, child.wait()).await;
+        let result = tokio::time::timeout_at(deadline, child.wait()).await;
         match result {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(status)) => Err(FluxError::io(
@@ -115,7 +138,7 @@ async fn wait_group(child: &mut tokio::process::Child) -> io::Result<std::proces
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(_)) => break,
-            Ok(None) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
             Err(rustix::io::Errno::INTR) => continue,
             Err(error) => {
                 if error == rustix::io::Errno::CHILD {
@@ -136,6 +159,22 @@ impl Drop for ProbeGroup {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
     }
+}
+
+fn trusted_program(path: String) -> io::Result<(std::path::PathBuf, std::fs::File)> {
+    let file = fluxheim_config::LoadBalanceHealthCheckConfig::open_probe_executable(&path)?;
+    // Linux ELF images can be launched directly from the pinned descriptor.
+    // Interpreters must reopen scripts after CLOEXEC, so scripts use the
+    // validated service-controlled path as on other platforms.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::FileExt};
+        let mut magic = [0; 4];
+        if file.read_at(&mut magic, 0)? == magic.len() && &magic == b"\x7fELF" {
+            return Ok((format!("/proc/self/fd/{}", file.as_raw_fd()).into(), file));
+        }
+    }
+    Ok((path.into(), file))
 }
 
 pub(super) fn configured_exec_health_check(
@@ -161,6 +200,8 @@ pub(super) fn configured_exec_health_check(
             "exec health check command is not in exec_allowed_commands",
         ));
     }
+    fluxheim_config::LoadBalanceHealthCheckConfig::open_probe_executable(&command)
+        .map_err(|error| FluxError::io("untrusted exec health check command", error))?;
     Ok(Box::new(FluxExecHealthCheck {
         consecutive_success: config.load_balance.health_check.consecutive_success,
         consecutive_failure: config.load_balance.health_check.consecutive_failure,

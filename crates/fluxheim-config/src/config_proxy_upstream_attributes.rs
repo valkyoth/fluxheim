@@ -40,6 +40,16 @@ fn validate_upstream_weights(proxy: &ProxyConfig) -> Result<(), ConfigError> {
         }
         total_weight = total_weight.saturating_add(*weight);
     }
+    let selector = proxy.load_balance.selection;
+    if selector.uses_static_ring()
+        && !selector.uses_maglev()
+        && total_weight
+            > crate::config_proxy::MAX_KETAMA_POINTS / crate::config_proxy::KETAMA_POINTS_PER_WEIGHT
+    {
+        return Err(ConfigError::InvalidProxyUpstreamWeights {
+            reason: "Ketama total weight must not exceed 6250 (1,000,000 points)",
+        });
+    }
     if total_weight > MAX_PROXY_UPSTREAM_TOTAL_WEIGHT {
         return Err(ConfigError::InvalidProxyUpstreamWeights {
             reason: "total upstream weight is too large",
@@ -218,4 +228,29 @@ fn validate_upstream_tags(proxy: &ProxyConfig) -> Result<(), ConfigError> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn ketama_weight_budget_is_independent_of_other_selectors() {
+    use crate::LoadBalanceSelection;
+    let mut proxy = ProxyConfig {
+        upstream: None,
+        upstreams: (3000..3007).map(|p| format!("127.0.0.1:{p}")).collect(),
+        upstream_weights: vec![1000, 1000, 1000, 1000, 1000, 1000, 250],
+        ..Default::default()
+    };
+    proxy.load_balance.selection = LoadBalanceSelection::NginxConsistentUriHash;
+    validate_upstream_weights(&proxy).unwrap();
+    proxy.upstream_weights[6] += 1;
+    assert!(matches!(
+        validate_upstream_weights(&proxy),
+        Err(ConfigError::InvalidProxyUpstreamWeights { .. })
+    ));
+    for selector in [
+        LoadBalanceSelection::MaglevUriHash,
+        LoadBalanceSelection::RoundRobin,
+    ] {
+        proxy.load_balance.selection = selector;
+        validate_upstream_weights(&proxy).unwrap();
+    }
 }

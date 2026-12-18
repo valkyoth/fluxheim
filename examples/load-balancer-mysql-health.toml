@@ -39,6 +39,8 @@ all_down_status = 503
 [proxy.load_balance.health_check]
 enabled = true
 protocol = "mysql"
+# Greeting only, not a successful login. See the authenticated exec alternative.
+mysql_allow_unauthenticated_probe = true
 interval_secs = 5
 consecutive_success = 2
 consecutive_failure = 3
@@ -48,9 +50,8 @@ read_timeout_secs = 1
 # a bounded protocol-10 greeting. Fluxheim does not authenticate, send a login
 # packet, execute SQL, inspect schemas, or act as a MySQL proxy.
 # On non-loopback MySQL/MariaDB servers, repeated idle pre-auth disconnects can
-# count toward the server host-cache error budget (`max_connect_errors`). Raise
-# that database setting or use an authenticated exec check such as
-# `mysqladmin ping` if your deployment requires credentialed readiness.
+# count toward the server host-cache error budget (max_connect_errors).
+# Prefer the authenticated SELECT 1 exec example in docs/guides/load-balancer.md.
 
 [proxy.load_balance.passive_health]
 enabled = true

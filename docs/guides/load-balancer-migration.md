@@ -234,9 +234,11 @@ unimplemented integrations and future cluster features.
   Hash/ring selectors need future table-rebuild semantics before runtime
   weights are accepted there.
 - Load-balancer-managed cookie insertion is available through
-  `mode = "managed-cookie"`. It is signed/opaque and local
-  to one Fluxheim process, with daily local signing-key rotation and current or
-  previous generation verification. Restart-persistent managed-cookie state,
+  `mode = "managed-cookie"`. The signed token identifies the backend without
+  a table entry. It is not encrypted. Each pool rotates its signing key daily
+  and verifies the current and previous generations. Existing cookies are
+  replaced on eligible responses after upgrade. Switch `least-sessions` to
+  `least-connections` or use table-backed affinity. Restart-persistent managed-cookie state,
   shared signing keys, and active-active cookie mirroring remain future HA work.
 - HA persistence/cookie mirroring is future cluster-state work. Persistence
   tables and runtime member/weight overrides can be restart-persisted locally

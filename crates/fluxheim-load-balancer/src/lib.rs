@@ -164,8 +164,13 @@ impl UpstreamLoadBalancer {
             .persistence
             .as_ref()
             .and_then(|persistence| persistence.key(request, client_ip));
-        if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key.as_ref())
-            && let Some(backend_key) = persistence.lookup(key)
+        if let Some(backend_key) =
+            self.persistence
+                .as_ref()
+                .and_then(|state| match &persistence_key {
+                    Some(key) => state.lookup(key),
+                    None => state.managed_backend(request),
+                })
         {
             let persisted = self
                 .inner
@@ -223,9 +228,7 @@ impl UpstreamLoadBalancer {
         let persistence_entry_counts = self
             .persistence
             .as_ref()
-            .filter(|persistence| {
-                self.fresh_selection_needs_persistence_counts(persistence_key, persistence)
-            })
+            .filter(|_| self.selection == LoadBalanceSelection::LeastSessions)
             .map_or_else(std::collections::HashMap::new, |persistence| {
                 persistence.runtime_counts().1
             });
@@ -247,27 +250,16 @@ impl UpstreamLoadBalancer {
         }?;
         let selected = self.prepare_selected(counters, selected, persistence_outcome)?;
         if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key) {
-            persistence.record(key, backend_key(&selected.backend));
+            persistence.record(key, backend_key(&selected.backend), client_ip);
             self.save_runtime_state_if_configured_in_background("persistence_record");
         } else if let Some(persistence) = &self.persistence
-            && let Some((key, cookie)) = persistence.new_managed_cookie()
+            && let Some(cookie) = persistence.new_managed_cookie(backend_key(&selected.backend))
         {
             let mut selected = selected;
-            persistence.record(&key, backend_key(&selected.backend));
-            self.save_runtime_state_if_configured_in_background("managed_cookie_issue");
             selected.managed_affinity_cookie = Some(cookie);
             return Some(selected);
         }
         Some(selected)
-    }
-
-    fn fresh_selection_needs_persistence_counts(
-        &self,
-        persistence_key: Option<&persistence_table::Key>,
-        persistence: &LoadBalancerPersistenceState,
-    ) -> bool {
-        self.selection == LoadBalanceSelection::LeastSessions
-            && (!persistence.is_managed_cookie() || persistence_key.is_some())
     }
 
     fn prepare_selected(
@@ -331,6 +323,15 @@ impl UpstreamLoadBalancer {
         config: &ProxyConfig,
         backend_policy: BackendSelectionPolicy,
     ) -> std::io::Result<Self> {
+        if config.load_balance.selection == LoadBalanceSelection::LeastSessions
+            && config.load_balance.persistence.mode
+                == fluxheim_config::LoadBalancePersistenceMode::ManagedCookie
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "least-sessions requires table-backed persistence",
+            ));
+        }
         let balancer =
             Self {
                 inner,

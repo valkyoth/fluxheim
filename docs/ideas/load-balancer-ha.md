@@ -1,25 +1,23 @@
 # Load Balancer HA Design Notes
 
-Fluxheim `1.5.3` ships managed affinity cookies for one process. This document
-records the active-active HA design boundary for later `1.5.x` work so
-operators can separate shipped behavior from planned cluster behavior.
+Fluxheim supports managed affinity cookies within one process. This document
+separates that behavior from planned cluster support.
 
-## Current 1.5.3 Behavior
+## Current Behavior
 
-- `mode = "managed-cookie"` emits a signed, opaque cookie on eligible 2xx/3xx
-  backend responses.
-- Cookie values map to the local bounded persistence table.
+- `mode = "managed-cookie"` emits a signed cookie on eligible 2xx/3xx
+  backend responses. The backend identifier is authenticated, not encrypted.
+- The token carries its own expiry and needs no persistence table entry.
 - Signing keys are generated locally, rotate daily, and verify the current or
   previous generation.
 - Persistence tables and signing keys are not shared between Fluxheim nodes.
-- Process restart invalidates unmanaged local state and starts a new signing
-  key lineage.
+- Process restart invalidates managed cookies. Table-backed affinity can
+  survive restart with a configured runtime state file.
 
 ## Future Active-Active Shape
 
 The planned HA track should replicate only bounded, operationally useful state:
 
-- managed-cookie key-to-backend affinity table entries;
 - application-cookie or header persistence decisions when explicitly opted in;
 - administrative member overrides such as `disable`, `forced_down`, and
   `drain`;
@@ -44,9 +42,9 @@ Any cookie-mirroring implementation must include:
   health;
 - key rotation that supports overlap across the cluster, not only one process.
 
-## Non-Goals For 1.5.3
+## Current Limits
 
-`1.5.3` does not implement shared signing keys, restart-persistent state,
-cross-node persistence-table synchronization, or active-active cookie mirroring.
-Those remain future HA/control-plane work after the local managed-cookie path
-has passed release and pentest coverage.
+Fluxheim does not implement shared signing keys, cross-node persistence-table
+synchronization or active-active cookie mirroring. Stateless cookie failover
+would require common backend identities, signing keys and an expiry model
+that works across processes.

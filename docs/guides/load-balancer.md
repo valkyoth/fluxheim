@@ -120,12 +120,12 @@ than assuming that separate route pools share counters or persistence entries.
 | --- | --- | --- |
 | Similar, stateless application instances | `round-robin` | Weighted distribution over eligible members; not a promise of exact alternation |
 | Requests with different processing times | `least-connections` | Lowest weighted number of in-flight request permits, not the number of idle TCP sockets |
-| Spread new sticky sessions | `least-sessions` | Lowest weighted number of local persistence entries; requires persistence enabled |
+| Spread new sticky sessions | `least-sessions` | Lowest weighted number of local persistence entries; requires source-IP, header or application-cookie persistence |
 | Low-cost approximate balancing | `power-of-two` | Compare sampled candidates using current load |
 | Stable mapping by source, URI, header or cookie | `*-hash` families | Use the matching request key; missing keys fall back rather than authenticating a client |
 | Reduce remapping during membership changes | `consistent-*-hash` | Consistent hashing; not shared cross-node session state |
 | Consistent hashing with load escape | `bounded-load-consistent-*-hash` | Allows selection away from the preferred hash member when its load is excessive |
-| Static compatible hash layout | `nginx-consistent-*-hash` (Ketama), `maglev-*-hash` | Static-ring restrictions apply; no discovery or runtime backend-set edits |
+| Static compatible hash layout | `nginx-consistent-*-hash` (Ketama), `maglev-*-hash` | No discovery or runtime backend-set edits. Ketama permits a total weight of 6250 (one million points per pool). |
 | Latency-aware balancing | `least-time` | Prefer the lowest weighted response-header latency; unknown/stale eligible members are sampled first |
 
 Native consistent and bounded-load consistent selectors use weighted rendezvous
@@ -203,6 +203,8 @@ reachability, not that an application or its database is ready.
 
 Database monitors do not log in, run application queries or prove schema health.
 The MySQL monitor reads the greeting without completing authentication.
+**Migration:** enabled `protocol = "mysql"` probes now require
+`mysql_allow_unauthenticated_probe = true` in the same health-check section.
 Repeated probes may count toward `max_connect_errors` and block the proxy
 host. Prefer a credentialed readiness command or a separate readiness endpoint
 when host blocking is enabled. Check the database host cache before restoring
@@ -276,6 +278,49 @@ restricted environment. They receive backend address/host/port through
 `FLUXHEIM_HEALTH_BACKEND_PORT`. They are trusted local programs, **not sandboxed
 plugins**. Keep secrets out of arguments; helpers should read protected files.
 Do not depend on timeout handling to contain arbitrary helper descendants.
+Use an absolute, exact allowlisted path. Install the executable and its
+ancestors under trusted ownership with no untrusted writers. Links and
+reparse points are rejected. Unix executables must be readable, executable,
+single-link and not set-ID. Windows requires a local `.exe` and trusted ACLs.
+Normal configuration checks and each launch inspect the path. On Linux, native
+ELF probes run from a pinned file descriptor via `/proc/self/fd`. Scripts and
+other platforms rely on trusted directories remaining under operator control.
+
+### Authenticated MySQL Readiness
+
+For two **local** databases on ports 3306 and 3307, install the
+[example helper](../../examples/mysql-ready.sh) as a service-readable executable
+at `/usr/local/libexec/mysql-ready`. It requires `/usr/bin/mysql` and refuses
+addresses other than 127.0.0.1 and ports outside the list below. The helper
+uses the database client's exit status for `SELECT 1`. This checks login and
+query execution, not schema or application health.
+
+Create a dedicated login on both servers without database grants. Put its
+credentials in a service-owned `/etc/fluxheim/mysql-ready.cnf` (0600, private
+parent), not in Fluxheim configuration or command arguments:
+
+```ini
+[client]
+user=fh_ready
+password=REPLACE_WITH_THE_PROBE_ACCOUNT_PASSWORD
+```
+
+Replace the entire greeting monitor with:
+
+```toml
+[proxy.load_balance.health_check]
+protocol = "exec"
+exec_command = "/usr/local/libexec/mysql-ready"
+exec_allowed_commands = ["/usr/local/libexec/mysql-ready"]
+exec_args = ["/etc/fluxheim/mysql-ready.cnf", "3306", "3307"]
+exec_timeout_secs = 4
+interval_secs = 10
+```
+
+Test the login before enabling periodic checks. A wrong password can still
+cause repeated failed connections. For remote databases, use a dedicated
+readiness endpoint or a helper with a fixed destination allowlist and verified
+TLS. Do not send credentials to arbitrary discovered addresses.
 
 ### Reuse HTTP And gRPC Probe Connections
 
@@ -482,7 +527,7 @@ download time. Parsing a config is not live proof or release acceptance evidence
 
 ## Keep Related Requests Together
 
-Persistence maintains a bounded **local** table of keys and member assignments.
+Persistence uses a bounded **local** table or a signed managed cookie.
 It still respects backend eligibility; it cannot force requests onto a dead or
 drained member. Choose one mode:
 
@@ -508,12 +553,21 @@ Remove the previous mode's `header`/`cookie` fields when switching. Missing or
 unusable keys fall back to normal selection. Table entries are not authenticated
 user sessions; `least-sessions` measures these routing entries only.
 
-The first request creates a provisional mapping. Reusing the key protects it
-from one-off traffic without extending its TTL. A full table reclaims expired
+For the first three modes, the first request creates a provisional mapping.
+Reusing a key can protect it until expiry. Promotions cannot demote live
+protected sessions. Each IPv4 /24 or IPv6 /64 can protect up to 64 entries;
+requests without a source address share one quota. Only a keyed network tag
+is saved. These quotas do not merge client routing identities. When a quota
+fills, further assignments stay provisional. A full table reclaims expired
 entries first, then the earliest-expiring provisional entry. At least one slot
-stays available for provisional entries, so a one-slot table has no protected
-tier. Returning clients can still displace each other. Size the table for the
-expected number of active sessions.
+stays provisional, so a one-slot table has no protected tier.
+
+Managed cookies carry a signed backend identifier and expiry, not a table key.
+They do not consume table slots or contribute to session counts. Clearing
+persistence invalidates all cookies for the pool, even when the cleared row
+count is zero. A disabled or overloaded member still triggers normal fallback.
+**Migration:** old tokens are reissued. Replace `least-sessions` with
+`least-connections` for managed cookies, or use a table-backed mode.
 
 Managed cookies default to Secure, HttpOnly and SameSite=Lax. Use HTTPS in a
 browser; the loopback HTTP demo is not a browser cookie deployment recipe.
@@ -628,11 +682,13 @@ more disk writes for a shorter recovery gap, set a shorter interval:
 ```toml
 [proxy.load_balance]
 runtime_state_file = "/var/lib/fluxheim/load-balancer/app.json"
-checkpoint_secs = 10 # 5-3600 seconds
+checkpoint_secs = 10 # 5-3600 seconds; a crash can lose this batch
 ```
 
 Admin changes wake the writer early. Success confirms an in-memory change,
-not a completed disk write. A sudden stop can lose pending changes. Checkpoints
+not a completed disk write. Normal shutdown flushes pending changes. A crash
+can lose the most recent batch (30 seconds by default) plus any in-progress
+write. Affected clients get reassigned. Checkpoints
 consider up to 65,536 entries, returning sessions first, then provisional
 entries, latest expiry first within each group.
 Counts may briefly include expired entries while bounded cleanup catches up.

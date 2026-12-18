@@ -2132,26 +2132,25 @@ For local proof against a real Redis-compatible server, run
 `scripts/smoke_redis_health_check.sh`; it starts Valkey in Podman, verifies
 Valkey observes Fluxheim's `PING`, then stops Valkey and checks that Fluxheim
 marks the Redis backend unhealthy.
-Set `protocol = "mysql"` to run a bounded MySQL/MariaDB handshake health
+Set `protocol = "mysql"` and explicitly opt in with
+`mysql_allow_unauthenticated_probe = true` to run a bounded MySQL/MariaDB handshake health
 check. Fluxheim opens a TCP connection to the selected backend, reads one
 bounded MySQL server greeting packet, and requires a protocol-10 handshake with
 a terminated server-version field. MySQL checks use `connect_timeout_secs` and
 `read_timeout_secs`, but reject request headers, HTTP/gRPC response matchers,
 `host`, `port_override`, connection reuse, and `parallel = true`. MySQL checks
 are probes only: they do not authenticate, send a login packet, execute SQL,
-inspect schemas, or make Fluxheim a MySQL proxy. MySQL TLS and authenticated
-readiness checks remain future work. Because the probe intentionally disconnects
+inspect schemas, or make Fluxheim a MySQL proxy. Because the probe intentionally disconnects
 before authentication, non-loopback MySQL/MariaDB servers can count repeated
 idle health probes against their host-cache error budget (`max_connect_errors`)
 and eventually block all connections from the Fluxheim host until `FLUSH HOSTS`
-or equivalent host-cache cleanup. For MySQL pools with low real traffic, set a
-larger `max_connect_errors`, use conservative health-check intervals and
-failure thresholds, or use an authenticated `exec` health check such as
-`mysqladmin ping` when credentialed readiness is required.
+or equivalent host-cache cleanup. Prefer the
+[authenticated SELECT 1 helper](../guides/load-balancer.md#authenticated-mysql-readiness).
 For local proof against a real MySQL-compatible server, run
-`scripts/smoke_mysql_health_check.sh`; it starts MariaDB in Podman, verifies
-Fluxheim increases MariaDB's unauthenticated handshake counter, then stops
-MariaDB and checks that Fluxheim marks the backend unhealthy.
+`scripts/smoke_mysql_health_check.sh` with Podman and `/usr/bin/mysql` installed.
+It checks that the helper rejects unlisted ports and runs repeated queries
+without increasing MariaDB's aborted connection count. It then verifies that
+the greeting probe increases that count and detects a stopped backend.
 Set `protocol = "postgres"` to run a bounded PostgreSQL protocol health check.
 Fluxheim opens a TCP connection to the selected backend, sends PostgreSQL's
 8-byte SSLRequest pre-auth handshake, and requires the one-byte `S` or `N`
@@ -2180,6 +2179,9 @@ exec_timeout_secs = 2
 
 Exec health checks require an absolute command path without `.` or `..` path
 components, and that exact path must appear in `exec_allowed_commands`.
+The executable must be a trusted regular file under trusted directories.
+Symlinks and Windows reparse points are rejected. Windows requires a local
+`.exe`; Unix requires a single-link executable without set-ID bits.
 Fluxheim does not invoke a shell, does not inherit the process environment,
 and connects stdin/stdout/stderr to null devices. The command receives only
 bounded backend context through
@@ -2288,7 +2290,8 @@ selectable, for example because every member is at its per-upstream
 `upstream_max_in_flight` cap. `max_waiting = 0` and `timeout_ms = 0` preserve
 the default immediate `all_down_status` behavior. When enabled, `max_waiting`
 is capped at 100000, `timeout_ms` at 60000, and `retry_interval_ms` must be 1
-through 1000. A released permit wakes one waiter; one waiter per pool also
+through 1000. A request can wait for up to eight specific members; broader
+sets use one shared pool notification. One waiter per pool also
 checks for changes on the configured interval. No
 upstream permit is held until a backend becomes selectable.
 `proxy.load_balance.persistence.enabled = true` enables a bounded local
@@ -2296,25 +2299,28 @@ persistence table. `mode = "source-ip"` maps a client IP to the selected
 backend for `ttl_secs`; `mode = "header"` maps the configured request `header`
 value, for example an operator-trusted session header; `mode = "cookie"` maps
 the configured request `cookie` value from the client request. `mode =
-"managed-cookie"` creates a Fluxheim-owned signed/opaque affinity cookie with
+"managed-cookie"` creates a Fluxheim-owned signed affinity cookie with
 `Set-Cookie` on eligible 2xx/3xx backend responses, verifies that cookie on
-later requests, and maps the opaque cookie key to the selected backend in the
-same bounded local table. Managed-cookie values do not expose backend
-addresses, aliases, or weights. Configure the cookie name through `cookie =
+later requests, and uses its backend identifier only while the member is eligible.
+The token is authenticated, not encrypted. It expires after the shorter of the
+TTL and cookie lifetime. It uses no table rows, so use `least-connections`
+instead of `least-sessions`. Clearing the pool invalidates its tokens.
+Configure the cookie name through `cookie =
 "fluxheim_lb"` and optional attributes through `managed_cookie_domain`,
 `managed_cookie_path` (default `/`), `managed_cookie_secure` (default `true`),
 `managed_cookie_http_only` (default `true`), `managed_cookie_same_site`
 (default `lax`), and `managed_cookie_max_age_secs` (default `ttl_secs`).
 `SameSite=None` requires `managed_cookie_secure = true`. Managed-cookie
-signing keys are generated locally at process start, rotated daily, and verified
+signing keys are generated locally per pool, rotated daily, and verified
 against the current or previous key generation so in-flight cookies survive a
 normal rotation window.
 Stored backends are reused while they remain ready, not
 drained/disabled/forced-down, not passively ejected, and below their in-flight
 cap. If the stored backend is no longer selectable, Fluxheim falls back to the
 normal load-balancing algorithm and refreshes the table with the new backend.
-`table_max_entries` bounds memory use. A second lookup protects an assignment
-from single-use keys. New keys evict expired entries first, then the
+`table_max_entries` bounds memory use for table-backed modes. A second lookup
+can protect an assignment until expiry, up to 64 per IPv4 /24 or IPv6 /64
+and at most table capacity minus one. New keys evict expired entries first, then the
 earliest-expiring provisional assignment. Without
 `proxy.load_balance.runtime_state_file`, persistence is local to one Fluxheim
 process and is reset by process restart, runtime rebuild, or the authenticated
@@ -2334,7 +2340,8 @@ share managed-cookie signing keys across nodes.
 Version 2 stores keyed affinity digests. Source-IP persistence uses complete
 IPv6 addresses and canonicalizes IPv4-mapped addresses.
 `proxy.load_balance.checkpoint_secs` (5-3600, default 30) batches affinity
-writes. Admin changes request an earlier asynchronous save. Protect the adjacent
+writes. A crash can lose the current batch and in-progress writes. Admin
+changes request an earlier asynchronous save. Protect the adjacent
 `.affinity-key` file with the snapshot. See [migration and checkpoint limits](../guides/load-balancer.md#operate-a-pool).
 Adding or retargeting a runtime member to a restricted IP requires
 `proxy.load_balance.runtime_allow_private_backends = true` (default false).
@@ -2342,8 +2349,7 @@ Adding or retargeting a runtime member to a restricted IP requires
 The current load-balancer implementation does not apply runtime weights to
 hash/ring selectors, share managed-cookie signing keys across nodes, or
 synchronize load-balancer state across active-active Fluxheim nodes.
-Managed-cookie HA mirroring is tracked separately from the local managed-cookie
-table shipped in `1.5.3`; see
+For the distinction between local stateless cookies and future HA support, see
 [Load Balancer HA Design Notes](../ideas/load-balancer-ha.md).
 
 `upstreams` is the preferred static proxy target form for both one and many origins.

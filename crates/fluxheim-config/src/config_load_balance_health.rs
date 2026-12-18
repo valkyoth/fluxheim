@@ -24,6 +24,8 @@ pub struct LoadBalanceHealthCheckConfig {
     pub enabled: bool,
     #[serde(default)]
     pub protocol: LoadBalanceHealthCheckProtocol,
+    #[serde(default)]
+    pub mysql_allow_unauthenticated_probe: bool,
     #[serde(default = "default_lb_health_check_interval_secs")]
     pub interval_secs: u64,
     #[serde(default = "default_lb_health_check_threshold")]
@@ -77,6 +79,7 @@ pub struct LoadBalanceHealthCheckConfig {
 pub struct LoadBalanceHealthCheckConfigFragment {
     enabled: Option<bool>,
     protocol: Option<LoadBalanceHealthCheckProtocol>,
+    mysql_allow_unauthenticated_probe: Option<bool>,
     interval_secs: Option<u64>,
     consecutive_success: Option<usize>,
     consecutive_failure: Option<usize>,
@@ -146,6 +149,7 @@ impl Default for LoadBalanceHealthCheckConfig {
         Self {
             enabled: true,
             protocol: LoadBalanceHealthCheckProtocol::default(),
+            mysql_allow_unauthenticated_probe: false,
             interval_secs: default_lb_health_check_interval_secs(),
             consecutive_success: default_lb_health_check_threshold(),
             consecutive_failure: default_lb_health_check_threshold(),
@@ -177,6 +181,9 @@ impl LoadBalanceHealthCheckConfig {
     pub(crate) fn merge(&mut self, fragment: LoadBalanceHealthCheckConfigFragment) {
         if let Some(enabled) = fragment.enabled {
             self.enabled = enabled;
+        }
+        if let Some(allow) = fragment.mysql_allow_unauthenticated_probe {
+            self.mysql_allow_unauthenticated_probe = allow;
         }
         if let Some(protocol) = fragment.protocol {
             self.protocol = protocol;
@@ -275,4 +282,25 @@ fn default_lb_health_check_path() -> String {
 
 fn default_lb_health_weight_min_percent() -> u8 {
     DEFAULT_LB_HEALTH_WEIGHT_MIN_PERCENT
+}
+
+#[test]
+fn mysql_greeting_needs_explicit_consent_even_after_merge() {
+    let mut health = LoadBalanceHealthCheckConfig {
+        protocol: LoadBalanceHealthCheckProtocol::Mysql,
+        ..Default::default()
+    };
+    assert!(health.validate().is_err());
+    health.merge(LoadBalanceHealthCheckConfigFragment {
+        mysql_allow_unauthenticated_probe: Some(true),
+        ..Default::default()
+    });
+    health.validate().unwrap();
+    health.protocol = LoadBalanceHealthCheckProtocol::Tcp;
+    assert!(health.validate().is_err());
+    health.merge(LoadBalanceHealthCheckConfigFragment {
+        mysql_allow_unauthenticated_probe: Some(false),
+        ..Default::default()
+    });
+    health.validate().unwrap();
 }

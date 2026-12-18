@@ -1,6 +1,26 @@
 use super::super::*;
 
 #[test]
+fn exec_probe_requires_an_installed_command_only_during_runtime_validation() {
+    let mut config = valid_exec_health_check_config();
+    let missing = std::env::current_exe()
+        .unwrap()
+        .with_file_name("fluxheim-missing-helper.exe")
+        .display()
+        .to_string();
+    let check = &mut config.proxy.load_balance.health_check;
+    check.exec_command = Some(missing.clone());
+    check.exec_allowed_commands = vec![missing];
+    config.validate_with_runtime_path_validation(false).unwrap();
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidLoadBalanceHealthCheck {
+            field: "proxy.load_balance.health_check.exec_command"
+        })
+    );
+}
+
+#[test]
 fn rejects_invalid_exec_load_balance_health_check() {
     let mut exec_without_allowlist = valid_exec_health_check_config();
     exec_without_allowlist

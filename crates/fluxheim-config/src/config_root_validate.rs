@@ -100,6 +100,15 @@ impl Config {
         self.udp.validate()?;
         self.wasm.validate()?;
         self.validate_vhosts(ValidationScope::Server)?;
+        if validate_runtime_paths {
+            self.proxy.load_balance.health_check.validate_exec_path()?;
+            for host in &self.vhosts {
+                host.proxy.load_balance.health_check.validate_exec_path()?;
+                for proxy in host.routes.iter().filter_map(|route| route.proxy.as_ref()) {
+                    proxy.load_balance.health_check.validate_exec_path()?;
+                }
+            }
+        }
         self.validate_request_body_budget()?;
         self.validate_wasm_attachments()?;
         self.validate_geoip_policy()?;

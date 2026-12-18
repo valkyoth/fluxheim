@@ -384,6 +384,7 @@ fn parses_proxy_upstream_pool() {
         r#"
             [proxy.load_balance.health_check]
             protocol = "mysql"
+            mysql_allow_unauthenticated_probe = true
             connect_timeout_secs = 2
             read_timeout_secs = 2
             "#,

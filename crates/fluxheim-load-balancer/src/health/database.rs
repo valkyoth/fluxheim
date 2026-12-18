@@ -188,6 +188,15 @@ impl FluxHealthCheck for FluxMysqlHealthCheck {
 pub(super) fn configured_mysql_health_check(
     config: &ProxyConfig,
 ) -> FluxResult<Box<FluxMysqlHealthCheck>> {
+    if !config
+        .load_balance
+        .health_check
+        .mysql_allow_unauthenticated_probe
+    {
+        return Err(FluxError::InvalidInput(
+            "MySQL greeting checks require mysql_allow_unauthenticated_probe; prefer an authenticated exec probe",
+        ));
+    }
     if config.upstream_tls {
         return Err(FluxError::InvalidInput(
             "mysql health checks do not support upstream TLS yet",

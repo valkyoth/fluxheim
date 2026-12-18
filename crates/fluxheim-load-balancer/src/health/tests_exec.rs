@@ -27,17 +27,18 @@ use fluxheim_config::{
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-#[test]
-fn configures_exec_health_check() {
-    let health_check = configured_exec_health_check(&ProxyConfig {
+#[tokio::test]
+async fn configures_exec_health_check() {
+    let path = std::env::current_exe().unwrap().display().to_string();
+    let mut health_check = configured_exec_health_check(&ProxyConfig {
         load_balance: LoadBalanceConfig {
             health_check: LoadBalanceHealthCheckConfig {
                 protocol: LoadBalanceHealthCheckProtocol::Exec,
                 consecutive_success: 2,
                 consecutive_failure: 4,
-                exec_command: Some("/usr/local/libexec/fluxheim-health".to_owned()),
+                exec_command: Some(path.clone()),
                 exec_args: vec!["--probe".to_owned()],
-                exec_allowed_commands: vec!["/usr/local/libexec/fluxheim-health".to_owned()],
+                exec_allowed_commands: vec![path.clone()],
                 exec_timeout_secs: Some(3),
                 ..LoadBalanceHealthCheckConfig::default()
             },
@@ -49,7 +50,7 @@ fn configures_exec_health_check() {
 
     assert_eq!(health_check.consecutive_success, 2);
     assert_eq!(health_check.consecutive_failure, 4);
-    assert_eq!(health_check.command, "/usr/local/libexec/fluxheim-health");
+    assert_eq!(health_check.command, path);
     assert_eq!(health_check.args.as_ref(), ["--probe".to_owned()]);
     assert_eq!(health_check.timeout, Duration::from_secs(3));
     let backend = Backend::new("127.0.0.1:8080").unwrap();
@@ -57,6 +58,13 @@ fn configures_exec_health_check() {
         health_check.backend_summary(&backend),
         "127.0.0.1:8080 via exec"
     );
+    health_check.timeout = Duration::MAX;
+    assert!(matches!(
+        health_check.check(&backend).await,
+        Err(super::FluxError::InvalidInput(
+            "exec probe timeout out of range"
+        ))
+    ));
 }
 
 #[test]
@@ -127,7 +135,10 @@ async fn dropping_exec_probe_stops_child_and_descendant() {
     let started = dir.path().join("started");
     let leaked = dir.path().join("leaked");
     let check = super::exec::FluxExecHealthCheck {
-        command: "/bin/sh".into(),
+        command: std::fs::canonicalize("/bin/sh")
+            .unwrap()
+            .display()
+            .to_string(),
         args: vec![
             "-c".into(),
             "(sleep 1; echo child >> \"$2\") & echo ready > \"$1\"; wait; echo parent >> \"$2\""
@@ -206,4 +217,47 @@ async fn completed_probe_reaps_descendants() {
     assert!(dir.path().join("started").exists());
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(!dir.path().join("leaked").exists());
+}
+
+#[tokio::test]
+async fn exec_rejects_relative_and_missing_allowlisted_commands() {
+    for command in ["./probe", "probe", "/missing/fluxheim-exec-probe"] {
+        let mut proxy = ProxyConfig::default();
+        let check = &mut proxy.load_balance.health_check;
+        check.exec_command = Some(command.into());
+        check.exec_allowed_commands = vec![command.into()];
+        assert!(configured_exec_health_check(&proxy).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_revalidates_trusted_script_before_each_launch() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = fluxheim_common::test_support::test_root();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let path = dir.path().join("probe");
+    std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+    let mode =
+        |bits| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits)).unwrap();
+    let mut proxy = ProxyConfig::default();
+    let check = &mut proxy.load_balance.health_check;
+    check.exec_command = Some(path.display().to_string());
+    check.exec_allowed_commands = vec![path.display().to_string()];
+    for bits in [0o600, 0o775, 0o4755] {
+        mode(bits);
+        assert!(configured_exec_health_check(&proxy).is_err());
+    }
+    mode(0o700);
+    let probe = configured_exec_health_check(&proxy).unwrap();
+    let backend = Backend::new("127.0.0.1:8080").unwrap();
+    probe.check(&backend).await.unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(probe.check(&backend).await.is_err());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let moved = dir.path().join("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    symlink(moved, &path).unwrap();
+    assert!(configured_exec_health_check(&proxy).is_err());
+    assert!(probe.check(&backend).await.is_err());
 }

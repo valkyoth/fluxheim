@@ -3,12 +3,14 @@ use std::time::Instant;
 
 pub(super) type Key = [u8; 32];
 const MAINTENANCE_BATCH: usize = 32;
+const MAX_CONFIRMED_PER_NETWORK: usize = 64;
 // Bound time spent copying rows and leave space for policy overrides.
 pub(super) const CHECKPOINT_ROWS: usize = 65536;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Entry {
     pub(super) backend_key: u64,
+    pub(super) network: u64,
     pub(super) expires_at: Instant,
 }
 
@@ -16,6 +18,7 @@ pub(super) struct Entry {
 pub(super) struct Table {
     entries: HashMap<Key, Entry>,
     protected_limit: usize,
+    confirmed_by_network: HashMap<u64, usize>,
     confirmed: BTreeSet<(Instant, Key)>,
     probation: BTreeSet<(Instant, Key)>,
     by_backend: HashMap<u64, BTreeSet<Key>>,
@@ -28,7 +31,14 @@ impl Table {
 
     fn remove(&mut self, key: &Key) {
         if let Some(old) = self.entries.remove(key) {
-            self.confirmed.remove(&(old.expires_at, *key));
+            if self.confirmed.remove(&(old.expires_at, *key))
+                && let Some(count) = self.confirmed_by_network.get_mut(&old.network)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.confirmed_by_network.remove(&old.network);
+                }
+            }
             self.probation.remove(&(old.expires_at, *key));
             if let Some(bucket) = self.by_backend.get_mut(&old.backend_key) {
                 bucket.remove(key);
@@ -42,16 +52,20 @@ impl Table {
     pub(super) fn lookup(&mut self, key: &Key, now: Instant) -> Option<u64> {
         let entry = self.entries.get(key)?;
         if entry.expires_at > now {
-            // A second observation protects a session from one-hit churn.
-            // Reserve a probation slot even when all clients return.
+            // Promotions never demote a live assignment. Keep at least one
+            // provisional slot and limit protection per source network.
             let row = (entry.expires_at, *key);
-            if self.protected_limit > 0 && self.probation.remove(&row) {
-                if self.confirmed.len() >= self.protected_limit
-                    && let Some(old) = self.confirmed.pop_first()
-                {
-                    self.probation.insert(old);
-                }
+            if self.confirmed.len() < self.protected_limit
+                && self
+                    .confirmed_by_network
+                    .get(&entry.network)
+                    .copied()
+                    .unwrap_or_default()
+                    < MAX_CONFIRMED_PER_NETWORK
+                && self.probation.remove(&row)
+            {
                 self.confirmed.insert(row);
+                *self.confirmed_by_network.entry(entry.network).or_default() += 1;
             }
             return Some(entry.backend_key);
         }
@@ -161,6 +175,7 @@ fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
     let now = Instant::now();
     let mut table = Table::default();
     let entry = |backend_key, secs| Entry {
+        network: 0,
         backend_key,
         expires_at: now + std::time::Duration::from_secs(secs),
     };
@@ -188,13 +203,13 @@ fn returning_sessions_survive_churn_but_still_expire() {
             [id; 32],
             Entry {
                 backend_key: id.into(),
+                network: 0,
                 expires_at: now + std::time::Duration::from_secs(id.into()),
             },
             3,
         );
-        if id <= 2 {
-            assert_eq!(table.lookup(&[id; 32], now), Some(id.into()));
-        }
+        // Even repeated new identities must not demote either initial session.
+        assert_eq!(table.lookup(&[id; 32], now), Some(id.into()));
     }
     assert_eq!(table.len(), 3);
     assert_eq!(table.lookup(&[1; 32], now), Some(1));
@@ -205,4 +220,35 @@ fn returning_sessions_survive_churn_but_still_expire() {
     );
     table.expire(now + std::time::Duration::from_secs(101));
     assert_eq!(table.counts(None), (0, HashMap::new()));
+}
+
+#[test]
+fn promotion_budgets_are_isolated_and_reclaimed() {
+    let now = Instant::now();
+    let mut table = Table::default();
+    for id in 0..=100 {
+        let network = if id < 100 { 10 } else { 20 };
+        table.insert(
+            [id; 32],
+            Entry {
+                network,
+                backend_key: network,
+                expires_at: now + std::time::Duration::from_secs(60),
+            },
+            128,
+        );
+        table.lookup(&[id; 32], now);
+    }
+    assert_eq!(
+        table.confirmed_by_network,
+        HashMap::from([(10, 64), (20, 1)])
+    );
+    table.remove(&[0; 32]);
+    table.lookup(&[99; 32], now);
+    assert_eq!(table.confirmed_by_network[&10], 64);
+    for _ in 0..4 {
+        table.expire(now + std::time::Duration::from_secs(61));
+    }
+    assert!(table.confirmed_by_network.is_empty());
+    assert_eq!(table.len(), 0);
 }

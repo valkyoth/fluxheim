@@ -366,14 +366,20 @@ struct BackendCapacity {
     available: Arc<tokio::sync::Notify>,
 }
 
+const MAX_TARGETED_WAITS: usize = 8;
+enum QueueWatches {
+    Targeted(Vec<(u64, CapacityWait)>),
+    Shared,
+}
+
 type CapacityWait = std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>;
 
 #[derive(Default)]
 pub(super) struct BackendConnectionCounters {
     pub(super) available: Arc<tokio::sync::Notify>,
-    pub(super) retry_leader: tokio::sync::Mutex<()>,
+    pub(super) retry_leader: Arc<tokio::sync::Mutex<()>>,
     counters: Arc<Mutex<std::collections::HashMap<u64, Arc<BackendCapacity>>>>,
-    waits: Option<Mutex<std::collections::HashMap<u64, CapacityWait>>>,
+    waits: Option<Mutex<QueueWatches>>,
 }
 
 impl BackendConnectionCounters {
@@ -383,34 +389,44 @@ impl BackendConnectionCounters {
         Self {
             counters: self.counters.clone(),
             available: self.available.clone(),
-            waits: Some(Mutex::default()),
-            ..Default::default()
+            waits: Some(Mutex::new(QueueWatches::Targeted(Vec::new()))),
+            retry_leader: self.retry_leader.clone(),
         }
     }
 
     pub(super) fn into_waits(self) -> Vec<CapacityWait> {
-        self.waits
-            .map(|w| {
-                w.into_inner()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .into_values()
-                    .collect()
-            })
-            .unwrap_or_default()
+        match self
+            .waits
+            .map(|w| w.into_inner().unwrap_or_else(|e| e.into_inner()))
+        {
+            Some(QueueWatches::Targeted(waits)) => {
+                waits.into_iter().map(|(_, wait)| wait).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn watch(&self, backend: &impl BackendIdentity, counter: &BackendCapacity) {
-        if let Some(waits) = &self.waits {
-            waits
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(backend_key(backend))
-                .or_insert_with(|| {
-                    let mut wait = Box::pin(counter.available.clone().notified_owned());
-                    wait.as_mut().enable();
-                    wait
-                });
+        let Some(watches) = &self.waits else {
+            return;
+        };
+        let mut state = watches.lock().unwrap_or_else(|e| e.into_inner());
+        let QueueWatches::Targeted(waits) = &mut *state else {
+            return;
+        };
+        let key = backend_key(backend);
+        if waits.iter().any(|(id, _)| *id == key) {
+            return;
         }
+        if waits.len() == MAX_TARGETED_WAITS {
+            // The pool notification was armed before selection. Drop all
+            // subscriptions now, not after scanning the remaining candidates.
+            *state = QueueWatches::Shared;
+            return;
+        }
+        let mut wait = Box::pin(counter.available.clone().notified_owned());
+        wait.as_mut().enable();
+        waits.push((key, wait));
     }
 
     pub(super) fn has_capacity(&self, backend: &impl BackendIdentity, limit: usize) -> bool {

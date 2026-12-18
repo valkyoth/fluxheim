@@ -139,6 +139,8 @@ pub struct ProxyConfig {
 }
 
 pub const MAX_PROXY_UPSTREAMS: usize = 64;
+pub const KETAMA_POINTS_PER_WEIGHT: usize = 160;
+pub const MAX_KETAMA_POINTS: usize = 1_000_000;
 pub const MAX_PROXY_ERROR_PAGES: usize = 64;
 pub const DEFAULT_PROXY_DOWNSTREAM_READ_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_PROXY_DOWNSTREAM_WRITE_TIMEOUT_SECS: u64 = 30;

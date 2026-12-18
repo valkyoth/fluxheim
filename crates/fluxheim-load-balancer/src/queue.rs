@@ -75,8 +75,8 @@ impl UpstreamLoadBalancer {
                     queue_wait: Some(queued_at.elapsed()),
                 };
             }
-            // A restricted candidate set must not consume the pool wake
-            // intended for another backend. Unrestricted waiters share one queue.
+            // Small restricted sets use targeted wakes. Broad sets switch to
+            // the already registered pool wait during candidate inspection.
             let waits = counters.into_waits();
             let capacity = async {
                 if waits.is_empty() || waits.len() == self.inner.backend_count() {

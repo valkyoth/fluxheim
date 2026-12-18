@@ -167,3 +167,56 @@ async fn release_wakes_the_matching_hash_waiter_before_polling() {
     drop(a);
     assert_eq!(pool.runtime_stats().queue.waiting, 0);
 }
+
+#[tokio::test]
+async fn subscriptions_fall_back_to_pool_at_ninth_distinct_member() {
+    let counters = super::state::BackendConnectionCounters::default();
+    for count in [1, 8, 9, 255] {
+        let watching = counters.watching();
+        assert!(Arc::ptr_eq(&watching.retry_leader, &counters.retry_leader));
+        for n in 0..count {
+            let backend = FluxBackend::new(&format!("127.0.0.1:{}", 3000 + n)).unwrap();
+            for _ in 0..2 {
+                assert!(!watching.has_capacity(&backend, 0));
+            }
+        }
+        assert_eq!(
+            watching.into_waits().len(),
+            if count <= 8 { count } else { 0 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn broad_queue_with_disabled_member_uses_pool_notification() {
+    let addresses: Vec<_> = (3000..3010).map(|p| format!("127.0.0.1:{p}")).collect();
+    let pool = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
+        disabled_upstreams: vec![addresses[9].clone()],
+        upstreams: addresses,
+        upstream_max_in_flight: vec![1; 10],
+        load_balance: LoadBalanceConfig {
+            queue: LoadBalanceQueueConfig {
+                max_waiting: 1,
+                timeout_ms: 2000,
+                retry_interval_ms: 2000,
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    let request = request();
+    let mut held: Vec<_> = (0..9)
+        .map(|_| pool.select(&request, None).unwrap())
+        .collect();
+    let mut waiter = Box::pin(pool.select_or_wait(&request, None));
+    assert!(futures::poll!(&mut waiter).is_pending());
+    drop(held.pop());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), waiter)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

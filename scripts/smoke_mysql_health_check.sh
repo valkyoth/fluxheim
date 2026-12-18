@@ -39,6 +39,7 @@ FLUXHEIM_PID=
 
 cleanup() {
     status=$?
+    rm -f "$TMP_DIR/ready.cnf"
 
     if [ -n "$FLUXHEIM_PID" ]; then
         kill "$FLUXHEIM_PID" 2>/dev/null || true
@@ -135,6 +136,7 @@ require_command cargo
 require_command curl
 require_command podman
 require_command python3
+[ -x /usr/bin/mysql ] || { echo "Install the MySQL-compatible client at /usr/bin/mysql" >&2; exit 1; }
 
 "$ROOT_DIR/scripts/validate-features.sh" proxy,load-balancer,metrics
 (
@@ -150,8 +152,10 @@ podman run -d \
     -e "MARIADB_DATABASE=fluxheim_smoke" \
     "$MYSQL_IMAGE" >"$TMP_DIR/mysql.container"
 
+# The image's temporary initialization server accepts socket connections
+# before it shuts down. Only the final server accepts TCP connections.
 i=0
-until mysql_exec -e "SELECT 1;" >/dev/null 2>&1; do
+until mysql_exec --protocol=TCP --host=127.0.0.1 -e "SELECT 1;" >/dev/null 2>&1; do
     i=$((i + 1))
     if [ "$i" -gt 160 ]; then
         echo "timed out waiting for MariaDB" >&2
@@ -161,7 +165,20 @@ until mysql_exec -e "SELECT 1;" >/dev/null 2>&1; do
     sleep 0.25
 done
 
+# Use a dedicated account with no database grants. Keep the password out of
+# command arguments and remove its option file even when logs are retained.
+probe_password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+printf "CREATE USER 'fh_ready'@'%%' IDENTIFIED BY '%s';\n" "$probe_password" |
+    podman exec -i "$MYSQL_NAME" mariadb -uroot "--password=$MYSQL_ROOT_PASSWORD"
+(umask 077; printf '[client]\nuser=fh_ready\npassword=%s\n' "$probe_password" >"$TMP_DIR/ready.cnf")
+unset probe_password
+install -m 700 "$ROOT_DIR/examples/mysql-ready.sh" "$TMP_DIR/mysql-ready"
 initial_aborted_connects=$(mysql_aborted_connects)
+if FLUXHEIM_HEALTH_BACKEND_HOST=127.0.0.1 FLUXHEIM_HEALTH_BACKEND_PORT="$MYSQL_PORT" \
+    "$TMP_DIR/mysql-ready" "$TMP_DIR/ready.cnf" "$MYSQL_BAD_PORT"; then
+    echo "readiness helper accepted a port outside its allowlist" >&2
+    exit 1
+fi
 
 cat > "$TMP_DIR/fluxheim.toml" <<EOF_CONFIG
 [server]
@@ -214,6 +231,7 @@ all_down_status = 503
 [vhosts.proxy.load_balance.health_check]
 enabled = true
 protocol = "mysql"
+mysql_allow_unauthenticated_probe = true
 interval_secs = 1
 consecutive_success = 1
 consecutive_failure = 1
@@ -222,6 +240,38 @@ read_timeout_secs = 1
 EOF_CONFIG
 
 export FLUXHEIM_ADMIN_TOKEN="mysql-health-smoke-token"
+sed '/^protocol = "mysql"/,$d' "$TMP_DIR/fluxheim.toml" >"$TMP_DIR/auth.toml"
+cat >>"$TMP_DIR/auth.toml" <<EOF_CONFIG
+protocol = "exec"
+exec_command = "$TMP_DIR/mysql-ready"
+exec_allowed_commands = ["$TMP_DIR/mysql-ready"]
+exec_args = ["$TMP_DIR/ready.cnf", "$MYSQL_PORT"]
+exec_timeout_secs = 4
+interval_secs = 1
+consecutive_success = 1
+consecutive_failure = 1
+EOF_CONFIG
+select_count() {
+    mysql_exec -e "SHOW GLOBAL STATUS LIKE 'Com_select';" | awk '$1 == "Com_select" {print $2}'
+}
+before=$(select_count)
+"$ROOT_DIR/target/debug/fluxheim" --config "$TMP_DIR/auth.toml" >"$TMP_DIR/auth.log" 2>&1 &
+FLUXHEIM_PID=$!
+wait_http "http://127.0.0.1:$ADMIN_PORT/_fluxheim/health"
+tries=0
+while [ "$(select_count)" -lt "$((before + 2))" ]; do
+    tries=$((tries+1))
+    if [ "$tries" -gt 40 ]; then
+        cat "$TMP_DIR/auth.log" >&2
+        exit 1
+    fi
+    sleep 0.25
+done
+kill "$FLUXHEIM_PID"
+wait "$FLUXHEIM_PID"
+FLUXHEIM_PID=
+[ "$(mysql_aborted_connects)" -eq "$initial_aborted_connects" ]
+echo "authenticated local MySQL SELECT 1 probes completed without aborted connects"
 "$ROOT_DIR/target/debug/fluxheim" --config "$TMP_DIR/fluxheim.toml" >"$TMP_DIR/fluxheim.log" 2>&1 &
 FLUXHEIM_PID=$!
 
