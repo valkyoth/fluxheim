@@ -138,23 +138,35 @@ pub(super) fn publish(path: &Path, contents: &[u8], replace: bool) -> io::Result
     }
     #[cfg(windows)]
     {
-        let mut temp = tempfile::Builder::new()
-            .prefix(".load-balancer-")
-            .tempfile_in(parent)?;
-        fluxheim_config::fs_trust::harden_confidential_file(temp.as_file_mut())?;
-        temp.write_all(contents)?;
-        temp.as_file().sync_all()?;
-        let persisted = if replace {
+        let temp = write_confidential_temp(parent, |file| file.write_all(contents))?;
+        if replace {
             temp.persist(path)
         } else {
             temp.persist_noclobber(path)
         }
         .map_err(|error| error.error)?;
-        persisted.sync_all()?;
         fluxheim_config::fs_trust::sync_directory(parent)
     }
     #[cfg(not(any(unix, windows)))]
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(windows)]
+fn write_confidential_temp(
+    parent: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<tempfile::TempPath> {
+    // The confidential creator requests WRITE_DAC and verifies the parent
+    // and protected file ACL before any state or key bytes are written.
+    let (mut file, temp) = tempfile::Builder::new()
+        .prefix(".load-balancer-")
+        .make_in(parent, fluxheim_config::fs_trust::create_confidential_file)?
+        .into_parts();
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    // The exclusive handle must close before either cleanup or publication.
+    drop(file);
+    result?;
+    Ok(temp)
 }
 
 fn require_real_directory(path: &Path) -> io::Result<()> {
@@ -198,6 +210,34 @@ mod tests {
     use super::*;
     use crate::policy;
     use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_state_write_removes_exclusive_temporary_file() {
+        let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+        let error = write_confidential_temp(dir.path(), |file| {
+            file.write_all(b"partial")?;
+            Err(io::ErrorKind::WriteZero.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn affinity_key_publication_is_confidential_and_never_clobbers() {
+        let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+        let state = dir.path().join("state.json");
+        let key = dir.path().join("state.json.affinity-key");
+        let first = affinity_secret(&state).unwrap();
+        assert_eq!(
+            publish(&key, &[0; 32], false).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let reopened = affinity_secret(&state).unwrap();
+        assert!(first.with_secret(|a| reopened.with_secret(|b| a == b)));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     #[cfg(unix)]

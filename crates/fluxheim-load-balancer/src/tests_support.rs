@@ -4,10 +4,22 @@ use super::backend_key;
 use super::selection_hash::fnv1a64_with_seed;
 
 pub(super) fn exec_probe() -> (tempfile::TempDir, String) {
-    use fluxheim_common::test_support::{stage_test_executable, test_root};
-    let dir = tempfile::tempdir_in(test_root()).unwrap();
-    let command = stage_test_executable(dir.path());
-    (dir, command)
+    let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    // Embed the private fixture directory at compile time. The probe never
+    // derives executable or marker paths from runtime arguments or argv[0].
+    let status = std::process::Command::new("rustc")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/exec_probe.rs"
+        ))
+        .args(["--edition=2024", "-o", "probe.exe"])
+        .current_dir(dir.path())
+        .env("FLUXHEIM_PROBE_DIR", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let path = dir.path().join("probe.exe");
+    (dir, path.to_str().unwrap().to_owned())
 }
 
 pub(super) fn install_test_crypto_provider() {

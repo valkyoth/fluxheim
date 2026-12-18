@@ -160,42 +160,13 @@ async fn dropping_exec_probe_stops_child_and_descendant() {
     assert!(!leaked.exists());
 }
 
-// Use the test binary as a portable probe and descendant, including on Windows.
-#[test]
-fn exec_tree_fixture() {
-    if std::env::var_os("FLUXHEIM_HEALTH_BACKEND_ADDR").is_none() {
-        return;
-    }
-    let executable = std::env::current_exe().unwrap();
-    let dir = executable.parent().unwrap();
-    if dir.join("leader").exists() {
-        std::fs::write(dir.join("started"), []).unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        std::fs::write(dir.join("leaked"), []).unwrap();
-        return;
-    }
-    std::fs::write(dir.join("leader"), []).unwrap();
-    #[allow(clippy::zombie_processes)] // Intentionally outlives the probe leader.
-    let _child = std::process::Command::new(&executable)
-        .arg("exec_tree_fixture")
-        .spawn()
-        .unwrap();
-    for _ in 0..300 {
-        if dir.join("started").exists() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("descendant did not start");
-}
-
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn completed_probe_reaps_descendants() {
     let (dir, command) = crate::tests_support::exec_probe();
     let check = super::exec::FluxExecHealthCheck {
         command,
-        args: vec!["exec_tree_fixture".into()].into(),
+        args: vec!["--leader".into()].into(),
         timeout: Duration::from_secs(8),
         consecutive_failure: 1,
         consecutive_success: 1,

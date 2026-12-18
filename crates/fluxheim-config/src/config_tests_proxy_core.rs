@@ -340,7 +340,16 @@ fn parses_proxy_upstream_pool() {
 
     let mut exec_config = valid_exec_health_check_config();
     let probe_dir = TestDir::new("exec-probe");
-    let exec_command = fluxheim_common::test_support::stage_test_executable(probe_dir.path());
+    // This test checks the path and permissions only. Real process launches
+    // are exercised by the load balancer's exec tests.
+    let probe = probe_dir.child("probe.exe");
+    fs::write(&probe, b"#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let exec_command = probe.to_str().unwrap().to_owned();
     exec_config.proxy.load_balance.health_check.exec_command = Some(exec_command.clone());
     exec_config
         .proxy
