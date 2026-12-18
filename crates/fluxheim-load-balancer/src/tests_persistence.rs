@@ -218,6 +218,36 @@ fn managed_cookie_churn_never_populates_the_table() {
 }
 
 #[test]
+fn skipped_affinity_still_routes_requests_without_displacing_a_live_session() {
+    let mut config = ProxyConfig {
+        upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
+        ..Default::default()
+    };
+    config.load_balance.persistence = LoadBalancePersistenceConfig {
+        enabled: true,
+        table_max_entries: 1,
+        ttl_secs: 60,
+        ..Default::default()
+    };
+    let pool = UpstreamLoadBalancer::from_proxy_config(&config)
+        .unwrap()
+        .unwrap();
+    let select = |client| {
+        let client = IpAddr::V4(Ipv4Addr::new(192, 0, 2, client));
+        pool.select(&request(), Some(client))
+            .unwrap()
+            .persistence_outcome
+    };
+    use LoadBalancerPersistenceOutcome::{Hit, Miss};
+    assert_eq!(select(1), Some(Miss));
+    assert_eq!(select(2), Some(Miss));
+    assert_eq!(select(3), Some(Miss));
+    assert_eq!(select(3), Some(Miss));
+    assert_eq!(select(2), Some(Hit));
+    assert_eq!(pool.runtime_stats().persistence.entry_count, 1);
+}
+
+#[test]
 fn source_ip_persistence_reuses_selected_backend() {
     install_test_crypto_provider();
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {

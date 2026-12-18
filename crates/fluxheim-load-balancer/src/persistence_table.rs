@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) type Key = [u8; 32];
 const MAINTENANCE_BATCH: usize = 32;
@@ -16,6 +16,51 @@ pub(super) struct Entry {
     pub(super) expires_at: Instant,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Write {
+    Inserted,
+    Replaced,
+    Skipped,
+}
+
+// Only allocated at the first live eviction. The keyed prefix tags spread
+// sources over a fixed 4 KiB: collisions share a limit, never extra capacity.
+const EVICTION_BUCKETS: usize = 1024;
+#[derive(Debug)]
+struct EvictionWindow {
+    started: Instant,
+    networks: [u16; EVICTION_BUCKETS],
+    aggregates: [u16; EVICTION_BUCKETS],
+}
+
+impl EvictionWindow {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            networks: [0; EVICTION_BUCKETS],
+            aggregates: [0; EVICTION_BUCKETS],
+        }
+    }
+
+    fn admit(&mut self, now: Instant, entry: &Entry, reserve: usize) -> bool {
+        if now.saturating_duration_since(self.started) >= Duration::from_secs(1) {
+            self.started = now;
+            self.networks.fill(0);
+            self.aggregates.fill(0);
+        }
+        let network = &mut self.networks[entry.network as usize % EVICTION_BUCKETS];
+        let aggregate = &mut self.aggregates[entry.aggregate as usize % EVICTION_BUCKETS];
+        if usize::from(*network) >= reserve.div_ceil(4).min(64)
+            || usize::from(*aggregate) >= reserve.div_ceil(2).min(1024)
+        {
+            return false;
+        }
+        *network += 1;
+        *aggregate += 1;
+        true
+    }
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Table {
     entries: HashMap<Key, Entry>,
@@ -24,6 +69,7 @@ pub(super) struct Table {
     confirmed_by_aggregate: HashMap<u64, usize>,
     confirmed: BTreeSet<(Instant, Key)>,
     probation: BTreeSet<(Instant, Key)>,
+    evictions: Option<Box<EvictionWindow>>,
     by_backend: HashMap<u64, BTreeSet<Key>>,
 }
 
@@ -90,22 +136,35 @@ impl Table {
         None
     }
 
-    pub(super) fn insert(&mut self, key: Key, entry: Entry, capacity: usize) -> bool {
+    pub(super) fn insert(&mut self, key: Key, entry: Entry, capacity: usize) -> Write {
+        self.insert_at(key, entry, capacity, Instant::now())
+    }
+
+    fn insert_at(&mut self, key: Key, entry: Entry, capacity: usize, now: Instant) -> Write {
         if capacity == 0 {
-            return false;
+            return Write::Skipped;
         }
-        self.protected_limit = capacity.saturating_sub(capacity.div_ceil(10));
+        let reserve = capacity.div_ceil(10);
+        self.protected_limit = capacity.saturating_sub(reserve);
         let fresh = !self.entries.contains_key(&key);
         if !fresh {
             self.remove(&key);
         } else if self.len() >= capacity {
             let victim = self
                 .earliest()
-                .filter(|(expiry, _)| *expiry <= Instant::now())
+                .filter(|(expiry, _)| *expiry <= now)
                 .or_else(|| self.probation.first().copied());
-            let Some((_, old)) = victim else {
-                return false;
+            let Some((expiry, old)) = victim else {
+                return Write::Skipped;
             };
+            if expiry > now
+                && !self
+                    .evictions
+                    .get_or_insert_with(|| Box::new(EvictionWindow::new(now)))
+                    .admit(now, &entry, reserve)
+            {
+                return Write::Skipped;
+            }
             self.remove(&old);
         }
         self.probation.insert((entry.expires_at, key));
@@ -115,10 +174,12 @@ impl Table {
             .or_default()
             .insert(key);
         self.entries.insert(key, entry);
-        if !fresh {
-            self.lookup(&key, Instant::now());
+        if fresh {
+            Write::Inserted
+        } else {
+            self.lookup(&key, now);
+            Write::Replaced
         }
-        fresh
     }
 
     fn earliest(&self) -> Option<(Instant, Key)> {
@@ -188,6 +249,113 @@ impl Table {
 }
 
 #[test]
+fn live_evictions_charge_both_prefix_levels_before_removal() {
+    let mut table = Table::default();
+    let now = Instant::now();
+    let row = |network, aggregate| Entry {
+        backend_key: 10,
+        network,
+        aggregate,
+        expires_at: now + Duration::from_secs(60),
+    };
+    // Four reserved slots: one live eviction per network, two per aggregate.
+    for id in 0..40 {
+        let mut entry = row(10, 20);
+        if id == 3 {
+            entry.expires_at = now + Duration::from_millis(500);
+        }
+        assert_eq!(table.insert_at([id; 32], entry, 40, now), Write::Inserted);
+    }
+    assert!(table.evictions.is_none());
+    assert_eq!(
+        table.insert_at([40; 32], row(10, 20), 40, now),
+        Write::Inserted
+    );
+    let before = table.probation.clone();
+    assert_eq!(
+        table.insert_at([41; 32], row(10, 20), 40, now),
+        Write::Skipped
+    );
+    assert_eq!(table.probation, before);
+    assert_eq!(
+        table.insert_at([42; 32], row(11, 20), 40, now),
+        Write::Inserted
+    );
+    assert_eq!(
+        table.insert_at([43; 32], row(12, 20), 40, now),
+        Write::Skipped
+    );
+    assert_eq!(
+        table.insert_at([44; 32], row(13, 21), 40, now),
+        Write::Inserted
+    );
+    assert_eq!(
+        table.insert_at([40; 32], row(10, 20), 40, now),
+        Write::Replaced
+    );
+    let end = now + Duration::from_secs(1);
+    assert_eq!(
+        table.insert_at([45; 32], row(10, 20), 40, end - Duration::from_millis(1)),
+        Write::Skipped
+    );
+    assert_eq!(
+        table.insert_at([45; 32], row(10, 20), 40, end),
+        Write::Inserted
+    );
+    assert_eq!(table.len(), 40);
+    assert_eq!(table.probation.len() + table.confirmed.len(), 40);
+}
+
+#[test]
+fn exhausted_eviction_budget_does_not_prevent_reclaiming_expired_rows() {
+    let now = Instant::now();
+    let mut table = Table::default();
+    let mut entry = Entry {
+        backend_key: 1,
+        network: 0,
+        aggregate: 0,
+        expires_at: now + Duration::from_millis(500),
+    };
+    assert_eq!(table.insert_at([1; 32], entry, 1, now), Write::Inserted);
+    assert_eq!(table.insert_at([2; 32], entry, 1, now), Write::Inserted);
+    assert_eq!(table.insert_at([3; 32], entry, 1, now), Write::Skipped);
+    let later = entry.expires_at;
+    entry.expires_at = later + Duration::from_secs(5);
+    assert_eq!(table.insert_at([3; 32], entry, 1, later), Write::Inserted);
+    assert_eq!(table.lookup(&[3; 32], later), Some(1));
+    assert_eq!(table.insert_at([4; 32], entry, 1, later), Write::Skipped);
+}
+
+#[test]
+fn large_tables_cap_evictions_even_when_networks_change() {
+    let now = Instant::now();
+    let mut window = EvictionWindow::new(now);
+    for network in 0..16 {
+        let entry = Entry {
+            network,
+            aggregate: 7,
+            backend_key: 1,
+            expires_at: now + Duration::from_secs(60),
+        };
+        for _ in 0..64 {
+            assert!(window.admit(now, &entry, 100_000));
+        }
+        assert!(!window.admit(now, &entry, 100_000));
+    }
+    let mut entry = Entry {
+        network: 16,
+        aggregate: 7,
+        backend_key: 1,
+        expires_at: now + Duration::from_secs(60),
+    };
+    assert!(!window.admit(now, &entry, 100_000));
+    entry.aggregate = 8;
+    assert!(window.admit(now, &entry, 100_000));
+    entry.network = EVICTION_BUCKETS as u64;
+    assert!(!window.admit(now, &entry, 100_000));
+}
+
+#[test]
 fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
     let now = Instant::now();
     let mut table = Table::default();
@@ -199,7 +367,7 @@ fn replacement_eviction_and_bounded_expiry_keep_indexes_in_sync() {
     };
     table.insert([1; 32], entry(1, 10), 2);
     table.insert([2; 32], entry(1, 20), 2);
-    assert!(!table.insert([1; 32], entry(2, 30), 2));
+    assert_eq!(table.insert([1; 32], entry(2, 30), 2), Write::Replaced);
     table.insert([3; 32], entry(3, 40), 2);
     assert_eq!(table.lookup(&[2; 32], now), None);
     assert_eq!(table.counts(None), (2, HashMap::from([(2, 1), (3, 1)])));
@@ -221,8 +389,8 @@ fn returning_sessions_survive_churn_but_still_expire() {
             [id; 32],
             Entry {
                 backend_key: id.into(),
-                network: 0,
-                aggregate: 0,
+                network: id.into(),
+                aggregate: id.into(),
                 expires_at: now + std::time::Duration::from_secs(id.into()),
             },
             3,
@@ -280,16 +448,19 @@ fn aggregate_limit_and_provisional_reserve_are_independent() {
     let add = |table: &mut Table, id: u64, aggregate, capacity| {
         let mut key = [0; 32];
         key[..8].copy_from_slice(&id.to_le_bytes());
-        assert!(table.insert(
-            key,
-            Entry {
-                backend_key: 1,
-                network: id,
-                aggregate,
-                expires_at: now + std::time::Duration::from_secs(60),
-            },
-            capacity
-        ));
+        assert_eq!(
+            table.insert(
+                key,
+                Entry {
+                    backend_key: 1,
+                    network: id,
+                    aggregate,
+                    expires_at: now + std::time::Duration::from_secs(60),
+                },
+                capacity
+            ),
+            Write::Inserted
+        );
         assert_eq!(table.lookup(&key, now), Some(1));
         key
     };
@@ -312,7 +483,7 @@ fn aggregate_limit_and_provisional_reserve_are_independent() {
     for capacity in [1, 10, 11, 100] {
         let mut small = Table::default();
         for id in 0..2 * capacity {
-            add(&mut small, id as u64, 10, capacity);
+            add(&mut small, id as u64, id as u64, capacity);
         }
         assert_eq!(small.probation.len(), capacity.div_ceil(10));
         assert_eq!(small.len(), capacity);

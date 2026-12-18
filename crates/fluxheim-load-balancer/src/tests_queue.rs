@@ -30,7 +30,15 @@ use super::{
 use fluxheim_common::test_support::{safe_child_path, unique_temp_path};
 
 #[test]
-fn direct_construction_enforces_queue_and_ejection_limits() {
+fn both_constructors_enforce_queue_and_ejection_limits() {
+    let background = |config: &ProxyConfig| {
+        UpstreamLoadBalancer::background_service_from_proxy_config(
+            "test",
+            "example.test",
+            None,
+            config,
+        )
+    };
     let mut config = ProxyConfig {
         upstreams: vec!["127.0.0.1:3000".into(), "127.0.0.1:3001".into()],
         ..Default::default()
@@ -38,7 +46,7 @@ fn direct_construction_enforces_queue_and_ejection_limits() {
     config.load_balance.passive_health.enabled = true;
     config.load_balance.passive_health.ejection_secs = 3600;
     config.load_balance.queue = LoadBalanceQueueConfig {
-        max_waiting: 1,
+        max_waiting: 100_000,
         timeout_ms: 60_000,
         retry_interval_ms: 1000,
     };
@@ -47,20 +55,34 @@ fn direct_construction_enforces_queue_and_ejection_limits() {
             .unwrap()
             .is_some()
     );
-    for (timeout, retry, eject) in [
-        (u64::MAX, 1, 1),
-        (100, u64::MAX, 1),
-        (100, 1, u64::MAX),
-        (60_001, 1, 1),
-        (100, 1, 3601),
+    assert!(background(&config).unwrap().is_some());
+    for (waiting, timeout, retry, eject) in [
+        (usize::MAX, 100, 1, 1),
+        (100_001, 100, 1, 1),
+        (1, u64::MAX, 1, 1),
+        (1, 100, u64::MAX, 1),
+        (1, 100, 1, u64::MAX),
+        (1, 60_001, 1, 1),
+        (1, 100, 1, 3601),
     ] {
+        config.load_balance.queue.max_waiting = waiting;
         config.load_balance.queue.timeout_ms = timeout;
         config.load_balance.queue.retry_interval_ms = retry;
         config.load_balance.passive_health.ejection_secs = eject;
         assert!(
             matches!(UpstreamLoadBalancer::from_proxy_config(&config), Err(e) if e.kind() == ErrorKind::InvalidInput)
         );
+        assert!(matches!(background(&config), Err(e) if e.kind() == ErrorKind::InvalidInput));
     }
+    // Neither the no-pool shortcut nor file discovery should precede validation.
+    config.upstreams.clear();
+    assert!(matches!(background(&config), Err(e) if e.kind() == ErrorKind::InvalidInput));
+    config.upstreams_file = Some(unique_temp_path("invalid-limits-no-discovery"));
+    assert!(matches!(background(&config), Err(e) if e.kind() == ErrorKind::InvalidInput));
+}
+
+#[test]
+fn passive_health_handles_unrepresentable_deadlines() {
     let health = PassiveHealthState::from_config(&LoadBalancePassiveHealthConfig {
         consecutive_failure: 1,
         ejection_secs: u64::MAX,

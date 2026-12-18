@@ -288,7 +288,12 @@ must expose that path; ELF execution does not fall back to a path lookup.
 For a helper distributed as a link, install a dedicated trusted copy and
 update both the command and allowlist. Configured exec probes run serially per
 pool. Across pools, at most 16 path inspections run at once. Waiting for an
-inspection slot counts toward the probe timeout. Scripts and other platforms rely on trusted directories remaining under operator control.
+inspection slot counts toward the probe timeout. **Keep the helper, its
+interpreter and their parent directories on reliable local storage.** A
+blocked filesystem call can retain a slot after timeout until the OS returns.
+If all slots are stuck, checks in other pools can time out and mark healthy
+members unavailable. Scripts and other platforms rely on trusted directories
+remaining under operator control.
 
 ### Authenticated MySQL Readiness
 
@@ -564,6 +569,16 @@ The encompassing IPv4 /16 or IPv6 /48 can protect up to 1,024 in total.
 At least 10% of the table (rounded up) stays available for provisional
 entries. A one-slot table therefore has no protected tier. A full table
 reclaims expired entries first, then the earliest-expiring provisional entry.
+
+When a new key would evict a live provisional row, Fluxheim also limits
+evictions per pool in one-second windows. A /24 or /64 gets one quarter
+of the provisional reserve (rounded up, maximum 64); the enclosing /16 or
+/48 gets half (rounded up, maximum 1,024). For example, a 1,000-row table
+reserves 100 slots, allowing 25 and 50 evictions respectively. Fixed-size
+counters keep memory bounded; different prefixes can share a counter.
+When either budget runs out, the request still goes to an eligible backend
+but does not create an affinity entry. Existing mappings, unused capacity
+and expired rows do not consume this budget. Managed cookies are unaffected.
 
 The limits use the effective client address at insertion, not the routing key.
 Clients sharing a NAT or a proxy address share these limits. Configure

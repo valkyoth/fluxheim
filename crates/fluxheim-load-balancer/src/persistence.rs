@@ -1,5 +1,5 @@
 use super::crypto::MacKey;
-use super::persistence_table::{Entry, Key, Table};
+use super::persistence_table::{Entry, Key, Table, Write};
 use sanitization::{SecretVec, SecureSanitize};
 use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
@@ -225,20 +225,21 @@ impl LoadBalancerPersistenceState {
         u64::from_le_bytes(tag)
     }
 
-    pub(super) fn record(&self, key: &Key, backend_key: u64, client_ip: Option<IpAddr>) {
+    pub(super) fn record(&self, key: &Key, backend_key: u64, client_ip: Option<IpAddr>) -> bool {
         let (network, aggregate) = self.network_tags(client_ip);
-        if let Some(expires_at) = Instant::now().checked_add(self.ttl) {
-            self.lock().insert(
-                *key,
-                Entry {
-                    network,
-                    aggregate,
-                    backend_key,
-                    expires_at,
-                },
-                self.table_max_entries,
-            );
-        }
+        let Some(expires_at) = Instant::now().checked_add(self.ttl) else {
+            return false;
+        };
+        self.lock().insert(
+            *key,
+            Entry {
+                network,
+                aggregate,
+                backend_key,
+                expires_at,
+            },
+            self.table_max_entries,
+        ) != Write::Skipped
     }
 
     pub(super) fn clear(&self) -> usize {
@@ -331,7 +332,7 @@ impl LoadBalancerPersistenceState {
             if !live_backend_keys.contains(&entry.backend_key) {
                 continue;
             }
-            if !next.insert(
+            if next.insert(
                 entry.key,
                 Entry {
                     network: entry.network,
@@ -342,7 +343,8 @@ impl LoadBalancerPersistenceState {
                         .ok_or("invalid affinity expiry")?,
                 },
                 self.table_max_entries,
-            ) {
+            ) != Write::Inserted
+            {
                 return Err("load balancer persistence snapshot has duplicate keys");
             }
         }

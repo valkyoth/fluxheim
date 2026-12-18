@@ -28,6 +28,14 @@ pub(super) fn configured_load_balancer(
     #[cfg(test)]
     crate::install_test_crypto_provider();
 
+    // Both public constructors reach this point before discovery or the no-pool shortcut.
+    config
+        .load_balance
+        .queue
+        .validate()
+        .and_then(|()| config.load_balance.passive_health.validate())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+
     if config.upstreams.len() < 2
         && config.upstreams_file.is_none()
         && config.upstreams_http_url.is_none()

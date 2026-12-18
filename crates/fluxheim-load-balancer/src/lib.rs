@@ -250,8 +250,9 @@ impl UpstreamLoadBalancer {
         }?;
         let selected = self.prepare_selected(counters, selected, persistence_outcome)?;
         if let (Some(persistence), Some(key)) = (&self.persistence, persistence_key) {
-            persistence.record(key, backend_key(&selected.backend), client_ip);
-            self.save_runtime_state_if_configured_in_background("persistence_record");
+            if persistence.record(key, backend_key(&selected.backend), client_ip) {
+                self.save_runtime_state_if_configured_in_background("persistence_record");
+            }
         } else if let Some(persistence) = &self.persistence
             && let Some(cookie) = persistence.new_managed_cookie(backend_key(&selected.backend))
         {

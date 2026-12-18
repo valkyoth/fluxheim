@@ -2327,7 +2327,9 @@ normal load-balancing algorithm and refreshes the table with the new backend.
 can protect an assignment until expiry, up to 64 per IPv4 /24 or IPv6 /64
 and 1,024 per IPv4 /16 or IPv6 /48. At least 10% of slots (rounded up)
 remain provisional. New keys evict expired entries first, then the
-earliest-expiring provisional assignment. Without
+earliest-expiring provisional assignment. Live evictions have
+[per-prefix budgets](../guides/load-balancer.md#keep-related-requests-together);
+exhaustion skips the new mapping, not the request. Without
 `proxy.load_balance.runtime_state_file`, persistence is local to one Fluxheim
 process and is reset by process restart, runtime rebuild, or the authenticated
 persistence-clear admin operation. It is rejected in `privacy-mode` builds
