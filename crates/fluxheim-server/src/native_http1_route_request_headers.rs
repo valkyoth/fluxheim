@@ -40,6 +40,15 @@ pub(crate) struct NativeRouteRequestHeaderPolicy {
 }
 
 impl NativeRouteRequestHeaderPolicy {
+    pub(crate) fn may_emit_underscore_header(&self, owned: &[String]) -> bool {
+        self.enabled
+            && self.set.iter().chain(&self.append).any(|(name, value)| {
+                name.contains('_')
+                    && !value.is_empty()
+                    && !owned.iter().any(|field| backend_field_eq(field, name))
+            })
+    }
+
     pub(crate) fn from_policy(policy: &RequestHeaderPolicyConfig) -> Self {
         Self {
             configured: true,

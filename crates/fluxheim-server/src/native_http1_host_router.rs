@@ -169,6 +169,20 @@ impl From<NativeHttp1RouteProxyConfigError> for NativeHttp1HostRouterConfigError
 }
 
 impl NativeHttp1HostRouter {
+    /// Inspect the effective policies after inheritance. Explicit routes apply
+    /// their headers outside the inner proxy, unlike root and vhost fallbacks.
+    pub fn may_bypass_cache_for_underscore_header(&self) -> bool {
+        self.cache_proxies().any(|host| {
+            host.fallback().is_some_and(|proxy| {
+                proxy.may_bypass_cache_for_underscore_header(&proxy.request_headers)
+            }) || host.routes().iter().any(|route| {
+                route.proxy().is_some_and(|proxy| {
+                    proxy.may_bypass_cache_for_underscore_header(&route.request_headers)
+                })
+            })
+        })
+    }
+
     pub(crate) fn cache_proxies(&self) -> impl Iterator<Item = &NativeHttp1RouteProxy> {
         std::iter::once(self.default_proxy.as_ref())
             .chain(self.exact_hosts.values().map(Arc::as_ref))

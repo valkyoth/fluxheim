@@ -108,11 +108,27 @@ pub(super) fn validate_native_http1_router_factory(
         }
     }
 
-    let _router = fluxheim_server::NativeHttp1HostRouter::from_config(
+    let router = fluxheim_server::NativeHttp1HostRouter::from_config(
         config,
         *server_plan.downstream_http1(),
         server_plan.process().upstream_keepalive_pool_size(),
     )?;
+    if router.may_bypass_cache_for_underscore_header() {
+        log::warn!(
+            "a request header rule or authorizer can emit a field name containing '_'; affected requests bypass the shared proxy cache (underscore-header); use hyphenated field names"
+        );
+    }
+    if !config.server.trusted_proxies.is_empty()
+        && matches!(
+            server_plan.proxy_protocol(),
+            fluxheim_server::ProxyProtocolPolicy::Off
+        )
+    {
+        log::warn!(
+            "without PROXY protocol, clients behind a trusted proxy share its socket limit (server.limits.max_connections_per_client = {}); size it for aggregate connections or use trusted PROXY protocol",
+            server_plan.downstream_http1().max_connections_per_client()
+        );
+    }
     log::debug!("native HTTP/1 host-router factory validated for proxy service");
     Ok(())
 }

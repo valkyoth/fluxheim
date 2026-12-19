@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import socket
 import secrets
@@ -59,6 +60,11 @@ def origin_server():
             with lock:
                 counts[self.path] = counts.get(self.path, 0) + 1
                 seen = counts[self.path]
+            if self.path == "/authorize":
+                self.send_response(204)
+                self.send_header("X_User_Id", "fixture-header-value")
+                self.end_headers()
+                return
             if self.path == "/soft-error.css" and seen > 1:
                 self.send_error(503)
                 return
@@ -181,7 +187,7 @@ def check_cli_operations(config, public, count, backend, disk_only, operations):
 
 
 @contextmanager
-def running(config, port):
+def running(config, port, *, expected_warnings=None):
     with tempfile.TemporaryFile() as log:
         command = [str(ROOT / "target/debug/fluxheim"), "--config", str(config)]
         try:
@@ -192,6 +198,7 @@ def running(config, port):
             print(log.read(8192).decode("utf-8", errors="replace"))
             raise
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                   env=None if expected_warnings is None else {**os.environ, "RUST_LOG": "warn"},
                                    stdout=subprocess.DEVNULL, stderr=log)
         try:
             deadline = time.monotonic() + 20
@@ -218,6 +225,48 @@ def running(config, port):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+        if expected_warnings is not None:
+            log.seek(0)
+            output = log.read(16384)
+            assert b"fixture-header-value" not in output
+            for message, expected in expected_warnings.items():
+                assert output.count(message) == expected, (message, expected)
+
+
+def run_header_warnings(parent):
+    with origin_server() as (origin, count), private_fixture(parent) as root:
+        for field, expected in [
+            ("X_Edge_Id", ("BYPASS", "BYPASS")),
+            ("X-Edge-Id", ("MISS", "HIT")),
+            ("authorizer", ("BYPASS", "BYPASS")),
+        ]:
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                public = reservation.getsockname()[1]
+            config = root / "fluxheim.toml"
+            source = prepare(public, origin)
+            if field == "X-Edge-Id":
+                source = replace_once(source, "trusted_proxies = []",
+                                      'trusted_proxies = ["127.0.0.1"]')
+            if field == "authorizer":
+                source = replace_once(source, "[cache]",
+                                      '[cache]\nvary_request_headers = ["X_User_Id"]')
+                source += (
+                    f'\n[proxy.auth_request]\nenabled = true\n'
+                    f'url = "http://127.0.0.1:{origin}/authorize"\n'
+                    'allow_response_headers = ["X_User_Id"]\n'
+                )
+            else:
+                source += f'\n[headers.request.add]\n{field} = "fixture-header-value"\n'
+            config.write_text(source, encoding="utf-8")
+            warnings = {
+                b"underscore-header": int(field != "X-Edge-Id"),
+                b"max_connections_per_client = 128": int(field == "X-Edge-Id"),
+            }
+            with running(config, public, expected_warnings=warnings):
+                assert (request(public), request(public)) == expected
+        assert count("/asset.css") == 5
+        assert count("/authorize") == 2
 
 
 def wait_for_storage_index(root, encrypted=False):
@@ -456,6 +505,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work_root", type=Path)
     parent = parser.parse_args().work_root.resolve(strict=True)
+    run_header_warnings(parent)
     run_case(parent)
     for backend in ("filesystem", "storage-bin"):
         for disk_only in (False, True):

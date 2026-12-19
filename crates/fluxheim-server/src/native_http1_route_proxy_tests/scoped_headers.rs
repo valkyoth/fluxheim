@@ -3,6 +3,106 @@ use super::*;
 use crate::NativeHttp1HostRouter;
 use fluxheim_config::{HeaderValues, RouteConfig};
 
+fn cache_warning(config: &fluxheim_config::Config) -> bool {
+    NativeHttp1HostRouter::from_config(config, DownstreamHttp1Policy::default(), 0)
+        .unwrap()
+        .may_bypass_cache_for_underscore_header()
+}
+
+#[test]
+fn cache_warning_requires_an_active_proxy_cache_and_header_rule() {
+    let mut config = fluxheim_config::Config::default();
+    config.proxy.upstreams = vec!["127.0.0.1:9001".into()];
+    config
+        .headers
+        .request
+        .add
+        .insert("X_Edge_Id".into(), "fixture".into());
+    assert!(!cache_warning(&config));
+    config.cache = native_proxy_memory_cache_config();
+    assert!(cache_warning(&config));
+    config.headers.request.enabled = false;
+    assert!(!cache_warning(&config));
+    config.headers.request.enabled = true;
+    config.headers.request.add.clear();
+    config
+        .headers
+        .request
+        .set
+        .insert("X-Edge-Id".into(), "with_underscore".into());
+    config
+        .headers
+        .response
+        .add
+        .insert("X_Response".into(), "fixture".into());
+    assert!(!cache_warning(&config));
+    config
+        .headers
+        .request
+        .set
+        .insert("X_Edge".into(), "fixture".into());
+    assert!(cache_warning(&config));
+}
+
+#[test]
+fn cache_warning_uses_effective_vhost_and_route_headers() {
+    let mut config = fluxheim_config::Config::default();
+    let mut host = native_route_proxy_test_vhost();
+    host.proxy.upstreams = vec!["127.0.0.1:9001".into()];
+    host.headers
+        .request
+        .append
+        .insert("X_Edge".into(), HeaderValues::One("fixture".into()));
+    let mut route = native_route_proxy_test_route();
+    route.redirect = None;
+    route.proxy = Some(host.proxy.clone());
+    route.cache = Some(native_proxy_memory_cache_config());
+    host.routes.push(route);
+    config.vhosts.push(host);
+    assert!(cache_warning(&config));
+    config.vhosts[0].routes[0]
+        .headers
+        .request
+        .remove
+        .push("x_edge".into());
+    assert!(!cache_warning(&config));
+    config.vhosts[0].routes[0]
+        .headers
+        .request
+        .operations
+        .add
+        .insert("X_Route".into(), "fixture".into());
+    assert!(cache_warning(&config));
+    config.vhosts[0].routes[0].cache = None;
+    assert!(!cache_warning(&config));
+    config.vhosts[0].cache = native_proxy_memory_cache_config();
+    assert!(cache_warning(&config));
+}
+
+#[cfg(feature = "auth-request")]
+#[test]
+fn cache_warning_includes_authorizer_outputs_and_excludes_shadowed_rules() {
+    let mut config = fluxheim_config::Config::default();
+    config.proxy.upstreams = vec!["127.0.0.1:9001".into()];
+    config.proxy.auth_request = fluxheim_config::AuthRequestConfig {
+        enabled: true,
+        url: Some("http://127.0.0.1/check".into()),
+        allow_response_headers: vec!["X_User".into()],
+        ..Default::default()
+    };
+    config.cache = native_proxy_memory_cache_config();
+    config.cache.vary_request_headers = vec!["x_user".into()];
+    assert!(cache_warning(&config));
+    config.proxy.auth_request.allow_response_headers = vec!["X-User".into()];
+    config.cache.vary_request_headers = vec!["x-user".into()];
+    config
+        .headers
+        .request
+        .add
+        .insert("X_User".into(), "ignored".into());
+    assert!(!cache_warning(&config));
+}
+
 fn router(mut route: RouteConfig) -> Arc<NativeHttp1HostRouter> {
     let mut config = fluxheim_config::Config::default();
     let mut vhost = native_route_proxy_test_vhost();

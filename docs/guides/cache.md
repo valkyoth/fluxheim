@@ -245,6 +245,16 @@ can reach the application, but its response is not shared: an origin may
 treat it as `X-Lang` while HTTP `Vary` distinguishes those names. Underscores
 in field values do not cause this bypass.
 
+This also applies to headers Fluxheim adds or appends through effective
+request-header rules and to identity headers supplied by an authorization
+service. `allow_underscore_headers = false` only controls incoming client
+headers. A configured `X_Edge_Id` therefore bypasses the shared cache even
+when that switch is off; use `X-Edge-Id` for cacheable traffic and update the
+origin and `vary_request_headers` together. Fluxheim warns at startup if a
+cache-enabled proxy can emit an underscore-named field. Monitor the
+`underscore-header` cache bypass reason when diagnosing unexpected origin
+traffic. The warning does not mean every request necessarily carries the field.
+
 **Upgrading:** Before serving traffic, purge all legacy shared proxy cache
 entries or rotate `key_namespace` and retire the old namespace. Do this even
 if you do not expect your origin to use these inputs: older entries do not

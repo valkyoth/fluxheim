@@ -46,7 +46,9 @@ With only `X-Forwarded-For`, all visitors behind one balancer share its
 socket allowance (128 connections by default). HTTP headers arrive too late
 to change that limit. Size `server.limits.max_connections_per_client` for
 the balancer's aggregate connections and keep the global cap and per-client
-request limits. See [connection sizing](rate-and-concurrency-limits.md).
+request limits. Fluxheim warns at startup when trusted proxies are configured
+without PROXY protocol. This warning does not change connection admission.
+See [connection sizing](rate-and-concurrency-limits.md).
 
 ## Local End-To-End Recipe
 

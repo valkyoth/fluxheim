@@ -5,6 +5,23 @@ use crate::native_http1_proxy_peer_fill::native_peer_fill_supported;
 use fluxheim_config::CacheConfig;
 
 impl NativeHttp1Proxy {
+    pub(crate) fn may_bypass_cache_for_underscore_header(
+        &self,
+        headers: &crate::native_http1_route_request_headers::NativeRouteRequestHeaderPolicy,
+    ) -> bool {
+        if self.cache.is_none() {
+            return false;
+        }
+        #[cfg(feature = "auth-request")]
+        let owned = self
+            .auth_request
+            .as_ref()
+            .map_or(&[][..], |auth| auth.output_headers());
+        #[cfg(not(feature = "auth-request"))]
+        let owned: &[String] = &[];
+        owned.iter().any(|name| name.contains('_')) || headers.may_emit_underscore_header(owned)
+    }
+
     pub fn proxy_cache_supported(cache: &CacheConfig) -> bool {
         cache.enabled
             && (cache.memory.enabled || (cache.disk.enabled && native_disk_cache_supported(cache)))
