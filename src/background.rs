@@ -20,12 +20,6 @@ where
         }
     }
 
-    pub(crate) fn with_kind(name: impl Into<String>, kind: BackgroundTaskKind, task: T) -> Self {
-        Self {
-            inner: fluxheim_runtime::background_service_with_kind(name, kind, task),
-        }
-    }
-
     pub(crate) fn into_native(self) -> fluxheim_runtime::FluxBackgroundService<T> {
         self.inner
     }
@@ -38,5 +32,7 @@ pub(crate) fn background_service_for_spec<T>(
 where
     T: FluxBackgroundTask,
 {
-    FluxBackgroundService::with_kind(spec.name(), spec.kind(), task)
+    FluxBackgroundService {
+        inner: fluxheim_runtime::FluxBackgroundService::from_spec(spec, task),
+    }
 }

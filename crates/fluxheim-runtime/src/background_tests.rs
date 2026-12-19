@@ -314,7 +314,157 @@ async fn flux_shutdown_treats_closed_sender_as_shutdown() {
 
     drop(sender);
 
+    assert!(shutdown.is_shutdown());
     assert!(shutdown.sleep_or_shutdown(Duration::from_secs(10)).await);
+    assert!(shutdown.wait_for_shutdown().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn false_updates_do_not_shorten_or_restart_sleep() {
+    let (sender, receiver) = watch::channel(false);
+    let mut shutdown = FluxShutdown::new(receiver);
+    let start = tokio::time::Instant::now();
+    let delay = Duration::from_secs(10);
+    sender.send(false).unwrap();
+    let (stopped, ()) = tokio::join!(shutdown.sleep_or_shutdown(delay), async {
+        tokio::time::sleep(delay / 2).await;
+        sender.send(false).unwrap();
+    });
+    assert!(!stopped);
+    assert_eq!(start.elapsed(), delay);
+}
+
+fn critical_spec(name: &'static str) -> BackgroundTaskSpec {
+    BackgroundTaskSpec::new(name, BackgroundTaskKind::CertificateReload).critical(true)
+}
+
+#[tokio::test]
+async fn watchdog_does_not_keep_last_supervisor_alive() {
+    let supervisor = NativeBackgroundSupervisor::new();
+    let mut shutdown = supervisor.shutdown_view();
+    let (done, finished) = oneshot::channel();
+    let task = supervisor.spawn_background(critical_spec("waiting"), async move {
+        shutdown.wait_for_shutdown().await;
+        done.send(()).unwrap();
+    });
+    let watchdog = supervisor.spawn_critical_watchdog([task.try_into().unwrap()]);
+    assert!(!watchdog.is_critical());
+    drop(supervisor);
+    tokio::time::timeout(Duration::from_secs(2), watchdog.join())
+        .await
+        .unwrap()
+        .unwrap();
+    finished.await.unwrap();
+}
+
+#[tokio::test]
+async fn critical_exit_before_registration_records_first_failure_only() {
+    let supervisor = NativeBackgroundSupervisor::new();
+    let task = supervisor.spawn_background(critical_spec("early"), async {});
+    task.join().await.unwrap();
+    assert_eq!(
+        supervisor.shutdown_state().reason(),
+        Some(ShutdownReason::Fatal)
+    );
+    supervisor
+        .spawn_background(critical_spec("later"), async {})
+        .join()
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor.critical_failure(),
+        Some(&CriticalTaskExit {
+            name: "early".into(),
+            outcome: CriticalTaskOutcome::Returned,
+        })
+    );
+}
+
+#[tokio::test]
+async fn dropped_unpolled_critical_task_requests_shutdown() {
+    let supervisor = NativeBackgroundSupervisor::new();
+    let mut shutdown = supervisor.shutdown_view();
+    drop(
+        supervisor.spawn_background(critical_spec("never-polled"), async {
+            panic!("cancelled task should not be polled");
+        }),
+    );
+    assert!(shutdown.sleep_or_shutdown(Duration::from_secs(2)).await);
+    assert_eq!(
+        supervisor.critical_failure().unwrap().outcome,
+        CriticalTaskOutcome::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn service_panic_signals_shutdown_even_behind_waiting_task() {
+    struct Fails;
+    #[async_trait]
+    impl FluxBackgroundTask for Fails {
+        async fn start(&self, _: FluxShutdown, mut ready: FluxBackgroundReady) {
+            ready.notify_ready();
+            panic!("test critical failure");
+        }
+    }
+
+    let supervisor = NativeBackgroundSupervisor::new();
+    let mut shutdown = supervisor.shutdown_view();
+    let waiting = supervisor.spawn_background(critical_spec("waiting"), async move {
+        shutdown.wait_for_shutdown().await;
+    });
+    let failed = supervisor.spawn_service(FluxBackgroundService::from_spec(
+        critical_spec("failed"),
+        Fails,
+    ));
+    let watchdog = supervisor
+        .spawn_critical_watchdog([waiting.try_into().unwrap(), failed.try_into().unwrap()]);
+    tokio::time::timeout(Duration::from_secs(2), watchdog.join())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        supervisor.critical_failure(),
+        Some(&CriticalTaskExit {
+            name: "failed".into(),
+            outcome: CriticalTaskOutcome::Panicked,
+        })
+    );
+}
+
+#[tokio::test]
+async fn cancelling_collector_stops_current_and_remaining_tasks() {
+    for graceful in [false, true] {
+        let supervisor = NativeBackgroundSupervisor::new();
+        let (tx, mut rx) = mpsc::channel::<()>(1);
+        let tasks = ["first", "second"].map(|name| {
+            let owned = tx.clone();
+            supervisor
+                .spawn_background(critical_spec(name), async move {
+                    let _owned = owned;
+                    std::future::pending::<()>().await;
+                })
+                .try_into()
+                .unwrap()
+        });
+        drop(tx);
+        let watchdog = supervisor.spawn_critical_watchdog(tasks);
+        tokio::task::yield_now().await;
+        if graceful {
+            assert!(supervisor.shutdown());
+            watchdog.abort();
+            assert!(watchdog.join().await.unwrap_err().is_cancelled());
+        } else {
+            drop(watchdog);
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(supervisor.shutdown_view().is_shutdown());
+        assert_eq!(supervisor.critical_failure().is_none(), graceful);
+    }
 }
 
 #[tokio::test]

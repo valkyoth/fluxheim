@@ -87,7 +87,7 @@ pub enum RuntimeDecisionReason {
     UnsafePath,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PolicyProof {
     decision: RuntimeDecision,
     kind: RuntimeDecisionKind,
@@ -95,6 +95,22 @@ pub struct PolicyProof {
     epoch: PolicyEpoch,
     input_count: u16,
     visibility: RuntimeFactVisibility,
+}
+
+impl std::fmt::Debug for PolicyProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.visibility.can_export_to_logs() {
+            return f.write_str("PolicyProof { redacted }");
+        }
+        f.debug_struct("PolicyProof")
+            .field("decision", &self.decision)
+            .field("kind", &self.kind)
+            .field("reason", &self.reason)
+            .field("epoch", &self.epoch)
+            .field("input_count", &self.input_count)
+            .field("visibility", &self.visibility)
+            .finish()
+    }
 }
 
 impl PolicyProof {
@@ -110,7 +126,7 @@ impl PolicyProof {
             reason,
             epoch,
             input_count: 0,
-            visibility: RuntimeFactVisibility::Public,
+            visibility: RuntimeFactVisibility::SecretInternal,
         }
     }
 
@@ -149,12 +165,26 @@ impl PolicyProof {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct RuntimeFact {
     kind: RuntimeFactKind,
     epoch: PolicyEpoch,
     reason: RuntimeDecisionReason,
     visibility: RuntimeFactVisibility,
+}
+
+impl std::fmt::Debug for RuntimeFact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.visibility.can_export_to_logs() {
+            return f.write_str("RuntimeFact { redacted }");
+        }
+        f.debug_struct("RuntimeFact")
+            .field("kind", &self.kind)
+            .field("epoch", &self.epoch)
+            .field("reason", &self.reason)
+            .field("visibility", &self.visibility)
+            .finish()
+    }
 }
 
 impl RuntimeFact {
@@ -167,7 +197,7 @@ impl RuntimeFact {
             kind,
             epoch,
             reason,
-            visibility: RuntimeFactVisibility::Public,
+            visibility: RuntimeFactVisibility::SecretInternal,
         }
     }
 
@@ -220,6 +250,32 @@ mod tests {
         assert_eq!(proof.epoch(), PolicyEpoch::new(5));
         assert_eq!(proof.input_count(), u16::MAX);
         assert_eq!(proof.visibility(), RuntimeFactVisibility::Sensitive);
+    }
+
+    #[test]
+    fn debug_requires_explicit_public_classification() {
+        use RuntimeFactVisibility::*;
+        let epoch = PolicyEpoch::new(947);
+        let reason = RuntimeDecisionReason::BackendUnavailable;
+        let proof = PolicyProof::new(
+            RuntimeDecision::Deny,
+            RuntimeDecisionKind::AccessPolicy,
+            reason,
+            epoch,
+        );
+        let fact = RuntimeFact::new(RuntimeFactKind::BackendEjected, epoch, reason);
+        assert_eq!(proof.visibility(), SecretInternal);
+        assert_eq!(fact.visibility(), SecretInternal);
+        for visibility in [SecretInternal, Sensitive] {
+            let proof = proof.with_visibility(visibility);
+            let fact = fact.with_visibility(visibility);
+            assert_eq!(
+                format!("{proof:?} {fact:#?}"),
+                "PolicyProof { redacted } RuntimeFact { redacted }"
+            );
+        }
+        assert!(format!("{:?}", proof.with_visibility(Public)).contains("AccessPolicy"));
+        assert!(format!("{:?}", fact.with_visibility(Public)).contains("BackendEjected"));
     }
 
     #[test]

@@ -2,6 +2,31 @@ use std::time::Duration;
 
 const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS: u64 = 30;
 
+pub(super) fn check_critical_failure(
+    supervisor: &fluxheim_runtime::NativeBackgroundSupervisor,
+) -> std::io::Result<()> {
+    if let Some(exit) = supervisor.critical_failure() {
+        return Err(std::io::Error::other(format!(
+            "critical background task {:?} exited unexpectedly: {:?}",
+            exit.name, exit.outcome
+        )));
+    }
+    Ok(())
+}
+
+/// A critical failure interrupts the signal or handoff wait without a grace period.
+pub(super) async fn wait_for_stop(
+    supervisor: &fluxheim_runtime::NativeBackgroundSupervisor,
+    stop: impl Future<Output = bool>,
+) -> bool {
+    let mut shutdown = supervisor.shutdown_view();
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for_shutdown() => false,
+        normal = stop => normal,
+    }
+}
+
 pub(super) fn native_runtime_shutdown_grace(
     process: &fluxheim_server::ProcessSpec,
 ) -> Option<Duration> {
@@ -79,5 +104,51 @@ pub(super) async fn wait_native_runtime_shutdown_signal() {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluxheim_runtime::{BackgroundTaskKind, BackgroundTaskSpec, NativeBackgroundSupervisor};
+
+    struct StopsAfterReadiness;
+
+    #[async_trait::async_trait]
+    impl fluxheim_runtime::FluxBackgroundTask for StopsAfterReadiness {
+        async fn start(
+            &self,
+            _: fluxheim_runtime::FluxShutdown,
+            mut ready: fluxheim_runtime::FluxBackgroundReady,
+        ) {
+            ready.notify_ready();
+        }
+    }
+
+    #[tokio::test]
+    async fn critical_service_interrupts_signal_wait_and_returns_failure() {
+        let supervisor = NativeBackgroundSupervisor::new();
+        let spec =
+            BackgroundTaskSpec::new("reload", BackgroundTaskKind::CertificateReload).critical(true);
+        let service = crate::background::background_service_for_spec(spec, StopsAfterReadiness);
+        let task = supervisor.spawn_service(service.into_native());
+        let normal = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_for_stop(&supervisor, std::future::pending()),
+        )
+        .await
+        .unwrap();
+        assert!(!normal);
+        let error = check_critical_failure(&supervisor).unwrap_err().to_string();
+        assert!(error.contains("reload") && error.contains("Returned"));
+        task.join().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn normal_stop_preserves_grace_without_reporting_failure() {
+        let supervisor = NativeBackgroundSupervisor::new();
+        assert!(wait_for_stop(&supervisor, async { true }).await);
+        assert!(supervisor.shutdown());
+        check_critical_failure(&supervisor).unwrap();
     }
 }

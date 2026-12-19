@@ -403,7 +403,9 @@ async fn run_native_runtime_async(
         background_handles.push(background_readiness.spawn(&supervisor, watchdog.into_native()));
     }
 
-    background_readiness.wait(&supervisor).await?;
+    let readiness = background_readiness.wait(&supervisor).await;
+    runtime_shutdown::check_critical_failure(&supervisor)?;
+    readiness?;
     let mut critical_handles = Vec::new();
     let mut noncritical_handles = Vec::new();
     for handle in background_handles {
@@ -414,7 +416,16 @@ async fn run_native_runtime_async(
     }
     let watchdog = supervisor.spawn_critical_watchdog(critical_handles);
     let control = match worker {
-        Some(worker) => Some(worker.prepared().await?),
+        Some(worker) => {
+            let mut shutdown = supervisor.shutdown_view();
+            tokio::select! {
+                _ = shutdown.wait_for_shutdown() => {
+                    runtime_shutdown::check_critical_failure(&supervisor)?;
+                    return Err("runtime stopped before worker activation".into());
+                }
+                prepared = worker.prepared() => Some(prepared?),
+            }
+        }
         None => None,
     };
     let proxy_runtime = native_proxy_runtime.map(|runtime| runtime.start(&supervisor));
@@ -429,6 +440,7 @@ async fn run_native_runtime_async(
         watchdog,
     );
     let drain_timeout = native_runtime_shutdown_timeout(launch_plan.process());
+    runtime_shutdown::check_critical_failure(&supervisor)?;
     if let Err(error) = runtime_readiness::notify_ready() {
         log::error!(
             target: "fluxheim::native_runtime",
@@ -439,16 +451,21 @@ async fn run_native_runtime_async(
         return Err(error.into());
     }
     log::info!("native runtime started");
-    let normal_shutdown = if let Some(control) = control {
+    if let Some(control) = &control {
         control.ready()?;
+    }
+    let normal_shutdown = runtime_shutdown::wait_for_stop(&supervisor, async {
         tokio::select! {
             () = wait_native_runtime_shutdown_signal() => true,
-            normal = control.wait() => normal,
+            normal = async {
+                match control {
+                    Some(control) => control.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => normal,
         }
-    } else {
-        wait_native_runtime_shutdown_signal().await;
-        true
-    };
+    })
+    .await;
     runtime_readiness::notify_stopping();
 
     if normal_shutdown && let Some(grace) = native_runtime_shutdown_grace(launch_plan.process()) {
@@ -456,7 +473,7 @@ async fn run_native_runtime_async(
             "native runtime shutdown signal received; grace period={}s",
             grace.as_secs()
         );
-        tokio::time::sleep(grace).await;
+        supervisor.shutdown_view().sleep_or_shutdown(grace).await;
     }
 
     let _ = supervisor.shutdown();
@@ -473,6 +490,7 @@ async fn run_native_runtime_async(
     }
     #[cfg(any(feature = "metrics-otlp", feature = "otel-otlp"))]
     let _ = tokio::task::spawn_blocking(fluxheim_observability::shutdown_exports).await;
+    runtime_shutdown::check_critical_failure(&supervisor)?;
     result
 }
 

@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -106,6 +106,7 @@ pub trait BackgroundTaskSpawner {
         F: Future<Output = ()> + Send + 'static;
 }
 
+#[must_use = "dropping this handle aborts the task"]
 #[derive(Debug)]
 pub struct NativeBackgroundJoinHandle {
     name: String,
@@ -115,6 +116,7 @@ pub struct NativeBackgroundJoinHandle {
 }
 
 /// An ownership-checked handle accepted by the critical-task watchdog.
+#[must_use = "dropping this handle aborts the critical task"]
 #[derive(Debug)]
 pub struct CriticalBackgroundJoinHandle(NativeBackgroundJoinHandle);
 
@@ -151,9 +153,8 @@ impl NativeBackgroundJoinHandle {
     ///
     /// # Warning
     ///
-    /// If this handle is critical and has been registered with
-    /// [`NativeBackgroundSupervisor::spawn_critical_watchdog`], aborting the
-    /// task causes the watchdog to request process-wide shutdown. Prefer
+    /// Aborting a critical task requests supervisor shutdown even before
+    /// watchdog registration. Prefer
     /// graceful shutdown through [`NativeBackgroundSupervisor::shutdown`] unless
     /// local cancellation is explicitly intended.
     pub fn abort(&self) {
@@ -218,6 +219,53 @@ pub struct NativeBackgroundSupervisor {
 
 struct NativeBackgroundSupervisorInner {
     shutdown_tx: watch::Sender<bool>,
+    critical_failure: OnceLock<CriticalTaskExit>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CriticalTaskOutcome {
+    Returned,
+    Panicked,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CriticalTaskExit {
+    pub name: String,
+    pub outcome: CriticalTaskOutcome,
+}
+
+struct CriticalExitGuard {
+    supervisor: Weak<NativeBackgroundSupervisorInner>,
+    name: String,
+    returned: bool,
+}
+
+impl Drop for CriticalExitGuard {
+    fn drop(&mut self) {
+        let Some(inner) = self.supervisor.upgrade() else {
+            return;
+        };
+        // Serialize the first failure with explicit shutdown, before waking waiters.
+        inner.shutdown_tx.send_if_modified(|requested| {
+            if *requested {
+                return false;
+            }
+            let outcome = if std::thread::panicking() {
+                CriticalTaskOutcome::Panicked
+            } else if self.returned {
+                CriticalTaskOutcome::Returned
+            } else {
+                CriticalTaskOutcome::Cancelled
+            };
+            let _ = inner.critical_failure.set(CriticalTaskExit {
+                name: std::mem::take(&mut self.name),
+                outcome,
+            });
+            *requested = true;
+            true
+        });
+    }
 }
 
 impl Drop for NativeBackgroundSupervisorInner {
@@ -230,7 +278,10 @@ impl NativeBackgroundSupervisor {
     pub fn new() -> Self {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
-            inner: Arc::new(NativeBackgroundSupervisorInner { shutdown_tx }),
+            inner: Arc::new(NativeBackgroundSupervisorInner {
+                shutdown_tx,
+                critical_failure: OnceLock::new(),
+            }),
         }
     }
 
@@ -241,6 +292,41 @@ impl NativeBackgroundSupervisor {
 
     pub fn shutdown_view(&self) -> FluxShutdown {
         FluxShutdown::new(self.inner.shutdown_tx.subscribe())
+    }
+
+    /// The first unexpected critical exit. Exits during graceful shutdown are normal.
+    pub fn critical_failure(&self) -> Option<&CriticalTaskExit> {
+        self.inner.critical_failure.get()
+    }
+
+    fn spawn_task(
+        &self,
+        name: String,
+        kind: Option<BackgroundTaskKind>,
+        critical: bool,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> NativeBackgroundJoinHandle {
+        let handle = if critical {
+            // Construct before spawn so cancellation before the first poll is observed.
+            let mut guard = CriticalExitGuard {
+                supervisor: Arc::downgrade(&self.inner),
+                name: name.clone(),
+                returned: false,
+            };
+            tokio::spawn(async move {
+                task.await;
+                guard.returned = true;
+                drop(guard);
+            })
+        } else {
+            tokio::spawn(task)
+        };
+        NativeBackgroundJoinHandle {
+            name,
+            kind,
+            critical,
+            handle: Some(handle),
+        }
     }
 
     pub fn spawn_service<T>(&self, service: FluxBackgroundService<T>) -> NativeBackgroundJoinHandle
@@ -263,51 +349,30 @@ impl NativeBackgroundSupervisor {
         let critical = service.is_critical();
         let task = service.task();
         let shutdown = self.shutdown_view();
-        let handle = tokio::spawn(async move {
+        self.spawn_task(name, kind, critical, async move {
             task.start(shutdown, FluxBackgroundReady::new(ready)).await;
-        });
-
-        NativeBackgroundJoinHandle {
-            name,
-            kind,
-            critical,
-            handle: Some(handle),
-        }
+        })
     }
 
-    /// Spawn a watchdog task that requests shutdown when any critical task exits.
+    /// Collect already-supervised critical tasks for a graceful drain.
     ///
-    /// The returned handle represents the watchdog task itself. Do not register
-    /// that handle with another watchdog: its exit only means all watched tasks
-    /// have exited, not that an independent service failed.
-    ///
-    /// Aborting or dropping the returned handle cancels only the collector that
-    /// joins per-critical-task watchers. The individual watcher tasks continue
-    /// running and still request supervisor shutdown if a critical task exits.
+    /// Dropping or aborting the collector aborts all remaining tasks. Each
+    /// task signals its spawning supervisor independently of join order.
     pub fn spawn_critical_watchdog<I>(&self, handles: I) -> NativeBackgroundJoinHandle
     where
         I: IntoIterator<Item = CriticalBackgroundJoinHandle>,
     {
-        let watchers = handles
-            .into_iter()
-            .map(|CriticalBackgroundJoinHandle(handle)| {
-                let supervisor = self.clone();
-                tokio::spawn(async move {
-                    let _ = handle.join().await;
-                    let _ = supervisor.shutdown();
-                })
-            })
-            .collect::<Vec<_>>();
+        let tasks = handles.into_iter().collect::<Vec<_>>();
         let handle = tokio::spawn(async move {
-            for watcher in watchers {
-                let _ = watcher.await;
+            for CriticalBackgroundJoinHandle(task) in tasks {
+                let _ = task.join().await;
             }
         });
 
         NativeBackgroundJoinHandle {
             name: "critical-background-watchdog".to_owned(),
             kind: Some(BackgroundTaskKind::RuntimeWatchdog),
-            critical: true,
+            critical: false,
             handle: Some(handle),
         }
     }
@@ -319,6 +384,18 @@ impl Default for NativeBackgroundSupervisor {
     }
 }
 
+impl ShutdownView for NativeBackgroundSupervisor {
+    fn shutdown_state(&self) -> ShutdownState {
+        if !*self.inner.shutdown_tx.borrow() {
+            ShutdownState::running()
+        } else if self.critical_failure().is_some() {
+            ShutdownState::requested(ShutdownReason::Fatal)
+        } else {
+            ShutdownState::requested(ShutdownReason::Supervisor)
+        }
+    }
+}
+
 impl BackgroundTaskSpawner for NativeBackgroundSupervisor {
     type JoinHandle = NativeBackgroundJoinHandle;
 
@@ -326,12 +403,12 @@ impl BackgroundTaskSpawner for NativeBackgroundSupervisor {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        NativeBackgroundJoinHandle {
-            name: spec.name().to_owned(),
-            kind: Some(spec.kind()),
-            critical: spec.is_critical(),
-            handle: Some(tokio::spawn(task)),
-        }
+        self.spawn_task(
+            spec.name().to_owned(),
+            Some(spec.kind()),
+            spec.is_critical(),
+            task,
+        )
     }
 }
 
@@ -346,7 +423,7 @@ impl FluxShutdown {
     }
 
     pub fn is_shutdown(&self) -> bool {
-        *self.inner.borrow()
+        *self.inner.borrow() || self.inner.has_changed().is_err()
     }
 
     /// Wait until shutdown is requested.
@@ -366,14 +443,9 @@ impl FluxShutdown {
     }
 
     pub async fn sleep_or_shutdown(&mut self, delay: Duration) -> bool {
-        if self.is_shutdown() {
-            return true;
-        }
-        match tokio::time::timeout(delay, self.inner.changed()).await {
-            Ok(Ok(())) => self.is_shutdown(),
-            Ok(Err(_closed)) => true,
-            Err(_elapsed) => false,
-        }
+        tokio::time::timeout(delay, self.wait_for_shutdown())
+            .await
+            .unwrap_or(false)
     }
 }
 

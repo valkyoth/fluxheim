@@ -39,10 +39,6 @@ impl NativeRuntimeTasks {
                 );
             }
         }
-        if let Some(watchdog) = self.watchdog.take() {
-            watchdog.abort();
-            let _ = watchdog.join().await;
-        }
         Ok(())
     }
 
@@ -53,6 +49,9 @@ impl NativeRuntimeTasks {
         self.admin.abort_all();
         for handle in &self.background {
             handle.abort();
+        }
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.abort();
         }
     }
 
@@ -65,6 +64,9 @@ impl NativeRuntimeTasks {
         self.admin.join().await?;
         while let Some(handle) = self.background.pop() {
             handle.join().await?;
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.join().await?;
         }
         Ok(())
     }
@@ -82,6 +84,43 @@ mod tests {
     impl Drop for Dropped {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_waits_for_critical_cleanup_and_aborts_stalled_tasks_at_deadline() {
+        use fluxheim_runtime::{BackgroundTaskKind, BackgroundTaskSpawner, BackgroundTaskSpec};
+        for stalled in [false, true] {
+            let supervisor = fluxheim_runtime::NativeBackgroundSupervisor::new();
+            let mut shutdown = supervisor.shutdown_view();
+            let (done, finished) = tokio::sync::oneshot::channel();
+            let task = supervisor.spawn_background(
+                BackgroundTaskSpec::new("critical", BackgroundTaskKind::CertificateReload)
+                    .critical(true),
+                async move {
+                    shutdown.wait_for_shutdown().await;
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::task::yield_now().await;
+                    done.send(()).unwrap();
+                },
+            );
+            let watchdog = supervisor.spawn_critical_watchdog([task.try_into().unwrap()]);
+            let admin = super::super::runtime_admin::NativeAdminListenerTasks::new();
+            let mut tasks = NativeRuntimeTasks::new(None, admin, Vec::new(), watchdog);
+            assert!(supervisor.shutdown());
+            let deadline = if stalled {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_secs(2)
+            };
+            tasks.drain(deadline).await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(2), finished)
+                .await
+                .unwrap();
+            assert_eq!(result.is_err(), stalled);
+            assert!(supervisor.critical_failure().is_none());
         }
     }
 
