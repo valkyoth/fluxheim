@@ -47,7 +47,7 @@ class ServiceLifecycleTests(unittest.TestCase):
         source = (ROOT / "crates/fluxheim-config/src/config_server.rs").read_text()
         fields = re.findall(r"pub (\w+):", source.split("pub struct ServerProcessConfig {", 1)[1]
                             .split("\n}", 1)[0])
-        self.assertEqual(len(fields), 16)
+        self.assertEqual(len(fields), 17)
         guide = (ROOT / "docs/guides/service-lifecycle.md").read_text()
         for field in fields:
             self.assertIn(f"| `{field}` |", guide)

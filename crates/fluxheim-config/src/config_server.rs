@@ -293,6 +293,8 @@ pub struct ServerProcessConfig {
     pub grace_period_seconds: Option<u64>,
     #[serde(default)]
     pub graceful_shutdown_timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail_on_drain_timeout: bool,
 }
 
 impl Default for ServerProcessConfig {
@@ -314,6 +316,7 @@ impl Default for ServerProcessConfig {
             max_retries: default_process_max_retries(),
             grace_period_seconds: None,
             graceful_shutdown_timeout_seconds: None,
+            fail_on_drain_timeout: false,
         }
     }
 }

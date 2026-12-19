@@ -221,6 +221,7 @@ fn native_runtime_shutdown_timing_uses_configured_process_values() {
     let mut config = crate::config::Config::default();
     config.server.process.grace_period_seconds = Some(3);
     config.server.process.graceful_shutdown_timeout_seconds = Some(17);
+    config.server.process.fail_on_drain_timeout = true;
     let process = fluxheim_server::ServerPlan::from_config(&config)
         .unwrap()
         .process()
@@ -234,12 +235,14 @@ fn native_runtime_shutdown_timing_uses_configured_process_values() {
         super::native_runtime_shutdown_timeout(&process),
         std::time::Duration::from_secs(17)
     );
+    assert!(process.fail_on_drain_timeout());
 }
 
 #[test]
 fn native_runtime_shutdown_timeout_is_bounded_by_default() {
     let process = fluxheim_server::ProcessSpec::default();
 
+    assert!(!process.fail_on_drain_timeout());
     assert_eq!(super::native_runtime_shutdown_grace(&process), None);
     assert_eq!(
         super::native_runtime_shutdown_timeout(&process),

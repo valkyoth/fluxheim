@@ -23,6 +23,42 @@ fn documented_service_lifecycle_example_loads_with_relative_paths() {
 }
 
 #[test]
+fn drain_failure_is_opt_in_and_survives_fragments_and_snapshots() {
+    use crate::reload::{ReloadReason, classify_reload};
+
+    let dir = TestDir::new("drain-failure");
+    let source = dir.child("fluxheim.toml");
+    let extra = dir.child("conf.d");
+    fs::create_dir(&extra).unwrap();
+    fs::write(
+        &source,
+        "include_conf_d = true\n[server.process]\nthreads = 2",
+    )
+    .unwrap();
+    let original = Config::load(Some(&source)).unwrap();
+    assert!(!original.server.process.fail_on_drain_timeout);
+    assert!(
+        !toml::to_string(&original.server.process)
+            .unwrap()
+            .contains("fail_on_drain_timeout")
+    );
+    let path = extra.join("10-drain.toml");
+    fs::write(&path, "[server.process]\nfail_on_drain_timeout = true").unwrap();
+    let strict = Config::load(Some(&source)).unwrap();
+    assert_eq!(strict.server.process.threads, 2);
+    assert!(strict.server.process.fail_on_drain_timeout);
+    assert_eq!(
+        classify_reload(&original, &strict).reasons(),
+        &[ReloadReason::ProcessSettingsChanged]
+    );
+    let snapshot = toml::to_string(&strict).unwrap();
+    let restored = Config::load_snapshot_bytes(snapshot.as_bytes()).unwrap();
+    assert!(restored.server.process.fail_on_drain_timeout);
+    fs::write(&path, "[server.process]\nfail_on_drain_timeout = 'true'").unwrap();
+    assert!(Config::load(Some(&source)).is_err());
+}
+
+#[test]
 fn documented_process_numeric_bounds_are_enforced() {
     for (field, low, high) in [
         ("threads", 1, 1024),

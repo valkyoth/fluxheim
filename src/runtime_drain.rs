@@ -25,7 +25,11 @@ impl NativeRuntimeTasks {
         }
     }
 
-    pub(super) async fn drain(&mut self, timeout: Duration) -> Result<(), DrainError> {
+    pub(super) async fn drain(
+        &mut self,
+        timeout: Duration,
+        fail_on_timeout: bool,
+    ) -> Result<(), DrainError> {
         // Keep observed failures even if the deadline cancels a later join.
         let mut first_error = None;
         if tokio::time::timeout(timeout, self.join(&mut first_error))
@@ -38,6 +42,15 @@ impl NativeRuntimeTasks {
                 "native runtime graceful drain timed out after {}s; remaining work aborted",
                 timeout.as_secs()
             );
+            if fail_on_timeout {
+                first_error.get_or_insert_with(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "native runtime graceful drain timed out",
+                    )
+                    .into()
+                });
+            }
         }
         first_error.map_or(Ok(()), Err)
     }
@@ -123,7 +136,7 @@ mod tests {
             } else {
                 Duration::from_secs(2)
             };
-            tasks.drain(deadline).await.unwrap();
+            tasks.drain(deadline, false).await.unwrap();
             let result = tokio::time::timeout(Duration::from_secs(2), finished)
                 .await
                 .unwrap();
@@ -172,7 +185,7 @@ mod tests {
             } else {
                 Duration::from_secs(2)
             };
-            let drain = tasks.drain(deadline);
+            let drain = tasks.drain(deadline, true);
             tokio::pin!(drain);
             assert!(futures::poll!(drain.as_mut()).is_pending());
             release.send(()).unwrap();
@@ -224,7 +237,7 @@ mod tests {
         let admin = super::super::runtime_admin::NativeAdminListenerTasks::new();
         let mut tasks = NativeRuntimeTasks::new(None, admin, vec![cancelled], watchdog);
         assert!(supervisor.shutdown());
-        let drain = tasks.drain(Duration::from_secs(2));
+        let drain = tasks.drain(Duration::from_secs(2), false);
         tokio::pin!(drain);
         assert!(futures::poll!(drain.as_mut()).is_pending());
         release.send(()).unwrap();
@@ -252,7 +265,14 @@ mod tests {
         let watchdog = supervisor.spawn_critical_watchdog(Vec::new());
         let mut tasks = NativeRuntimeTasks::new(None, admin, Vec::new(), watchdog);
 
-        tasks.drain(Duration::from_millis(10)).await.unwrap();
+        let error = tasks
+            .drain(Duration::from_millis(10), true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
         tokio::task::yield_now().await;
 
         assert!(dropped.load(Ordering::Acquire));

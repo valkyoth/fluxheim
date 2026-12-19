@@ -18,6 +18,7 @@ pub struct ProcessSpec {
     max_retries: usize,
     grace_period_seconds: Option<u64>,
     graceful_shutdown_timeout_seconds: Option<u64>,
+    fail_on_drain_timeout: bool,
 }
 
 impl Default for ProcessSpec {
@@ -37,6 +38,7 @@ impl Default for ProcessSpec {
             max_retries: 16,
             grace_period_seconds: None,
             graceful_shutdown_timeout_seconds: None,
+            fail_on_drain_timeout: false,
         }
     }
 }
@@ -59,6 +61,7 @@ impl ProcessSpec {
             max_retries: process.max_retries,
             grace_period_seconds: process.grace_period_seconds,
             graceful_shutdown_timeout_seconds: process.graceful_shutdown_timeout_seconds,
+            fail_on_drain_timeout: process.fail_on_drain_timeout,
         }
     }
 
@@ -121,5 +124,9 @@ impl ProcessSpec {
 
     pub const fn graceful_shutdown_timeout_seconds(&self) -> Option<u64> {
         self.graceful_shutdown_timeout_seconds
+    }
+
+    pub const fn fail_on_drain_timeout(&self) -> bool {
+        self.fail_on_drain_timeout
     }
 }

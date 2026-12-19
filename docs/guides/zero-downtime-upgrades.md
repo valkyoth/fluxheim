@@ -34,7 +34,9 @@ own bound is reached.
 
 Leave additional teardown headroom. Exporter shutdown and already running
 blocking tasks are not bounded by this async drain timer. A drain timeout
-aborts tracked work but can still return exit status zero. The shipped systemd
+aborts tracked work but can still return exit status zero by default. To report
+a forced abort as a failure, set `server.process.fail_on_drain_timeout = true`.
+A retiring worker's failure does not stop its active replacement. The shipped systemd
 stop budget needs an override until the documented limitation is corrected; see
 [systemd deployment](systemd.md#reload-and-restart).
 

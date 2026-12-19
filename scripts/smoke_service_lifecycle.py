@@ -105,10 +105,13 @@ def fetch(connection):
     assert response.status == 200 and body == b"service-lifecycle-ok\n"
 
 
-def case(root, stop_signal, *, expire=False):
+def case(root, stop_signal, *, expire=False, strict=False):
     public = port()
     source = root / "fluxheim.toml"
-    source.write_text(prepare(EXAMPLE.read_text(), public))
+    config = prepare(EXAMPLE.read_text(), public)
+    if strict:
+        config = replace_once(config, "[server.process]", "[server.process]\nfail_on_drain_timeout = true")
+    source.write_text(config)
     (root / "site").mkdir()
     (root / "site/index.html").write_bytes(
         (EXAMPLE.parent / "site/index.html").read_bytes())
@@ -152,7 +155,7 @@ def case(root, stop_signal, *, expire=False):
                 assert time.monotonic() < deadline, "public listener did not close"
                 time.sleep(0.025)
             if expire:
-                assert process.wait(timeout=5) == 0, "drain timeout exit status changed"
+                assert process.wait(timeout=5) == (1 if strict else 0), "unexpected drain timeout exit status"
                 assert time.monotonic() - started >= 2.8, "drain skipped its configured budget"
                 output.seek(0)
                 assert b"graceful drain timed out" in output.read(65536)
@@ -185,15 +188,16 @@ def main():
         print("service lifecycle: process defaults, overrides and unsupported settings: ok")
         if os.name == "nt":
             return  # The Windows native smoke owns its isolated CTRL_BREAK console.
-        for name, stop_signal, expire in (
-            ("term-clean", signal.SIGTERM, False),
-            ("term-timeout", signal.SIGTERM, True),
-            ("interrupt", signal.SIGINT, False),
-            ("quit", signal.SIGQUIT, False),
+        for name, stop_signal, expire, strict in (
+            ("term-clean", signal.SIGTERM, False, False),
+            ("term-timeout", signal.SIGTERM, True, False),
+            ("term-strict-timeout", signal.SIGTERM, True, True),
+            ("interrupt", signal.SIGINT, False, True),
+            ("quit", signal.SIGQUIT, False, False),
         ):
             root = temporary / name
             root.mkdir(mode=0o700)
-            case(root, stop_signal, expire=expire)
+            case(root, stop_signal, expire=expire, strict=strict)
     print("service lifecycle: readiness, signals, grace and clean/timeout drain: ok")
 
 

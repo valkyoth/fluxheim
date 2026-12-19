@@ -70,9 +70,9 @@ proxy = [
     "fluxheim-server/auth-request",
 ]
 compression = ["proxy"]
-compression-brotli = ["compression", "fluxheim-compression/brotli", "fluxheim-server/compression-brotli"]
-compression-gzip = ["compression", "fluxheim-compression/gzip", "fluxheim-server/compression-gzip"]
-compression-zstd = ["compression", "fluxheim-compression/zstd", "fluxheim-server/compression-zstd"]
+compression-brotli = ["compression", "fluxheim-server/compression-brotli"]
+compression-gzip = ["compression", "fluxheim-server/compression-gzip"]
+compression-zstd = ["compression", "fluxheim-server/compression-zstd"]
 load-balancer = [
     "proxy",
     "dep:fluxheim-load-balancer",
@@ -86,7 +86,7 @@ geoip = ["proxy", "fluxheim-config/geoip", "fluxheim-server/geoip"]
 wasm = ["dep:fluxheim-wasm", "fluxheim-config/wasm", "fluxheim-server/wasm", "fluxheim-wasm/runtime"]
 wasm-proxy-abi = ["wasm", "fluxheim-config/wasm-proxy-abi", "fluxheim-server/wasm-proxy-abi", "fluxheim-wasm/proxy-abi"]
 wasm-wasi = ["wasm", "fluxheim-config/wasm-wasi", "fluxheim-server/wasm-wasi", "fluxheim-wasm/wasi"]
-cache = ["dep:bytes", "dep:moka", "dep:sha2", "fluxheim-config/cache", "fluxheim-server/openbao-cache-encryption"]
+cache = ["dep:bytes", "dep:sha2", "fluxheim-config/cache", "fluxheim-server/openbao-cache-encryption"]
 web = [
     "dep:bytes",
     "dep:fluxheim-web",
@@ -270,7 +270,6 @@ env_logger = "0.11.11"
 fastcgi-client = { version = "0.12.0", default-features = false, optional = true }
 fluxheim-common = { path = "crates/fluxheim-common" }
 fluxheim-acme = { path = "crates/fluxheim-acme", optional = true }
-fluxheim-compression = { path = "crates/fluxheim-compression" }
 fluxheim-config = { path = "crates/fluxheim-config" }
 fluxheim-cache = { path = "crates/fluxheim-cache" }
 fluxheim-headers = { path = "crates/fluxheim-headers" }
@@ -293,7 +292,6 @@ http = { version = "1.5.0", optional = true }
 log = "0.4.34"
 jiff = { version = "0.2.38", default-features = false, features = ["std"], optional = true }
 mime_guess = { version = "2.0.5", optional = true }
-moka = { version = "0.12.16", default-features = false, features = ["sync"], optional = true }
 openssl = { version = "0.10.81", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
 prometheus = { version = "0.14.0", optional = true }

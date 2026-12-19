@@ -304,6 +304,23 @@ issuance support.
 
 ## Operations And Troubleshooting
 
+A running renewal worker can still fail to renew or activate a certificate.
+Have your monitoring system check each public TLS hostname independently of
+the gateway. For example, run this Python 3 check hourly with a 30-second
+job timeout and alert on nonzero status, timeout or a missing run:
+
+```bash
+python3 scripts/check_certificate_expiry.py site.example.test --days 14
+```
+
+Exit 0 means the listener presented a trusted certificate for that hostname
+with more than 14 days left. Exit 1 means the leaf is within the warning
+window, including the boundary. Exit 2 means the check failed, for example
+because the certificate expired or verification failed. Use `--port 8443`
+for a different port or `--ca-file /etc/fluxheim/internal-ca.pem` for a
+private issuer. Behind a CDN this checks the CDN certificate; monitor the
+origin separately from a network that resolves the hostname to the gateway.
+
 | Symptom | Check |
 | --- | --- |
 | No targets | Global TLS/ACME, vhost TLS/ACME, concrete domains and renewal enabled |

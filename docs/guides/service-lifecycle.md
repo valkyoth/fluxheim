@@ -41,6 +41,7 @@ defaults is rejected rather than silently ignored.
 | `upstream_keepalive_pool_size` | `128`; integer `1..16384` | Passed to native HTTP proxy client construction for connection reuse. Not a global connection/admission budget; see [proxy transport](reverse-proxy.md). |
 | `grace_period_seconds` | Omitted; positive integer seconds when set | Wait before asking listeners/background services to stop. New requests can still arrive during this delay. Omit it for no delay; `0` is rejected. |
 | `graceful_shutdown_timeout_seconds` | Omitted means effective `30`; positive integer seconds when set | Bounds the tracked async task drain after the grace delay. Ongoing work is aborted on timeout. It is not a total process-exit deadline. |
+| `fail_on_drain_timeout` | `false`; boolean | When true, return a failure status if the drain deadline forces an abort. A clean stop still succeeds. Changing this requires a process restart. |
 | `certificate_reload_sock` | `/run/fluxheim/fluxheim-cert-reload.sock`; nonempty safe path | Unix ACME certificate-reload endpoint when that service is enabled. Not an HTTP socket or general config-reload endpoint. Windows does not provide this Unix endpoint. |
 | `daemon` | `false` only | Run in the foreground. Configure the service manager to start and restart Fluxheim. |
 | `error_log` | Must be omitted | Use `[logging]` or `[logging.file]` as shown below. |
@@ -178,7 +179,11 @@ normal returns and cancellation are expected. In builds that unwind, a critical
 worker panic still counts as a failure during cleanup. Release builds use
 `panic = "abort"` and terminate immediately on panic without a graceful drain.
 
-A drain timeout is logged as a warning but can still produce exit status zero.
+By default a drain timeout is logged as a warning but can still produce exit status zero.
+Set `fail_on_drain_timeout = true` under `[server.process]` to report a forced
+abort as an error (exit status 1). Check your service manager's restart policy
+before opting in. Neither setting extends the deadline or masks earlier errors.
+
 Zero is not proof that every request finished. Clients need ordinary timeout,
 reconnect and safe-retry behavior. Already executing blocking work and exporter
 shutdown can outlast async task cancellation; the process's Tokio runtime is

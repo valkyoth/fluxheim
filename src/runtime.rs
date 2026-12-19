@@ -439,6 +439,7 @@ async fn run_native_runtime_async(
         watchdog,
     );
     let drain_timeout = native_runtime_shutdown_timeout(launch_plan.process());
+    let fail_on_timeout = launch_plan.process().fail_on_drain_timeout();
     runtime_shutdown::check_critical_failure(&supervisor)?;
     if let Err(error) = runtime_readiness::notify_ready() {
         log::error!(
@@ -446,7 +447,7 @@ async fn run_native_runtime_async(
             "native runtime readiness notification failed after listener startup: {error}"
         );
         let _ = supervisor.shutdown();
-        runtime_tasks.drain(drain_timeout).await?;
+        runtime_tasks.drain(drain_timeout, fail_on_timeout).await?;
         return Err(error.into());
     }
     log::info!("native runtime started");
@@ -480,7 +481,7 @@ async fn run_native_runtime_async(
         "native runtime draining established work; timeout={}s",
         drain_timeout.as_secs()
     );
-    let result = runtime_tasks.drain(drain_timeout).await;
+    let result = runtime_tasks.drain(drain_timeout, fail_on_timeout).await;
     // Include static pools without background services and changes made
     // by requests that completed after the health workers stopped.
     #[cfg(feature = "load-balancer")]

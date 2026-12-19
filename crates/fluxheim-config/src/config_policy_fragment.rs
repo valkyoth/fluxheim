@@ -78,6 +78,7 @@ policy_fragment!(ProcessFragment => ServerProcessConfig {
         max_grpc_streams: usize,
         max_php_uploads: usize,
         max_retries: usize,
+        fail_on_drain_timeout: bool,
     }
     optional {
         handoff_slot: HandoffSlot,
