@@ -474,9 +474,8 @@ async fn drain_response_body(
             })?;
         budget
             .charge(total)
-            .map_err(|_| NativeHttp2StackError::BodyTooLarge {
-                limit: max_body_bytes,
-            })?;
+            .await
+            .map_err(|_| NativeHttp2StackError::BodyCapacityUnavailable)?;
         fluxheim_protocol::extend_sensitive_buffer(&mut buffered.0, &chunk).map_err(|_| {
             NativeHttp2StackError::BodyTooLarge {
                 limit: max_body_bytes,

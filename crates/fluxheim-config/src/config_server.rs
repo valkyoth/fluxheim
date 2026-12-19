@@ -423,6 +423,10 @@ impl ServerProcessConfig {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerLimitsConfig {
+    #[serde(default)]
+    pub handler_timeout_secs: Option<u64>,
+    #[serde(default = "default_client_connections")]
+    pub max_connections_per_client: usize,
     #[serde(default = "default_max_request_header_bytes")]
     pub max_request_header_bytes: ByteSize,
     #[serde(default = "default_max_uri_bytes")]
@@ -435,9 +439,15 @@ pub struct ServerLimitsConfig {
     pub max_buffered_request_body_bytes: ByteSize,
 }
 
+fn default_client_connections() -> usize {
+    128
+}
+
 impl Default for ServerLimitsConfig {
     fn default() -> Self {
         Self {
+            handler_timeout_secs: None,
+            max_connections_per_client: default_client_connections(),
             max_request_header_bytes: default_max_request_header_bytes(),
             max_uri_bytes: default_max_uri_bytes(),
             max_request_headers: default_max_request_headers(),
@@ -449,6 +459,19 @@ impl Default for ServerLimitsConfig {
 
 impl ServerLimitsConfig {
     fn validate(&self) -> Result<(), ConfigError> {
+        if self
+            .handler_timeout_secs
+            .is_some_and(|s| !(1..=86400).contains(&s))
+        {
+            return Err(ConfigError::InvalidLimit {
+                field: "server.limits.handler_timeout_secs",
+            });
+        }
+        if !(1..=1024).contains(&self.max_connections_per_client) {
+            return Err(ConfigError::InvalidLimit {
+                field: "server.limits.max_connections_per_client",
+            });
+        }
         if self.max_request_header_bytes.as_u64() == 0 {
             return Err(ConfigError::InvalidLimit {
                 field: "server.limits.max_request_header_bytes",
@@ -477,5 +500,23 @@ impl ServerLimitsConfig {
         }
 
         Ok(())
+    }
+}
+
+#[test]
+fn handler_and_client_limits_validate_toml_bounds() {
+    for (seconds, connections, valid) in [
+        (0, 1, false),
+        (1, 0, false),
+        (86401, 1, false),
+        (30, 1025, false),
+        (1, 1, true),
+        (86400, 1024, true),
+    ] {
+        let limits: ServerLimitsConfig = toml::from_str(&format!(
+            "handler_timeout_secs = {seconds}\nmax_connections_per_client = {connections}"
+        ))
+        .unwrap();
+        assert_eq!(limits.validate().is_ok(), valid);
     }
 }

@@ -113,6 +113,7 @@ impl NativeHttp1Proxy {
                     return Some(response);
                 }
                 Ok(_) => return None,
+                Err(error) if error.is_local_overload() => return None,
                 Err(error) => {
                     log::debug!(
                         target: "fluxheim::native_http1",
@@ -146,7 +147,11 @@ impl NativeHttp1Proxy {
             let mut outbound = request.metadata_snapshot();
             match self.upstreams[index].send(&mut outbound).await {
                 Ok(response) => return Ok(response),
-                Err(error) if retry_allowed && unique_attempts < self.upstreams.len() => {
+                Err(error)
+                    if !error.is_local_overload()
+                        && retry_allowed
+                        && unique_attempts < self.upstreams.len() =>
+                {
                     last_error = Some(error);
                 }
                 Err(error) => return Err(error),
@@ -208,7 +213,11 @@ impl NativeHttp1Proxy {
             let mut outbound = request.metadata_snapshot();
             match self.upstreams[index].send(&mut outbound).await {
                 Ok(response) => return Ok(response),
-                Err(error) if retry_allowed && unique_attempts < self.upstreams.len() => {
+                Err(error)
+                    if !error.is_local_overload()
+                        && retry_allowed
+                        && unique_attempts < self.upstreams.len() =>
+                {
                     last_error = Some(error);
                 }
                 Err(error) => return Err(error),

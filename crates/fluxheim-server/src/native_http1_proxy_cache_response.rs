@@ -21,8 +21,8 @@ pub(crate) fn native_cached_hit_response(
     request: &NativeHttp1Request,
     range: Option<CacheRangeRequest>,
 ) -> NativeHttp1Response {
-    if native_cached_conditional_not_modified(entry, request) {
-        return native_cached_not_modified_response(entry);
+    if let Some(response) = conditional_response(request, entry.status, &entry.headers) {
+        return response;
     }
     if entry.status == 206 {
         return entry.to_response();
@@ -34,82 +34,41 @@ pub(crate) fn native_cached_hit_response(
     }
 }
 
-fn native_cached_conditional_not_modified(
-    entry: &NativeMemoryCacheEntry,
+pub(crate) fn conditional_response(
     request: &NativeHttp1Request,
-) -> bool {
-    let Ok(if_none_match) = native_joined_request_header_values(request, "if-none-match") else {
-        return false;
-    };
-    if let Some(if_none_match) = if_none_match {
-        let Some(etag) = native_cached_header_value(entry, "etag") else {
-            return false;
-        };
-        return native_if_none_match_matches(if_none_match.as_str(), etag);
+    status: u16,
+    headers: &[(String, String)],
+) -> Option<NativeHttp1Response> {
+    if request.method != "GET" || !matches!(status, 200 | 206) {
+        return None;
     }
-
-    let Ok(Some(if_modified_since)) =
-        native_joined_request_header_values(request, "if-modified-since")
-    else {
-        return false;
-    };
-    let Some(last_modified) = native_cached_header_value(entry, "last-modified") else {
-        return false;
-    };
-    let Ok(request_time) = httpdate::parse_http_date(if_modified_since.trim()) else {
-        return false;
-    };
-    let Ok(cached_time) = httpdate::parse_http_date(last_modified.trim()) else {
-        return false;
-    };
-    cached_time <= request_time
-}
-
-fn native_cached_header_value<'a>(
-    entry: &'a NativeMemoryCacheEntry,
-    name: &str,
-) -> Option<&'a str> {
-    entry
-        .headers
-        .iter()
-        .find(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.as_str())
-}
-
-fn native_joined_request_header_values(
-    request: &NativeHttp1Request,
-    name: &str,
-) -> Result<Option<String>, fluxheim_headers::HeaderPolicyError> {
-    fluxheim_headers::join_forwarded_request_header(
-        name,
-        request
-            .headers
+    let field = |key| {
+        headers
             .iter()
-            .filter(move |(header_name, _)| header_name.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str()),
-    )
-}
-
-fn native_if_none_match_matches(if_none_match: &str, etag: &str) -> bool {
-    let etag = native_weak_etag_value(etag.trim());
-    if_none_match.split(',').any(|candidate| {
-        let candidate = candidate.trim();
-        candidate == "*" || native_weak_etag_value(candidate) == etag
-    })
-}
-
-fn native_weak_etag_value(value: &str) -> &str {
-    value.strip_prefix("W/").unwrap_or(value)
-}
-
-fn native_cached_not_modified_response(entry: &NativeMemoryCacheEntry) -> NativeHttp1Response {
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    };
+    let status = crate::native_http1_static_web::with_static_conditions(request, |conditions| {
+        fluxheim_web::representation_precondition_status(
+            conditions,
+            field("etag"),
+            field("last-modified").and_then(|v| httpdate::parse_http_date(v).ok()),
+        )
+    })?;
+    if status == 412 {
+        return Some(NativeHttp1Response::new(
+            412,
+            "Precondition Failed",
+            Vec::new(),
+        ));
+    }
     let mut response = NativeHttp1Response::new(304, "Not Modified", Vec::new());
-    for (name, value) in &entry.headers {
+    for (name, value) in headers {
         if native_cached_not_modified_response_header_preserved(name) {
             response.push_header(name.clone(), value.clone());
         }
     }
-    response
+    Some(response)
 }
 
 fn native_cached_not_modified_response_header_preserved(name: &str) -> bool {

@@ -52,6 +52,8 @@ impl DownstreamHttp1Policy {
             .unwrap_or(DEFAULT_HTTP1_MAX_BODY_BYTES);
         Self {
             max_body_bytes,
+            max_connections_per_client: limits.max_connections_per_client,
+            handler_timeout: Duration::from_secs(limits.handler_timeout_secs.unwrap_or(30)),
             max_connections: DEFAULT_HTTP1_MAX_CONNECTIONS,
             max_head_bytes,
             max_header_count: limits.max_request_headers,

@@ -52,7 +52,10 @@ where
     )
     .await
     .map_err(|_| timeout_error("native HTTP/1 upstream read timeout"))?
-    .inspect_err(|_| {
+    .inspect_err(|error| {
+        if error.is_local_overload() {
+            return;
+        }
         fluxheim_observability::operational::failure(
             fluxheim_observability::event::FailureReason::UpstreamProtocol,
         )
@@ -76,7 +79,10 @@ where
     )
     .await
     .map_err(|_| timeout_error("native HTTP/1 upstream read timeout"))?
-    .inspect_err(|_| {
+    .inspect_err(|error| {
+        if error.is_local_overload() {
+            return;
+        }
         fluxheim_observability::operational::failure(
             fluxheim_observability::event::FailureReason::UpstreamProtocol,
         )
@@ -284,7 +290,7 @@ where
             read_close_delimited_body(budget, stream, buffer, head_len, max_body_bytes).await
         }
         ResponseBodyFraming::ContentLength(length) => {
-            budget.charge(length)?;
+            budget.charge(length).await?;
             read_content_length_body(stream, buffer, head_len, length, max_body_bytes).await
         }
         ResponseBodyFraming::Chunked => {
@@ -307,7 +313,7 @@ where
     if prefix.len() > max_body_bytes {
         return Err(Http1ParseError::BodyTooLarge.into());
     }
-    budget.charge(prefix.len())?;
+    budget.charge(prefix.len()).await?;
     let mut body = ResponseBuffer(prefix.to_vec());
     let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
     loop {
@@ -318,7 +324,7 @@ where
         if read > max_body_bytes.saturating_sub(body.len()) {
             return Err(Http1ParseError::BodyTooLarge.into());
         }
-        budget.charge(body.len().saturating_add(read))?;
+        budget.charge(body.len().saturating_add(read)).await?;
         fluxheim_protocol::extend_sensitive_buffer(&mut body.0, &chunk.0[..read])
             .map_err(|_| Http1ParseError::BodyTooLarge)?;
     }
@@ -365,7 +371,7 @@ where
     let limits = Http1ChunkLimits::default().with_max_body_bytes(max_body_bytes);
     let mut decoder = Http1ChunkedDecoder::new(limits);
     let mut body = ResponseBuffer::default();
-    budget.charge(buffer.len().saturating_sub(head_len))?;
+    budget.charge(buffer.len().saturating_sub(head_len)).await?;
     if decoder.push(&buffer[head_len..], &mut body.0)?.is_some() {
         return Ok(std::mem::take(&mut body.0));
     }
@@ -375,7 +381,7 @@ where
         if read == 0 {
             return Err(Http1ParseError::InvalidChunk.into());
         }
-        budget.charge(body.len().saturating_add(read))?;
+        budget.charge(body.len().saturating_add(read)).await?;
         if decoder.push(&chunk.0[..read], &mut body.0)?.is_some() {
             return Ok(std::mem::take(&mut body.0));
         }

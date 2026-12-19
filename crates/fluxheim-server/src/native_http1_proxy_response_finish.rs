@@ -32,6 +32,16 @@ impl NativeHttp1Proxy {
         ))]
         compression_request: Option<&NativeHttp1Request>,
     ) -> NativeHttp1Response {
+        if cache_status.is_some_and(|(_, status, _, _)| status != "BYPASS")
+            && let Some(conditional) =
+                crate::native_http1_proxy_cache_response::conditional_response(
+                    request,
+                    response.status(),
+                    response.headers(),
+                )
+        {
+            response = conditional;
+        }
         record_native_proxy_outcome(&self.metrics_vhost, &request.method, response.status());
         if let Some((cache, status, reason, age_secs)) = cache_status {
             response = with_native_cache_status(response, cache, status, reason, age_secs);

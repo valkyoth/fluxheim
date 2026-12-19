@@ -170,7 +170,7 @@ impl NativeHttp1StaticWeb {
     }
 }
 
-pub(super) fn with_static_conditions<T>(
+pub(crate) fn with_static_conditions<T>(
     request: &NativeHttp1Request,
     plan: impl FnOnce(StaticResponseConditions<'_>) -> T,
 ) -> T {

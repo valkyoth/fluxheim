@@ -124,6 +124,29 @@ impl SafeRelativePath {
     }
 }
 
+/// Evaluate GET/HEAD preconditions before selecting a range. A wildcard
+/// matches an existing representation even if it has no entity tag.
+pub fn representation_precondition_status(
+    conditions: StaticResponseConditions<'_>,
+    etag: Option<&str>,
+    modified: Option<SystemTime>,
+) -> Option<u16> {
+    let tag = etag.unwrap_or_default();
+    if if_match_fails(conditions.if_match, tag)
+        || (conditions.if_match.is_none()
+            && unmodified_since_fails(modified, conditions.if_unmodified_since))
+    {
+        Some(412)
+    } else if etag_not_modified(conditions.if_none_match, tag)
+        || (conditions.if_none_match.is_none()
+            && modified_since_not_modified(modified, conditions.if_modified_since))
+    {
+        Some(304)
+    } else {
+        None
+    }
+}
+
 pub fn plan_static_response(
     file: StaticResponseFile,
     method: &str,
@@ -131,28 +154,12 @@ pub fn plan_static_response(
 ) -> StaticResponsePlan {
     let etag = static_etag(file);
 
-    if if_match_fails(conditions.if_match, &etag)
-        || (conditions.if_match.is_none()
-            && unmodified_since_fails(file.modified, conditions.if_unmodified_since))
+    if let Some(status) = representation_precondition_status(conditions, Some(&etag), file.modified)
     {
         return StaticResponsePlan {
-            status: 412,
+            status,
             body: StaticResponseBody::None,
-            content_length: Some(0),
-            content_range: None,
-            etag,
-            response_body_bytes: 0,
-        };
-    }
-
-    if etag_not_modified(conditions.if_none_match, &etag)
-        || (conditions.if_none_match.is_none()
-            && modified_since_not_modified(file.modified, conditions.if_modified_since))
-    {
-        return StaticResponsePlan {
-            status: 304,
-            body: StaticResponseBody::None,
-            content_length: None,
+            content_length: (status == 412).then_some(0),
             content_range: None,
             etag,
             response_body_bytes: 0,

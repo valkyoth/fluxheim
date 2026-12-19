@@ -68,6 +68,7 @@ impl DownstreamHttp2Policy {
 
     pub fn from_server_limits(limits: fluxheim_config::ServerLimitsConfig) -> Self {
         Self {
+            handler_timeout: Duration::from_secs(limits.handler_timeout_secs.unwrap_or(30)),
             max_header_list_size: limits
                 .max_request_header_bytes
                 .as_u64()

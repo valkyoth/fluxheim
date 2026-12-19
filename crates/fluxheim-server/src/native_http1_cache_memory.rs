@@ -251,18 +251,17 @@ impl NativeMemoryCacheState {
             && let Some(variants) = self.variants.get(&index.primary_key)
             && variants.len() >= MAX_VARIANTS
         {
-            // A lookup only visits the requested variant. Reclaim a sibling
-            // here when its last stale window has expired.
+            // Prefer expired siblings, but never let a full set pin the key.
             let now = Instant::now();
             let victim = variants
                 .iter()
-                .find(|variant| {
-                    self.objects
-                        .get(&variant.key)
-                        .is_some_and(|e| e.retain_until() <= now)
+                .filter_map(|variant| {
+                    let entry = self.objects.get(&variant.key)?;
+                    Some((entry.retain_until() > now, entry.stored_at, &variant.key))
                 })
+                .min()
                 .ok_or(std::io::ErrorKind::QuotaExceeded)?
-                .key
+                .2
                 .clone();
             if let Some(old) = remove_native_memory_cache_entry(self, &victim) {
                 self.bytes = self.bytes.saturating_sub(old.weight);

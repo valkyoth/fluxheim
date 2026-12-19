@@ -4,6 +4,26 @@ use crate::http1::DEFAULT_HTTP1_MAX_CONNECTIONS;
 use fluxheim_config::{Config, ServerLimitsConfig};
 use fluxheim_runtime::{BackgroundTaskKind, BackgroundTaskSpec, ShutdownReason, ShutdownState};
 
+#[test]
+fn downstream_limits_follow_upstream_and_explicit_configuration() {
+    let mut config = Config::default();
+    config.proxy.read_timeout_secs = Some(61);
+    assert!(
+        fluxheim_config::reload::classify_reload(&Config::default(), &config)
+            .reasons()
+            .contains(&fluxheim_config::reload::ReloadReason::ListenerSecurityChanged)
+    );
+    let plan = ServerPlan::from_config(&config).unwrap();
+    assert_eq!(plan.downstream_http1().handler_timeout().as_secs(), 61);
+    assert_eq!(plan.downstream_http2().handler_timeout().as_secs(), 61);
+    config.server.limits.handler_timeout_secs = Some(10);
+    config.server.limits.max_connections_per_client = 300;
+    let plan = ServerPlan::from_config(&config).unwrap();
+    assert_eq!(plan.downstream_http1().handler_timeout().as_secs(), 10);
+    assert_eq!(plan.downstream_http2().handler_timeout().as_secs(), 10);
+    assert_eq!(plan.downstream_http1().max_connections_per_client(), 300);
+}
+
 struct StaticShutdown(ShutdownState);
 
 impl ShutdownView for StaticShutdown {
@@ -125,6 +145,7 @@ fn downstream_http2_policy_maps_server_header_limits() {
         max_request_headers: 7,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
+        ..Default::default()
     });
 
     assert_eq!(policy.max_header_list_size(), 4096);
@@ -192,6 +213,7 @@ fn downstream_http1_policy_preserves_tight_head_limit_invariant() {
         max_request_headers: 4,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(16),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(16),
+        ..Default::default()
     });
 
     assert_eq!(policy.max_head_bytes(), 16);
@@ -230,6 +252,7 @@ fn server_plan_maps_configured_limits_to_downstream_http1_policy() {
         max_request_headers: 32,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
+        ..Default::default()
     };
 
     let plan = ServerPlan::from_config(&config).expect("valid server plan");

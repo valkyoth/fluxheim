@@ -114,19 +114,35 @@ fn memory_index_reclaims_expired_then_oldest_and_bounds_variants() {
             })
             .collect(),
     );
-    for i in 0..64 {
-        state.insert_object(
-            format!("base;vary-sha256:{i}"),
-            cache_entry(now, now + Duration::from_secs(60), 10),
+    for expire in [true, false] {
+        let mut table = NativeMemoryCacheState {
+            variants: state.variants.clone(),
+            ..Default::default()
+        };
+        for i in 0..64 {
+            table.insert_object(
+                format!("base;vary-sha256:{i}"),
+                cache_entry(
+                    now + Duration::from_millis(i),
+                    now + Duration::from_secs(60),
+                    10,
+                ),
+            );
+            table.bytes += 10;
+        }
+        if expire {
+            assert_eq!(table.expire("base;vary-sha256:42", now), Some(true));
+        }
+        assert!(table.reserve_row(row("base;vary-sha256:65")).is_ok());
+        let victim = if expire { 42 } else { 0 };
+        assert!(
+            !table
+                .objects
+                .contains_key(&format!("base;vary-sha256:{victim}"))
         );
-        state.bytes += 10;
+        assert_eq!(table.variants["base"].len(), 63);
+        assert_eq!(table.bytes, 630);
     }
-    assert!(state.reserve_row(row("base;vary-sha256:65")).is_err());
-    assert_eq!(state.bytes, 640);
-    assert_eq!(state.expire("base;vary-sha256:42", now), Some(true));
-    assert!(state.reserve_row(row("base;vary-sha256:65")).is_ok());
-    assert_eq!(state.variants["base"].len(), 63);
-    assert_eq!(state.bytes, 630);
 }
 
 fn cache_entry(stored_at: Instant, expires_at: Instant, weight: u64) -> NativeMemoryCacheEntry {

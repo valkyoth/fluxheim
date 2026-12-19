@@ -130,7 +130,7 @@ async fn disk_lookup_classifies_each_entry_with_one_read_including_variants() {
                     }
                     assert!(matches!(
                         cache.lookup_with_key_components(&conditional, &[]).await,
-                        NativeProxyCacheLookup::Bypass(_)
+                        NativeProxyCacheLookup::Revalidate { .. }
                     ));
                     let probe =
                         crate::native_http1_proxy_cache_headers::native_cache_revalidation_request(

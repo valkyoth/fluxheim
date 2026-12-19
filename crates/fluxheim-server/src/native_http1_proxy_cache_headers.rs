@@ -26,6 +26,92 @@ pub(crate) fn is_cache_precondition(name: &str) -> bool {
     .any(|field| name.eq_ignore_ascii_case(field))
 }
 
+// The original request remains intact for lookup, Vary and final client
+// preconditions. Never use a client's validators to refresh a shared object.
+pub(crate) fn cache_origin_request(
+    request: &NativeHttp1Request,
+    stale: Option<&NativeMemoryCacheEntry>,
+) -> Option<NativeHttp1Request> {
+    if request.method != "GET"
+        || !request.body.is_empty()
+        || request.body.grpc.is_some()
+        || !request.trailers.is_empty()
+    {
+        return None;
+    }
+    if let Some(entry) = stale {
+        return Some(native_cache_revalidation_request(
+            request.metadata_snapshot(),
+            entry,
+        ));
+    }
+    if !request
+        .headers
+        .iter()
+        .any(|(name, _)| is_cache_precondition(name))
+    {
+        return None;
+    }
+    let mut origin = request.metadata_snapshot();
+    origin
+        .headers
+        .retain(|(name, _)| !is_cache_precondition(name) || name.eq_ignore_ascii_case("if-range"));
+    Some(origin)
+}
+
+impl crate::native_http1_proxy_memory_cache::NativeProxyMemoryCache {
+    // Stay on the selected transport and inside the original fill permits.
+    // A failed refresh can trigger one full GET, never another retry sequence.
+    pub(crate) async fn refresh_or_refetch(
+        &self,
+        key: &str,
+        request: &NativeHttp1Request,
+        stale: Option<&NativeMemoryCacheEntry>,
+        response: &mut NativeHttp1Response,
+        transport: impl FnOnce() -> Option<crate::NativeHttp1Upstream>,
+    ) -> Result<Option<NativeMemoryCacheEntry>, Box<NativeHttp1Response>> {
+        let invalid = || {
+            NativeHttp1Response::new(502, "Bad Gateway", b"invalid cache revalidation\n")
+                .close_connection()
+        };
+        let entry = stale.ok_or_else(invalid)?;
+        if let Ok(refreshed) = self
+            .store_not_modified_revalidated(key, request, entry, response)
+            .await
+        {
+            return Ok(Some(refreshed));
+        }
+        let mut full = request.metadata_snapshot();
+        full.headers
+            .retain(|(name, _)| !is_cache_precondition(name));
+        *response = transport()
+            .ok_or_else(invalid)?
+            .without_transport_replay()
+            .send(&mut full)
+            .await
+            .map_err(|error| {
+                if error.is_local_overload() {
+                    NativeHttp1Response::new(
+                        503,
+                        "Service Unavailable",
+                        b"response capacity unavailable\n",
+                    )
+                    .with_retry_after_secs(1)
+                    .close_connection()
+                } else if crate::native_http1_proxy_request::native_proxy_error_is_timeout(&error) {
+                    NativeHttp1Response::new(504, "Gateway Timeout", b"cache refresh timed out\n")
+                        .close_connection()
+                } else {
+                    invalid()
+                }
+            })?;
+        if response.status() == 304 {
+            return Err(Box::new(invalid()));
+        }
+        Ok(None)
+    }
+}
+
 pub(crate) fn native_cache_revalidation_request(
     mut request: NativeHttp1Request,
     entry: &NativeMemoryCacheEntry,

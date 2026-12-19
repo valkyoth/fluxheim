@@ -108,7 +108,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
+                let Some(permit) = capacity.pending(peer_addr.ip()) else {
                     fluxheim_observability::operational::metrics::record(
                         fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
                     );
@@ -126,6 +126,7 @@ where
                         peer_addr,
                         local_addr,
                         proxy_protocol,
+                        permit,
                         policy,
                         handler,
                     )
@@ -136,7 +137,6 @@ where
                             "HTTP/1 PROXY-protocol connection failed; peer={peer_addr}; error={error}"
                         );
                     }
-                    drop(permit);
                 });
             }
         }

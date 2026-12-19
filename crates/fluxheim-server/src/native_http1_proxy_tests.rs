@@ -15,6 +15,8 @@ use crate::{
 mod auth_contract;
 #[path = "native_http1_proxy_tests/auth_mirror.rs"]
 mod auth_mirror_tests;
+#[path = "native_http1_proxy_tests/cache_conditions.rs"]
+mod cache_conditions;
 #[path = "native_http1_proxy_tests/config_policy.rs"]
 mod config_policy_tests;
 #[path = "native_http1_proxy_tests/construction.rs"]

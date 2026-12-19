@@ -439,9 +439,10 @@ impl ServerPlan {
         let upstream_keepalive_pool_size = process.upstream_keepalive_pool_size();
         let certificate_reload_control =
             certificate_reload_control_plan_from_config(config, &process);
-        let downstream_http1 = DownstreamHttp1Policy::from_server_limits(config.server.limits);
-
-        let downstream_http2 = DownstreamHttp2Policy::from_server_limits(config.server.limits);
+        let mut limits = config.server.limits;
+        limits.handler_timeout_secs = Some(config.effective_handler_timeout_secs());
+        let downstream_http1 = DownstreamHttp1Policy::from_server_limits(limits);
+        let downstream_http2 = DownstreamHttp2Policy::from_server_limits(limits);
 
         Ok(Self {
             runtime_adapter: RuntimeAdapterKind::NativeRuntimeBlocked,

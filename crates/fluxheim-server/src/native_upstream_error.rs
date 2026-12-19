@@ -36,6 +36,9 @@ impl std::error::Error for PhasedIoError {
 impl NativeHttp1Error {
     // Preserve ErrorKind for transport retry decisions; phase never comes from text.
     pub(crate) fn with_upstream_phase(self, phase: UpstreamPhase) -> Self {
+        if self.is_local_overload() {
+            return self;
+        }
         let classification = match &self {
             Self::Io(error) => error.kind(),
             Self::Parse(_) => return self,

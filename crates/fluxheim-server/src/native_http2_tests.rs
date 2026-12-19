@@ -42,6 +42,44 @@ async fn production_connection_expires_before_first_stream_and_at_max_age() {
     }
 }
 
+#[tokio::test]
+async fn idle_and_max_age_drain_queued_data() {
+    let short = Duration::from_millis(100);
+    let long = Duration::from_secs(10);
+    for (idle, age) in [(short, long), (long, short)] {
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let server = tokio::spawn(serve_native_http2_connection(
+            server_io,
+            DownstreamHttp2Policy::default().with_connection_timeouts(long, idle, age),
+            Arc::new(|_: NativeHttp2Request| async {
+                NativeHttp2Response::new(
+                    http::StatusCode::OK,
+                    bytes::Bytes::from(vec![42; 200_000]),
+                )
+            }),
+        ));
+        let (mut client, conn) = h2::client::handshake(client_io).await.unwrap();
+        let driver = tokio::spawn(conn);
+        let (response, _) = client.send_request(http::Request::new(()), true).unwrap();
+        let mut body = response.await.unwrap().into_body();
+        tokio::time::sleep(short * 2).await;
+        let mut received = 0;
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.unwrap();
+            received += chunk.len();
+            body.flow_control().release_capacity(chunk.len()).unwrap();
+        }
+        assert_eq!(received, 200_000);
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(client);
+        let _ = driver.await.unwrap();
+    }
+}
+
 struct TransportDropProbe<T> {
     inner: T,
     dropped: Option<tokio::sync::oneshot::Sender<()>>,
@@ -369,6 +407,7 @@ async fn native_http2_fragmented_unknown_body_grows_buffer_logarithmically() {
         max_request_headers: 100,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(512 * 1024),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1024 * 1024),
+        ..Default::default()
     };
     let policy = DownstreamHttp2Policy::from_server_limits(limits)
         .with_request_body_timeout(Duration::from_secs(3));
@@ -556,6 +595,7 @@ async fn native_http2_stack_probe_rejects_too_many_decoded_headers() {
         max_request_headers: 1,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
+        ..Default::default()
     });
     let server = tokio::spawn(native_http2_stack_probe(server_io, policy));
     let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -589,6 +629,7 @@ async fn native_http2_stack_probe_rejects_oversized_uri() {
         max_request_headers: 16,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
+        ..Default::default()
     });
     let server = tokio::spawn(native_http2_stack_probe(server_io, policy));
     let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -685,6 +726,7 @@ async fn native_http2_stack_probe_rejects_oversized_request_body() {
         max_request_headers: 16,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
+        ..Default::default()
     });
     let server = tokio::spawn(native_http2_stack_probe(server_io, policy));
     let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -735,6 +777,7 @@ async fn native_http2_bad_stream_does_not_abort_sibling_stream() {
         max_request_headers: 16,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
+        ..Default::default()
     });
     let server = tokio::spawn(native_http2_stack_probe(server_io, policy));
     let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();

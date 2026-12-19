@@ -28,7 +28,15 @@ impl NativeHttp1Upstream {
     ) -> Result<NativeHttp1Response, NativeHttp1Error> {
         // Keep the large HTTP/TLS transport state out of nested telemetry futures.
         crate::native_request_telemetry::upstream_attempt(
-            Box::pin(self.send_inner(request)),
+            Box::pin(
+                crate::response_retention::RESPONSE_CLIENT.scope(
+                    request
+                        .effective_client_addr
+                        .or(request.peer_addr)
+                        .map(|a| a.ip()),
+                    self.send_inner(request),
+                ),
+            ),
             #[cfg(feature = "otel-otlp")]
             self.trace_target.clone(),
         )

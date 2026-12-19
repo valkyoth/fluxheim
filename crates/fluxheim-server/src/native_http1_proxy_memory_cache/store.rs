@@ -1,4 +1,5 @@
 use crate::native_cache_activity::Tier;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +30,15 @@ enum NativeCacheStoreMode {
     Origin,
     Revalidated,
     PeerFill,
+}
+
+fn weak_tag_match(a: &str, b: &str) -> bool {
+    let a = a.strip_prefix("W/").unwrap_or(a);
+    let b = b.strip_prefix("W/").unwrap_or(b);
+    a == b
+        && a.strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .is_some_and(|t| t.bytes().all(|c| c >= 0x21 && c != b'"' && c != 0x7f))
 }
 
 impl NativeProxyMemoryCache {
@@ -130,8 +140,8 @@ impl NativeProxyMemoryCache {
                 || crate::native_http1_proxy_cache_response::native_entry_first_header(
                     entry, "etag",
                 )
-                .as_ref()
-                    != Some(tag))
+                .as_deref()
+                .is_none_or(|old| !weak_tag_match(old, tag)))
         {
             return Err("not-modified-etag-mismatch");
         }

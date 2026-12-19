@@ -193,6 +193,9 @@ pub(super) fn record_native_http2_failure(error: &NativeHttp2StackError) {
 }
 
 pub(super) fn native_http2_error(error: NativeHttp2StackError) -> NativeHttp1Error {
+    if matches!(error, NativeHttp2StackError::BodyCapacityUnavailable) {
+        return NativeHttp1Error::local_overload();
+    }
     record_native_http2_failure(&error);
     use crate::native_upstream_error::UpstreamPhase;
     let transport_kind = match &error {

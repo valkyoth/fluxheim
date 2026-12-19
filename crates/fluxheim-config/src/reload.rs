@@ -121,6 +121,7 @@ pub fn classify_reload(old: &Config, new: &Config) -> ReloadImpact {
     if old.server.trusted_proxies != new.server.trusted_proxies
         || old.server.proxy_protocol != new.server.proxy_protocol
         || old.server.limits != new.server.limits
+        || old.effective_handler_timeout_secs() != new.effective_handler_timeout_secs()
     {
         reasons.push(ReloadReason::ListenerSecurityChanged);
     }

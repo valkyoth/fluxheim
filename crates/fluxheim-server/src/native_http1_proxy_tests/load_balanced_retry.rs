@@ -15,6 +15,45 @@ mod lifecycle_tests;
 mod slice_tests;
 
 #[tokio::test]
+async fn local_buffer_pressure_does_not_retry_or_penalize_origins() {
+    use crate::response_retention::{RESPONSE_CLIENT, UpstreamBudget};
+    let client = "192.0.2.218:9012".parse::<std::net::SocketAddr>().unwrap();
+    let mut budget = RESPONSE_CLIENT
+        .scope(Some(client.ip()), async { UpstreamBudget::new() })
+        .await;
+    budget.charge(64 * 1024 * 1024).await.unwrap();
+    let _hold = budget.finish().unwrap();
+    for h2 in [false, true] {
+        let origins = if h2 {
+            h2_origins(&[200, 200]).await
+        } else {
+            origins(&[reply(200, ""), reply(200, "")]).await
+        };
+        let mut cfg = config(&origins);
+        if h2 {
+            cfg.upstream_http_version = fluxheim_config::UpstreamHttpVersion::Http2;
+        }
+        let proxy = proxy(&cfg);
+        let mut req = native_proxy_test_request();
+        req.peer_addr = Some(client);
+        assert_eq!(dispatch(&proxy, req).await.status(), 503);
+        assert_eq!(calls(&origins), 1);
+        let stats = proxy.load_balancer.as_ref().unwrap().runtime_stats();
+        assert_eq!(stats.retry.admitted, 0);
+        assert!(
+            stats
+                .backends
+                .iter()
+                .all(|backend| backend.latency_micros.is_none())
+        );
+        assert_eq!(
+            dispatch(&proxy, native_proxy_test_request()).await.status(),
+            200
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_load_balanced_retry_zero_budget_never_amplifies_programmatic_requests() {
     for http2 in [false, true] {
         for transport_failure in [false, true] {

@@ -4,7 +4,7 @@ use crate::native_http1_cache::NativeMemoryCacheEntry;
 use crate::native_http1_proxy::NativeHttp1Proxy;
 use crate::native_http1_proxy_cache_fill::{NativeCacheFillGate, NativeCacheFillWaitBudget};
 use crate::native_http1_proxy_cache_headers::{
-    native_cache_revalidation_request, native_request_cache_only_if_cached,
+    cache_origin_request, native_request_cache_only_if_cached,
 };
 use crate::native_http1_proxy_cache_policy::native_cache_stale_event_for_error;
 use crate::native_http1_proxy_cache_response::native_cached_hit_response;
@@ -97,7 +97,7 @@ impl NativeHttp1Proxy {
                     }
                 }
             }
-            if proxy_cache_status.is_none() {
+            if proxy_cache_status.is_none() && !native_request_cache_only_if_cached(&request) {
                 match cache
                     .slice_response(
                         &request,
@@ -181,12 +181,14 @@ impl NativeHttp1Proxy {
                     }
                     NativeProxyCacheLookup::StaleWhileRevalidate { key, entry } => {
                         cache.record_policy_activity("stale");
-                        self.spawn_cache_revalidation(
-                            cache.clone(),
-                            key,
-                            request.metadata_snapshot(),
-                            entry.clone(),
-                        );
+                        if !native_request_cache_only_if_cached(&request) {
+                            self.spawn_cache_revalidation(
+                                cache.clone(),
+                                key,
+                                request.metadata_snapshot(),
+                                entry.clone(),
+                            );
+                        }
                         return self
                             .finish_response(
                                 &request,
@@ -218,7 +220,6 @@ impl NativeHttp1Proxy {
                     }
                     NativeProxyCacheLookup::Revalidate { key, entry } => {
                         cache.record_policy_activity("revalidate");
-                        request = native_cache_revalidation_request(request, &entry);
                         proxy_cache_fill = Some((cache.clone(), key, "EXPIRED", None, Some(entry)));
                     }
                     NativeProxyCacheLookup::Bypass(reason) => {
@@ -249,8 +250,6 @@ impl NativeHttp1Proxy {
                     }
                 }
             }
-        }
-        if let Some((cache, key, _, _, _)) = proxy_cache_fill.as_ref() {
             if native_request_cache_only_if_cached(&request) {
                 let response = NativeHttp1Response::new(504, "Gateway Timeout", b"cache miss\n")
                     .close_connection();
@@ -268,6 +267,8 @@ impl NativeHttp1Proxy {
                     )
                     .await;
             }
+        }
+        if let Some((cache, key, _, _, _)) = proxy_cache_fill.as_ref() {
             match cache.peer_fill(key, &request).await {
                 NativePeerFillDecision::Skip => {}
                 NativePeerFillDecision::Hit(response) => {
@@ -418,12 +419,32 @@ impl NativeHttp1Proxy {
             attempted[index] = true;
             unique_attempts += 1;
             let upstream = &self.upstreams[index];
-            match upstream.send(&mut request).await {
-                Ok(response) => {
+            let mut probe = proxy_cache_fill
+                .as_ref()
+                .and_then(|(_, _, _, _, stale)| cache_origin_request(&request, stale.as_ref()));
+            let outbound = probe.as_mut().unwrap_or(&mut request);
+            let result = upstream.send(outbound).await;
+            match result {
+                Ok(mut response) => {
                     let mut cache_status = proxy_cache_status;
-                    if let Some((cache, key, status, reason, stale_entry)) =
-                        proxy_cache_fill.as_ref()
-                    {
+                    if let Some((cache, key, status, reason, stale)) = proxy_cache_fill.as_ref() {
+                        let revalidated = if response.status() == 304 && probe.is_some() {
+                            match cache
+                                .refresh_or_refetch(
+                                    key,
+                                    &request,
+                                    stale.as_ref(),
+                                    &mut response,
+                                    || Some(upstream.clone()),
+                                )
+                                .await
+                            {
+                                Ok(entry) => entry,
+                                Err(error) => return self.response_headers.rejection(*error),
+                            }
+                        } else {
+                            None
+                        };
                         if let Some(stale) = cache
                             .get_stale(
                                 key,
@@ -451,29 +472,6 @@ impl NativeHttp1Proxy {
                                     compression_request,
                                 )
                                 .await;
-                        }
-                        let revalidated = if response.status() == 304 {
-                            if let Some(entry) = stale_entry.as_ref() {
-                                cache
-                                    .store_not_modified_revalidated(key, &request, entry, &response)
-                                    .await
-                                    .ok()
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        if response.status() == 304
-                            && stale_entry.is_some()
-                            && revalidated.is_none()
-                        {
-                            return NativeHttp1Response::new(
-                                502,
-                                "Bad Gateway",
-                                b"invalid cache revalidation\n",
-                            )
-                            .close_connection();
                         }
                         if let Some(revalidated) = revalidated {
                             return self
@@ -565,6 +563,17 @@ impl NativeHttp1Proxy {
                         } else {
                             cache.store(key, &request, &response).await
                         };
+                        if store_result.is_err()
+                            && probe.is_some()
+                            && let Some(conditional) =
+                                crate::native_http1_proxy_cache_response::conditional_response(
+                                    &request,
+                                    response.status(),
+                                    response.headers(),
+                                )
+                        {
+                            response = conditional;
+                        }
                         cache_status = Some(match store_result {
                             Ok(()) => (&cache.config, *status, *reason, None),
                             Err(reason) => (&cache.config, "BYPASS", Some(reason), None),
@@ -583,6 +592,17 @@ impl NativeHttp1Proxy {
                             compression_request,
                         )
                         .await;
+                }
+                Err(error) if error.is_local_overload() => {
+                    return self.response_headers.rejection(
+                        NativeHttp1Response::new(
+                            503,
+                            "Service Unavailable",
+                            b"response capacity unavailable\n",
+                        )
+                        .with_retry_after_secs(1)
+                        .close_connection(),
+                    );
                 }
                 Err(error) if retry_allowed && unique_attempts < self.upstreams.len() => {
                     log::debug!(

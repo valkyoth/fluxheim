@@ -61,6 +61,10 @@ policy_fragment!(LimitsFragment => ServerLimitsConfig {
         max_request_headers: usize,
         max_request_body_bytes: ByteSize,
         max_buffered_request_body_bytes: ByteSize,
+        max_connections_per_client: usize,
+    }
+    optional {
+        handler_timeout_secs: u64,
     }
 });
 

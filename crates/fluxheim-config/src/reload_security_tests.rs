@@ -287,11 +287,18 @@ fn managed_php_script_extensions_are_part_of_the_process_policy() {
 }
 
 #[test]
-fn managed_php_request_policy_change_remains_snapshot_safe() {
-    let old = managed_php_config();
+fn managed_php_request_policy_can_reload_with_a_stable_listener_deadline() {
+    let mut old = managed_php_config();
+    old.vhosts[0].php.request_timeout_secs = 60;
     let mut new = old.clone();
     new.vhosts[0].php.request_timeout_secs += 1;
     new.vhosts[0].php.fpm.read_timeout_secs = Some(15);
 
+    assert_eq!(old.effective_handler_timeout_secs(), 60);
+    assert_eq!(new.effective_handler_timeout_secs(), 61);
+    assert_transition_requires_process_upgrade(&old, &new, ReloadReason::ListenerSecurityChanged);
+
+    old.server.limits.handler_timeout_secs = Some(90);
+    new.server.limits.handler_timeout_secs = Some(90);
     assert_eq!(classify_reload(&old, &new), ReloadImpact::Snapshot);
 }

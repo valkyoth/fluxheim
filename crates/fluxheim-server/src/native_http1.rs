@@ -413,6 +413,7 @@ pub(super) async fn serve_native_http1_proxy_protocol_connection<S, H>(
     peer_addr: SocketAddr,
     local_addr: Option<SocketAddr>,
     proxy_protocol: ProxyProtocolPolicy,
+    mut permit: crate::client_capacity::Slot,
     policy: DownstreamHttp1Policy,
     handler: Arc<H>,
 ) -> Result<(), NativeHttp1Error>
@@ -421,6 +422,12 @@ where
     H: NativeHttp1Handler,
 {
     let source = proxy_source_with_timeout(&mut stream, &proxy_protocol, peer_addr, policy).await?;
+    if !permit.verify(source) {
+        fluxheim_observability::operational::metrics::record(
+            fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
+        );
+        return Ok(());
+    }
     let request_context = NativeHttp1RequestContext {
         local_addr,
         effective_client_addr: source,

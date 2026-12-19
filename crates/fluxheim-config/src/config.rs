@@ -187,6 +187,46 @@ pub struct Config {
     pub vhosts: Vec<VhostConfig>,
 }
 
+impl Config {
+    /// The listener owns the handler timer, so reload and startup must
+    /// resolve the same deadline even when it is inferred from route settings.
+    pub fn effective_handler_timeout_secs(&self) -> u64 {
+        if let Some(seconds) = self.server.limits.handler_timeout_secs {
+            return seconds;
+        }
+        fn proxy_seconds(proxy: &ProxyConfig) -> u64 {
+            [
+                proxy.connect_timeout_secs,
+                proxy.upstream_total_connection_timeout_secs,
+                proxy.read_timeout_secs,
+                proxy.send_timeout_secs,
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(0)
+        }
+        let mut seconds = 30.max(proxy_seconds(&self.proxy));
+        for host in &self.vhosts {
+            seconds = seconds.max(proxy_seconds(&host.proxy));
+            if host.php.enabled {
+                seconds = seconds.max(host.php.request_timeout_secs);
+            }
+            for route in &host.routes {
+                if let Some(proxy) = &route.proxy {
+                    seconds = seconds.max(proxy_seconds(proxy));
+                }
+                if let Some(php) = &route.php
+                    && php.enabled
+                {
+                    seconds = seconds.max(php.request_timeout_secs);
+                }
+            }
+        }
+        seconds.min(86400)
+    }
+}
+
 pub fn valid_http_token(value: &str) -> bool {
     fluxheim_protocol::http_token_valid(value)
 }

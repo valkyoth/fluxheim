@@ -460,6 +460,39 @@ async fn native_http1_sanitizes_response_reason_phrase() {
 }
 
 #[tokio::test]
+async fn trusted_proxy_connections_are_limited_by_verified_network() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(crate::serve_native_http1_listener_with_proxy_protocol(
+        listener,
+        DownstreamHttp1Policy::default().with_max_connections_per_client(1),
+        crate::ProxyProtocolPolicy::V1 {
+            trusted_sources: vec![
+                fluxheim_protocol::ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap(),
+            ],
+        },
+        Arc::new(|_: NativeHttp1Request| async { NativeHttp1Response::new(200, "OK", b"ok") }),
+        std::future::pending(),
+    ));
+    let open = |ip: &'static str| async move {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(format!("PROXY TCP4 {ip} 192.0.2.9 1234 80\r\nGET / HTTP/1.1\r\nHost: test.local\r\n\r\n").as_bytes()).await.unwrap();
+        let mut buf = [0; 12];
+        let result = tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut buf))
+            .await
+            .unwrap();
+        (stream, result.map(|_| buf))
+    };
+    let (a, first) = open("192.0.2.1").await;
+    assert_eq!(&first.unwrap(), b"HTTP/1.1 200");
+    let (b, second) = open("192.0.2.2").await;
+    assert_eq!(&second.unwrap(), b"HTTP/1.1 200");
+    assert!(open("192.0.2.1").await.1.is_err());
+    drop((a, b));
+    server.abort();
+}
+
+#[tokio::test]
 async fn handler_timeout_ends_keepalive_and_redacts_request() {
     let (mut client, stream) = tokio::io::duplex(8192);
     let policy = DownstreamHttp1Policy::default().with_handler_timeout(Duration::from_millis(20));
@@ -585,6 +618,7 @@ async fn native_http1_returns_431_when_request_header_count_exceeds_limit() {
         max_request_headers: 1,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(16),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(16),
+        ..Default::default()
     });
     let addr = spawn_server_with_policy(policy, |_| {
         NativeHttp1Response::new(200, "OK", b"unexpected")

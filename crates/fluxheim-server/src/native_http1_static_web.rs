@@ -33,9 +33,10 @@ pub(crate) use resolve::directory_url_response;
 #[path = "native_http1_static_web_response.rs"]
 mod response;
 
+pub(crate) use response::with_static_conditions;
 use response::{
     directory_listing_response, native_static_cache_expires_at, request_header,
-    static_web_method_allowed, with_static_conditions,
+    static_web_method_allowed,
 };
 
 const MAX_NATIVE_STATIC_BODY_BYTES: u64 = 64 * 1024 * 1024;

@@ -103,18 +103,36 @@ application health check. Neither H2 setting is valid with `http1`.
 
 ## Set Deadlines Deliberately
 
-The native HTTP/1 handler has a separate 30-second deadline. Expiry closes
-the connection with `504`; increasing the upstream read timeout does not
-extend it. This deadline does not cover an upgraded WebSocket tunnel.
+The HTTP/1 and HTTP/2 handler deadline covers the whole handler, including
+connection setup and retries. By default Fluxheim takes the longest configured
+proxy connect, total connection, read or send timeout, or enabled PHP request
+timeout across the server, vhosts and routes, with a 30-second minimum and
+one-day ceiling. These are not added together. For a report that may spend
+90 seconds reading from the origin, allow extra time for setup:
+
+```toml
+[server.limits]
+handler_timeout_secs = 120
+
+[proxy]
+read_timeout_secs = 90
+```
+
+An explicit `handler_timeout_secs` (1 to 86400) takes precedence, even when
+shorter. Expiry returns 504 and closes HTTP/1 keepalive. It does not time
+an upgraded WebSocket tunnel. Changing listener limits requires a restart,
+including when a proxy or PHP edit changes the inferred deadline. Pin an
+explicit deadline to keep it stable across otherwise reloadable edits.
 Downstream HTTP/2 defaults to 10 seconds for the protocol handshake and
 60 seconds idle with no active streams, including before the first request.
-At one hour the connection starts draining. Embedders can change these with
-`DownstreamHttp1Policy::with_handler_timeout` and
-`DownstreamHttp2Policy::with_connection_timeouts`; these are not TOML fields.
+At idle expiry or one hour of connection age, Fluxheim starts graceful
+shutdown and allows up to 30 seconds for queued data and streams to drain.
 
 Buffered HTTP/1 and HTTP/2 upstream bodies share a 512 MiB process budget
-charged in KiB. When capacity is exhausted a read fails rather than waiting
-indefinitely. This is a body budget, not an overall process memory limit.
+charged in KiB, with up to 64 MiB per client IPv4 address or IPv6 /64.
+Each reservation waits at most 250 ms. Local exhaustion returns 503 without
+retrying or marking a backend unhealthy. This is a body budget, not an
+overall process memory limit.
 Static requests wait at most 250 ms for a static worker slot.
 
 | Setting | Current native meaning |

@@ -51,6 +51,12 @@ impl NativeHttp1Proxy {
             }
             attempted.push(selected.address());
             let result = upstream.send(request).await;
+            if result
+                .as_ref()
+                .is_err_and(NativeHttp1Error::is_local_overload)
+            {
+                return (selected, result);
+            }
             if let Some(reporter) = selected.reporter() {
                 match &result {
                     Ok(response) => reporter
@@ -84,7 +90,7 @@ impl NativeHttp1Proxy {
         }
     }
 
-    fn retry_transport(
+    pub(crate) fn retry_transport(
         &self,
         selected: &SelectedUpstream,
         max_body_bytes: Option<usize>,

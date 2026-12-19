@@ -244,7 +244,6 @@ impl NativeHttp1Upstream {
         self
     }
 
-    #[cfg(feature = "load-balancer")]
     pub(crate) fn without_transport_replay(mut self) -> Self {
         self.transport_replay = false;
         self

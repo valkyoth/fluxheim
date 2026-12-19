@@ -226,12 +226,21 @@ where
     let mut draining = false;
     loop {
         tokio::select! {
-            () = &mut age, if !draining => {
-                if streams.is_empty() { break; }
+            () = &mut age => {
+                if draining {
+                    // Drop the JoinSet too: a non-reading peer must not extend drain.
+                    return Ok(());
+                }
                 connection.graceful_shutdown();
                 draining = true;
+                age.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(30));
             }
-            () = tokio::time::sleep(idle_timeout), if streams.is_empty() => break,
+            () = tokio::time::sleep(idle_timeout), if !draining && streams.is_empty() => {
+                // Completed handlers can still have DATA queued in h2.
+                connection.graceful_shutdown();
+                draining = true;
+                age.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(30));
+            }
             completed = streams.join_next(), if !streams.is_empty() => {
                 if let Some(completed) = completed {
                     handle_completed_native_http2_stream(completed)?;
@@ -241,6 +250,13 @@ where
                 let Some(stream) = stream else {
                     break;
                 };
+                // A client may close after the first GOAWAY, before h2
+                // writes its final acknowledgement. Only tolerate this on drain.
+                if draining && let Err(error) = &stream
+                    && error.get_io().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+                {
+                    break;
+                }
                 spawn_native_http2_stream(stream, policy, handler.clone(), &mut streams)?;
             }
         }
@@ -249,8 +265,11 @@ where
     // Release the transport before waiting for handlers that can no longer
     // deliver responses. TLS generation draining depends on this prompt drop.
     drop(connection);
-    while let Some(completed) = streams.join_next().await {
-        handle_completed_native_http2_stream(completed)?;
+    while !streams.is_empty() {
+        tokio::select! {
+            () = &mut age, if draining => break,
+            Some(completed) = streams.join_next() => handle_completed_native_http2_stream(completed)?,
+        }
     }
     Ok(())
 }

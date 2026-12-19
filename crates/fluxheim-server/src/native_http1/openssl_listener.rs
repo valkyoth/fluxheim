@@ -72,7 +72,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((mut stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
+                let Some(mut permit) = capacity.pending(peer_addr.ip()) else {
                     record(Measurement::ConnectionRejected);
                     log::warn!(
                         target: "fluxheim::native_http1",
@@ -90,6 +90,10 @@ where
                         record(Measurement::ConnectionRejected);
                         return;
                     };
+                    if !permit.verify(source) {
+                        record(Measurement::ConnectionRejected);
+                        return;
+                    }
                     let stream = match native_openssl_server_stream(&acceptor, stream) {
                         Ok(stream) => stream,
                         Err(error) => {

@@ -62,12 +62,19 @@ pub(crate) struct Capacity {
 #[derive(Default)]
 struct Active {
     total: usize,
-    clients: HashMap<Option<IpAddr>, usize>,
+    clients: HashMap<Bucket, usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Bucket {
+    Pending(IpAddr),
+    Client(Option<IpAddr>),
 }
 
 pub(crate) struct Slot {
     state: Arc<Mutex<Active>>,
-    client: Option<IpAddr>,
+    client: Bucket,
+    per_client: usize,
 }
 
 impl Capacity {
@@ -80,7 +87,14 @@ impl Capacity {
     }
 
     pub(crate) fn acquire(&self, ip: Option<IpAddr>) -> Option<Slot> {
-        let client = ip.map(client_network);
+        self.acquire_bucket(Bucket::Client(ip.map(client_network)))
+    }
+
+    pub(crate) fn pending(&self, peer: IpAddr) -> Option<Slot> {
+        self.acquire_bucket(Bucket::Pending(client_network(peer)))
+    }
+
+    fn acquire_bucket(&self, client: Bucket) -> Option<Slot> {
         let mut active = self.state.lock().ok()?;
         if active.total >= self.total {
             return None;
@@ -97,22 +111,72 @@ impl Capacity {
         Some(Slot {
             state: self.state.clone(),
             client,
+            per_client: self.per_client,
         })
+    }
+}
+
+impl Active {
+    fn release(&mut self, bucket: Bucket) {
+        if let Some(n) = self.clients.get_mut(&bucket) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.clients.remove(&bucket);
+            }
+        }
+    }
+}
+
+impl Slot {
+    // Transfer only the network charge, never relinquish the listener slot.
+    pub(crate) fn verify(&mut self, source: Option<std::net::SocketAddr>) -> bool {
+        let Bucket::Pending(peer) = self.client else {
+            return false;
+        };
+        let client = Bucket::Client(Some(source.map_or(peer, |addr| client_network(addr.ip()))));
+        let Ok(mut active) = self.state.lock() else {
+            return false;
+        };
+        let count = active.clients.get(&client).copied().unwrap_or_default();
+        if count >= self.per_client || (count == 0 && active.clients.try_reserve(1).is_err()) {
+            return false;
+        }
+        active.release(self.client);
+        active.clients.insert(client, count + 1);
+        self.client = client;
+        true
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.state.lock()
-            && let Some(n) = active.clients.get_mut(&self.client)
-        {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                active.clients.remove(&self.client);
-            }
+        if let Ok(mut active) = self.state.lock() {
+            active.release(self.client);
             active.total = active.total.saturating_sub(1);
         }
     }
+}
+
+#[test]
+fn proxy_transfer_preserves_global_limit_and_separates_verified_clients() {
+    let capacity = Capacity::new(2, 1);
+    let proxy = "192.0.2.1".parse().unwrap();
+    let mut first = capacity.pending(proxy).unwrap();
+    assert!(capacity.pending(proxy).is_none());
+    assert!(first.verify(Some("[2001:db8::1]:80".parse().unwrap())));
+    let mut second = capacity.pending(proxy).unwrap();
+    assert!(!second.verify(Some("[2001:db8::2]:80".parse().unwrap())));
+    assert!(capacity.acquire(None).is_none());
+    drop(second);
+    let mut second = capacity.pending(proxy).unwrap();
+    assert!(second.verify(Some("192.0.2.2:80".parse().unwrap())));
+    assert!(capacity.pending(proxy).is_none());
+    drop((first, second));
+    let mut unknown = capacity.pending(proxy).unwrap();
+    assert!(unknown.verify(None));
+    assert!(capacity.acquire(Some(proxy)).is_none());
+    drop(unknown);
+    assert!(capacity.state.lock().unwrap().clients.is_empty());
 }
 
 #[test]

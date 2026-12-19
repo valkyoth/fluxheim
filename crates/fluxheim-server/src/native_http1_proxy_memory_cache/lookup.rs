@@ -94,12 +94,14 @@ impl NativeProxyMemoryCache {
                 Err(error) => disk_error = Some(error),
             }
         }
-        // On a miss, let the origin evaluate the client's conditions directly.
-        // Its answer must not validate an unrelated stale representation.
-        if request
-            .headers
-            .iter()
-            .any(|(name, _)| crate::native_http1_proxy_cache_headers::is_cache_precondition(name))
+        // Only a bodyless GET can be rebuilt as a cache-owned origin probe.
+        if (request.method != "GET"
+            || !request.body.is_empty()
+            || request.body.grpc.is_some()
+            || !request.trailers.is_empty())
+            && request.headers.iter().any(|(name, _)| {
+                crate::native_http1_proxy_cache_headers::is_cache_precondition(name)
+            })
         {
             return NativeProxyCacheLookup::Bypass("conditional");
         }

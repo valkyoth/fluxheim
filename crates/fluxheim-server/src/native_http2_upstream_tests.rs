@@ -106,6 +106,7 @@ async fn native_http2_upstream_rejects_oversized_response_body() {
         max_request_headers: 16,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
+        ..Default::default()
     });
 
     let error = send_native_http2_upstream_on_io(client_io, policy, request)
@@ -216,6 +217,7 @@ async fn native_http2_upstream_rejects_too_many_response_headers() {
         max_request_headers: 1,
         max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
         max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(2048),
+        ..Default::default()
     });
 
     let error = send_native_http2_upstream_on_io(client_io, policy, request)
