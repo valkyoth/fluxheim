@@ -53,7 +53,7 @@ impl NativeHttp1Proxy {
             let result = upstream.send(request).await;
             if result
                 .as_ref()
-                .is_err_and(NativeHttp1Error::is_local_overload)
+                .is_err_and(NativeHttp1Error::is_local_response_rejection)
             {
                 return (selected, result);
             }

@@ -1,9 +1,9 @@
 #[cfg(not(feature = "privacy-mode"))]
 use fluxheim_config::ForwardedClientIpHeaderMode;
 use fluxheim_config::{HeaderValues, RequestHeaderPolicyConfig};
-use fluxheim_headers::is_forwarding_header;
 #[cfg(not(feature = "privacy-mode"))]
 use fluxheim_headers::{ForwardedProto, build_forwarded_header};
+use fluxheim_headers::{backend_field_eq, is_forwarding_header};
 
 use crate::NativeHttp1Request;
 #[cfg(not(feature = "privacy-mode"))]
@@ -109,7 +109,7 @@ impl NativeRouteRequestHeaderPolicy {
             !self
                 .additional_identity_headers
                 .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(name))
+                .any(|alias| backend_field_eq(alias, name))
         };
         request.headers.retain(keep);
         request.trailers.retain(keep);
@@ -154,7 +154,7 @@ impl NativeRouteRequestHeaderPolicy {
         client: &ForwardedClient,
     ) -> bool {
         client.bind(request);
-        let is_owned = |name: &str| owned.iter().any(|field| field.eq_ignore_ascii_case(name));
+        let is_owned = |name: &str| owned.iter().any(|field| backend_field_eq(field, name));
         if request
             .headers
             .iter()
@@ -175,7 +175,7 @@ impl NativeRouteRequestHeaderPolicy {
                             .set
                             .iter()
                             .chain(&self.append)
-                            .any(|(name, _)| name.eq_ignore_ascii_case(token)))
+                            .any(|(name, _)| backend_field_eq(name, token)))
             }) {
                 return false;
             }
@@ -194,9 +194,7 @@ impl NativeRouteRequestHeaderPolicy {
             if is_owned(name) {
                 continue;
             }
-            request
-                .headers
-                .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
+            remove_request_header(request, name);
         }
         // Borrow the sanitized request until all expressions have been
         // evaluated. No body/header snapshot and no partially applied policy.
@@ -220,13 +218,15 @@ impl NativeRouteRequestHeaderPolicy {
         }
         // An empty replacement still removes every inbound instance.
         if !self.set.is_empty() {
-            request.headers.retain(|(field, _)| {
+            let keep = |(field, _): &(String, String)| {
                 is_owned(field)
                     || !self
                         .set
                         .iter()
-                        .any(|(name, _)| field.eq_ignore_ascii_case(name))
-            });
+                        .any(|(name, _)| backend_field_eq(field, name))
+            };
+            request.headers.retain(keep);
+            request.trailers.retain(keep);
         }
         request.headers.extend(rendered);
         #[cfg(feature = "privacy-mode")]
@@ -333,11 +333,10 @@ fn strip_spoofable_client_ip_headers(request: &mut NativeHttp1Request) {
         .retain(|(name, _)| !is_forwarding_header(name));
 }
 
-#[cfg(not(feature = "privacy-mode"))]
 fn remove_request_header(request: &mut NativeHttp1Request, name: &str) {
-    request
-        .headers
-        .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
+    let keep = |(field, _): &(String, String)| !backend_field_eq(field, name);
+    request.headers.retain(keep);
+    request.trailers.retain(keep);
 }
 
 #[cfg(not(feature = "privacy-mode"))]
@@ -401,7 +400,7 @@ fn native_request_header_template_variable<'a>(
 ) -> Option<Cow<'a, str>> {
     use RequestHeaderVariable as V;
     let header = |name: &str| {
-        if owned.iter().any(|field| field.eq_ignore_ascii_case(name)) {
+        if owned.iter().any(|field| backend_field_eq(field, name)) {
             Some("")
         } else {
             template_header(request, name)

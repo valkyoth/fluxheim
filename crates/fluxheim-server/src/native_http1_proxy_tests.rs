@@ -87,12 +87,19 @@ async fn proxy_listener(upstream: std::net::SocketAddr) -> std::net::SocketAddr 
 }
 
 async fn proxy_listener_for(proxy: NativeHttp1Proxy) -> std::net::SocketAddr {
+    proxy_listener_with_policy(proxy, DownstreamHttp1Policy::default()).await
+}
+
+async fn proxy_listener_with_policy(
+    proxy: NativeHttp1Proxy,
+    policy: DownstreamHttp1Policy,
+) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let proxy = Arc::new(proxy);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        serve_native_http1_listener(listener, DownstreamHttp1Policy::default(), proxy, async {
+        serve_native_http1_listener(listener, policy, proxy, async {
             let _ = shutdown_rx.await;
         })
         .await

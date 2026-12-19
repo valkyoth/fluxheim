@@ -61,12 +61,47 @@ pub const SPOOFABLE_CLIENT_IP_HEADERS: &[&str] = &[
     "cf-ipcountry",
 ];
 
+/// Compare protected names as a CGI-style backend would. Use only to
+/// discard aliases, never to read a trusted value from a different field.
+pub fn backend_field_eq(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left.bytes().zip(right.bytes()).all(|(a, b)| {
+            a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'_', b'-') | (b'-', b'_'))
+        })
+}
+
+fn backend_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len())
+        .is_some_and(|p| backend_field_eq(p, prefix))
+}
+
 pub fn is_forwarding_header(name: &str) -> bool {
-    name.get(..12)
-        .is_some_and(|p| p.eq_ignore_ascii_case("x-forwarded-"))
+    backend_prefix(name, "x-forwarded-")
         || SPOOFABLE_CLIENT_IP_HEADERS
             .iter()
-            .any(|field| field.eq_ignore_ascii_case(name))
+            .any(|field| backend_field_eq(field, name))
+}
+
+/// Apply after protocol validation and counting, before request dispatch.
+pub fn client_field_allowed(name: &str, allow_underscores: bool) -> bool {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || (allow_underscores && b == b'_'))
+    {
+        return false;
+    }
+    if !name.contains('_') {
+        return true;
+    }
+    !is_forwarding_header(name)
+        && !backend_prefix(name, "x-auth-request-")
+        && !backend_prefix(name, "x-fluxheim-")
+        && !backend_field_eq(name, "x-original-uri")
+        && !backend_field_eq(name, "content-length")
+        && !HOP_BY_HOP_REQUEST_HEADERS
+            .iter()
+            .any(|field| backend_field_eq(field, name))
 }
 
 pub const DEFAULT_SERVER_HEADER: &str = "fluxheim";
@@ -340,6 +375,35 @@ fn rewrite_cookie_path(value: &str, rules: &[ResponseHeaderRewriteRuleConfig]) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_names_allow_legacy_underscores_but_not_reserved_aliases() {
+        for allow in [true, false] {
+            assert!(super::client_field_allowed("X-Test-123", allow));
+            assert_eq!(super::client_field_allowed("api_key", allow), allow);
+            for name in [
+                "",
+                "X.Forwarded.For",
+                "X~Auth~User",
+                "X_Forwarded-Custom",
+                "X-Auth_Request-User",
+                "X_Fluxheim-Mirror",
+                "x_original_uri",
+                "Transfer_Encoding",
+                "Content_Length",
+            ] {
+                assert!(!super::client_field_allowed(name, allow), "{name}");
+            }
+            for field in SPOOFABLE_CLIENT_IP_HEADERS {
+                assert!(super::client_field_allowed(field, allow));
+                if field.contains('-') {
+                    let alias = field.replace('-', "_");
+                    assert!(super::is_forwarding_header(&alias));
+                    assert!(!super::client_field_allowed(&alias, allow));
+                }
+            }
+        }
+    }
+
     use fluxheim_config::{ResponseHeaderRewriteConfig, ResponseHeaderRewriteRuleConfig};
 
     use super::{

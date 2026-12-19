@@ -34,6 +34,21 @@ impl std::error::Error for PhasedIoError {
 }
 
 impl NativeHttp1Error {
+    // Neither a temporary buffer shortage (503) nor an object exceeding
+    // policy (502) is a transport failure or a reason to try another origin.
+    pub(crate) fn is_local_response_rejection(&self) -> bool {
+        use fluxheim_protocol::Http1ParseError;
+        self.is_local_overload()
+            || matches!(
+                self,
+                Self::Parse(
+                    Http1ParseError::BodyTooLarge
+                        | Http1ParseError::ChunkTooLarge
+                        | Http1ParseError::EncodedBodyTooLarge
+                )
+            )
+    }
+
     // Preserve ErrorKind for transport retry decisions; phase never comes from text.
     pub(crate) fn with_upstream_phase(self, phase: UpstreamPhase) -> Self {
         if self.is_local_overload() {

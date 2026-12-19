@@ -51,17 +51,49 @@ fn custom_identity_aliases_are_stripped_before_mutations_even_when_disabled() {
         req.headers.extend([
             ("Vendor-IP".into(), "a".into()),
             ("VENDOR-ip".into(), "b".into()),
+            ("Vendor_Ip".into(), "alias".into()),
         ]);
         req.trailers.push(("vendor-ip".into(), "c".into()));
+        req.trailers.push(("Vendor_IP".into(), "alias".into()));
         assert!(policy.apply(&mut req, None));
         assert!(
             !req.headers
                 .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("vendor-ip"))
+                .any(|(name, _)| name.eq_ignore_ascii_case("vendor-ip")
+                    || name.eq_ignore_ascii_case("vendor_ip"))
         );
         assert!(req.trailers.is_empty());
         assert_eq!(request_header_value(&req, "user-agent"), Some("fixture"));
     }
+}
+
+#[test]
+fn protected_header_equivalents_are_removed_but_never_read_as_trusted() {
+    let mut req = request();
+    let mut config = RequestHeaderPolicyConfig::default();
+    config.remove.push("X-Private".into());
+    config.add.insert("X-Account".into(), "trusted".into());
+    config.add.insert("X_Identity".into(), "ignored".into());
+    for field in ["X_PrIvAtE", "X_aCcOuNt"] {
+        req.headers.push((field.into(), "discard".into()));
+        req.trailers.push((field.into(), "discard".into()));
+    }
+    req.headers.push(("x-identity".into(), "authorizer".into()));
+    assert!(
+        NativeRouteRequestHeaderPolicy::from_policy(&config).apply_except(
+            &mut req,
+            None,
+            &["x-identity".into()]
+        )
+    );
+    assert_eq!(request_header_value(&req, "x-account"), Some("trusted"));
+    assert_eq!(request_header_value(&req, "x-identity"), Some("authorizer"));
+    assert!(
+        req.headers
+            .iter()
+            .chain(&req.trailers)
+            .all(|(_, v)| v != "discard" && v != "ignored")
+    );
 }
 
 #[test]
@@ -78,6 +110,8 @@ fn connection_cannot_nominate_generated_or_owned_fields() {
         "X-Account",
         "X-Edge",
         "X-Auth",
+        "X_Auth",
+        "X_Account",
         "bad/name",
     ] {
         let mut req = request();
@@ -96,6 +130,8 @@ fn forwarding_namespace_and_identity_aliases_are_removed_from_fields_and_trailer
         let mut req = request();
         for name in [
             "X-Forwarded-Custom",
+            "X_Forwarded-Custom",
+            "Cf_Connecting_Ip",
             "CF-IPCountry",
             "X-Original-URL",
             "X-ARR-SSL",

@@ -143,6 +143,12 @@ can be served. It does not trigger a retry or mark a backend unhealthy.
 This is a body budget, not an overall process memory limit.
 Static requests wait at most 250 ms for a static worker slot.
 
+An origin response larger than `max_upstream_response_bytes` is a size
+rejection (502), not temporary buffer exhaustion (503). Fluxheim does not
+send `Retry-After` for that rejection, retry another backend or count it as
+a passive health failure. Check the response limit before increasing the
+shared buffer budget.
+
 For example, to buffer two concurrent 96 MiB downloads for one client,
 merge these fields into the existing limits table and restart:
 

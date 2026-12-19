@@ -597,7 +597,7 @@ impl NativeHttp1Proxy {
                         .await;
                 }
                 Err(error)
-                    if !error.is_local_overload()
+                    if !error.is_local_response_rejection()
                         && retry_allowed
                         && unique_attempts < self.upstreams.len() =>
                 {

@@ -8,11 +8,11 @@ the values a client supplied. Response policy and [CORS](cors.md) are separate.
 The `[headers]` policy groups the `request`, `response` and `cors` subtables.
 This guide describes `[headers.request]`; use the linked guides for the other two.
 
-By default, Fluxheim drops incoming field names containing an underscore
+By default, Fluxheim keeps only incoming field names made of ASCII letters,
+digits and hyphens. After HTTP syntax and size checks, it drops other names
 before routing or forwarding, including on HTTP/1 upgrades and in HTTP/2
-trailers. For example, an application that maps both `X-User` and `X_User`
-to `HTTP_X_USER` cannot tell which spelling supplied the value. The filter
-does not change underscores in field **values**.
+trailers. For example, a backend might map both `X-User` and `X.User` to
+`HTTP_X_USER`. The filter does not change field **values**.
 
 For a legacy application that requires underscores, the opt-in is server-wide:
 
@@ -21,10 +21,16 @@ For a legacy application that requires underscores, the opt-in is server-wide:
 allow_underscore_headers = true
 ```
 
-Only enable this if every downstream application and intermediary keeps
-underscores distinct from hyphens. Otherwise keep the default and migrate
-the application to hyphenated names. The built-in PHP handler retains its
-own field restrictions.
+This permits names such as `api_key`, not dots, tildes or other punctuation.
+Underscore aliases of forwarding fields, `X-Auth-Request-*`, `X-Fluxheim-*`,
+`X-Original-URI`, `Content-Length` and hop-by-hop fields are still dropped.
+When removing or replacing protected fields, Fluxheim treats hyphens and
+underscores as equivalent. For example, if the authorizer owns `X-Org-ID`,
+the client cannot supply `X_Org-ID` in its place.
+
+Keep the default if an application or intermediary conflates these names.
+List any custom identity fields in `additional_identity_headers` and prefer
+hyphenated names. The built-in PHP handler retains its own field restrictions.
 
 Use the [complete local recipe](../../examples/headers/request.toml) for direct
 clients. It keeps trusted proxies empty, replaces client-IP fields and removes

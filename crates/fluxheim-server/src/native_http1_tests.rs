@@ -187,13 +187,19 @@ async fn underscore_headers_are_opt_in_before_http1_dispatch() {
                         .iter()
                         .any(|(n, _)| n.eq_ignore_ascii_case("x-test"))
                 );
-                for name in ["x_test", "x_forwarded_for", "x_auth_request_user"] {
+                for name in [
+                    "x_test",
+                    "x_forwarded_for",
+                    "x_auth_request_user",
+                    "x.forwarded.for",
+                    "x~auth~user",
+                ] {
                     assert_eq!(
                         request
                             .headers
                             .iter()
                             .any(|(n, _)| n.eq_ignore_ascii_case(name)),
-                        allow
+                        allow && name == "x_test"
                     );
                 }
                 NativeHttp1Response::new(200, "OK", "checked")
@@ -201,7 +207,7 @@ async fn underscore_headers_are_opt_in_before_http1_dispatch() {
         )
         .await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
-        stream.write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nX-Test: a\r\nX_Test: b\r\nX_Forwarded_For: c\r\nX_Auth_Request_User: d\r\nConnection: close\r\n\r\n").await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nX-Test: a\r\nX_Test: b\r\nX_Forwarded_For: c\r\nX_Auth_Request_User: d\r\nX.Forwarded.For: e\r\nX~Auth~User: f\r\nConnection: close\r\n\r\n").await.unwrap();
         assert!(read_response(&mut stream).await.ends_with("checked"));
     }
 }

@@ -200,7 +200,8 @@ fn native_http2_request_to_http1(
     crate::native_http2_stack::validate_request_fields(Some(&uri), &headers).ok()?;
     let mut owned_headers = Vec::with_capacity(headers.len().saturating_add(1));
     for (name, value) in &headers {
-        if name == http::header::HOST || (!allow_underscore_headers && name.as_str().contains('_'))
+        if name == http::header::HOST
+            || !fluxheim_headers::client_field_allowed(name.as_str(), allow_underscore_headers)
         {
             continue;
         }
@@ -238,7 +239,7 @@ fn native_http2_headers_to_native(
     let mut owned = Vec::with_capacity(headers.len());
     crate::native_http2_stack::validate_request_fields(None, headers).ok()?;
     for (name, value) in headers {
-        if !allow_underscore_headers && name.as_str().contains('_') {
+        if !fluxheim_headers::client_field_allowed(name.as_str(), allow_underscore_headers) {
             continue;
         }
         owned.push((name.as_str().to_owned(), value.to_str().ok()?.to_owned()));
@@ -313,6 +314,14 @@ mod tests {
             let mut fields = http::HeaderMap::new();
             fields.insert("x-test", HeaderValue::from_static("dash"));
             fields.insert("x_test", HeaderValue::from_static("underscore"));
+            for name in [
+                "x.forwarded.for",
+                "x~auth~user",
+                "x_forwarded-for",
+                "x_auth_request_user",
+            ] {
+                fields.insert(name, HeaderValue::from_static("discard"));
+            }
             let request = NativeHttp2Request {
                 method: http::Method::POST,
                 uri: "https://native.test/".parse().unwrap(),
@@ -330,6 +339,7 @@ mod tests {
             for fields in [&converted.headers, &converted.trailers] {
                 assert!(fields.iter().any(|(n, v)| n == "x-test" && v == "dash"));
                 assert_eq!(fields.iter().any(|(n, _)| n == "x_test"), allow);
+                assert!(fields.iter().all(|(_, v)| v != "discard"));
             }
         }
     }

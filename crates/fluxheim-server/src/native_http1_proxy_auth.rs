@@ -379,7 +379,7 @@ impl NativeAuthRequest {
             !self
                 .allow_response_headers
                 .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                .any(|allowed| fluxheim_headers::backend_field_eq(allowed, name))
         };
         request.headers.retain(keep);
         request.trailers.retain(keep);
@@ -395,7 +395,7 @@ impl NativeAuthRequest {
 fn native_request_replace_header(request: &mut NativeHttp1Request, name: &str, value: &str) {
     request
         .headers
-        .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
+        .retain(|(header_name, _)| !fluxheim_headers::backend_field_eq(header_name, name));
     request.headers.push((name.to_owned(), value.to_owned()));
 }
 
@@ -446,10 +446,12 @@ mod tests {
             headers: vec![
                 ("host".to_owned(), "auth.test".to_owned()),
                 ("x-user-id".to_owned(), "attacker".to_owned()),
+                ("X_User-Id".into(), "alias".into()),
             ],
             body: crate::NativeHttp1RequestBody::empty(),
             trailers: vec![
                 ("X-User-Id".into(), "untrusted".into()),
+                ("x_user_id".into(), "alias".into()),
                 ("x-note".into(), "keep".into()),
             ],
         };
@@ -466,6 +468,7 @@ mod tests {
         })
         .unwrap();
         auth.apply_response_headers(&mut request, &headers).unwrap();
+        assert_eq!(request.headers.len(), 2);
         assert_eq!(request.trailers, [("x-note".into(), "keep".into())]);
 
         assert_eq!(

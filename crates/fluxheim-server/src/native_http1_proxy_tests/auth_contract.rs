@@ -110,7 +110,7 @@ async fn check_missing_identity(upgrade: bool) {
         auth_request: fluxheim_config::AuthRequestConfig {
             enabled: true,
             url: Some(format!("http://{auth}/auth")),
-            allow_response_headers: vec!["x-auth-request-user".into()],
+            allow_response_headers: vec!["x-auth-request-user".into(), "x-org-id".into()],
             ..Default::default()
         },
         ..Default::default()
@@ -118,13 +118,17 @@ async fn check_missing_identity(upgrade: bool) {
     let proxy = NativeHttp1Proxy::from_proxy_config(&config, DownstreamHttp1Policy::default())
         .unwrap()
         .unwrap();
-    let proxy = proxy_listener_for(proxy).await;
+    let policy = DownstreamHttp1Policy::from_server_limits(fluxheim_config::ServerLimitsConfig {
+        allow_underscore_headers: true,
+        ..Default::default()
+    });
+    let proxy = proxy_listener_with_policy(proxy, policy).await;
     let connection = if upgrade {
         "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13"
     } else {
         "Connection: close"
     };
-    let response = exchange(proxy, format!("GET /private HTTP/1.1\r\nHost: proxy.test\r\nX-Auth-Request-User: one\r\nx-AUTH-request-USER: two\r\nX-Note: keep\r\n{connection}\r\n\r\n").as_bytes()).await;
+    let response = exchange(proxy, format!("GET /private HTTP/1.1\r\nHost: proxy.test\r\nX-Auth-Request-User: one\r\nx-AUTH-request-USER: two\r\nX_Org-Id: alias\r\nX_Forwarded_For: alias\r\nX.Note: alias\r\nX-Note: keep\r\nApi_Key: keep\r\n{connection}\r\n\r\n").as_bytes()).await;
     assert!(
         response.starts_with(if upgrade {
             "HTTP/1.1 101 "
@@ -139,5 +143,7 @@ async fn check_missing_identity(upgrade: bool) {
         .unwrap();
     let head = String::from_utf8(request).unwrap().to_ascii_lowercase();
     assert!(!head.contains("\r\nx-auth-request-user:"));
+    assert!(!head.contains(": alias"));
+    assert!(head.contains("\r\napi_key: keep\r\n"));
     assert!(head.contains("\r\nx-note: keep\r\n"));
 }

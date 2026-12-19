@@ -95,7 +95,9 @@ fn owned_headers(
 ) -> Vec<(String, String)> {
     let mut owned = headers
         .iter()
-        .filter(|header| allow_underscore_headers || !header.name().contains('_'))
+        .filter(|header| {
+            fluxheim_headers::client_field_allowed(header.name(), allow_underscore_headers)
+        })
         .filter(|header| !header.name().eq_ignore_ascii_case("host"))
         .map(|header| (header.name().to_owned(), header.value().to_owned()))
         .collect::<Vec<_>>();

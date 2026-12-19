@@ -53,7 +53,7 @@ where
     .await
     .map_err(|_| timeout_error("native HTTP/1 upstream read timeout"))?
     .inspect_err(|error| {
-        if error.is_local_overload() {
+        if error.is_local_response_rejection() {
             return;
         }
         fluxheim_observability::operational::failure(
@@ -80,7 +80,7 @@ where
     .await
     .map_err(|_| timeout_error("native HTTP/1 upstream read timeout"))?
     .inspect_err(|error| {
-        if error.is_local_overload() {
+        if error.is_local_response_rejection() {
             return;
         }
         fluxheim_observability::operational::failure(
@@ -290,8 +290,11 @@ where
             read_close_delimited_body(budget, stream, buffer, head_len, max_body_bytes).await
         }
         ResponseBodyFraming::ContentLength(length) => {
+            if length > max_body_bytes {
+                return Err(Http1ParseError::BodyTooLarge.into());
+            }
             budget.charge(length).await?;
-            read_content_length_body(stream, buffer, head_len, length, max_body_bytes).await
+            read_content_length_body(stream, buffer, head_len, length).await
         }
         ResponseBodyFraming::Chunked => {
             read_chunked_body(budget, stream, buffer, head_len, max_body_bytes).await
@@ -335,14 +338,10 @@ async fn read_content_length_body<S>(
     buffer: &mut Vec<u8>,
     head_len: usize,
     length: usize,
-    max_body_bytes: usize,
 ) -> Result<Vec<u8>, NativeHttp1Error>
 where
     S: AsyncRead + Unpin,
 {
-    if length > max_body_bytes {
-        return Err(Http1ParseError::BodyTooLarge.into());
-    }
     let required = head_len
         .checked_add(length)
         .ok_or(Http1ParseError::BodyTooLarge)?;
@@ -371,7 +370,11 @@ where
     let limits = Http1ChunkLimits::default().with_max_body_bytes(max_body_bytes);
     let mut decoder = Http1ChunkedDecoder::new(limits);
     let mut body = ResponseBuffer::default();
-    budget.charge(buffer.len().saturating_sub(head_len)).await?;
+    // Framing bytes aren't payload. The decoder enforces the decoded
+    // limit, so never reserve more than it can append.
+    budget
+        .charge(buffer.len().saturating_sub(head_len).min(max_body_bytes))
+        .await?;
     if decoder.push(&buffer[head_len..], &mut body.0)?.is_some() {
         return Ok(std::mem::take(&mut body.0));
     }
@@ -381,7 +384,9 @@ where
         if read == 0 {
             return Err(Http1ParseError::InvalidChunk.into());
         }
-        budget.charge(body.len().saturating_add(read)).await?;
+        budget
+            .charge(body.len().saturating_add(read).min(max_body_bytes))
+            .await?;
         if decoder.push(&chunk.0[..read], &mut body.0)?.is_some() {
             return Ok(std::mem::take(&mut body.0));
         }

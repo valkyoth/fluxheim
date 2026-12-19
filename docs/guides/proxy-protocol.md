@@ -42,6 +42,12 @@ listener and health probe before enabling it. Direct TLS without a preamble
 now fails, even from a trusted address. Leave the setting `off` if clients
 connect directly or the load balancer cannot supply the preamble.
 
+With only `X-Forwarded-For`, all visitors behind one balancer share its
+socket allowance (128 connections by default). HTTP headers arrive too late
+to change that limit. Size `server.limits.max_connections_per_client` for
+the balancer's aggregate connections and keep the global cap and per-client
+request limits. See [connection sizing](rate-and-concurrency-limits.md).
+
 ## Local End-To-End Recipe
 
 The [complete recipe](../../examples/proxy/proxy-protocol.toml) sets both

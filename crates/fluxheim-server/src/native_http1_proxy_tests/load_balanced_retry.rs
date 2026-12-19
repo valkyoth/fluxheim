@@ -24,6 +24,9 @@ async fn upstream_response_limit_is_independent_of_uploads_on_both_transports() 
                 origins(&[reply(200, ""), reply(200, "")]).await
             };
             let mut cfg = config(&origins);
+            cfg.load_balance.passive_health.enabled = true;
+            cfg.load_balance.passive_health.consecutive_failure = 1;
+            cfg.load_balance.passive_health.min_healthy_backends = 0;
             if h2 {
                 cfg.upstream_http_version = fluxheim_config::UpstreamHttpVersion::Http2;
             }
@@ -54,7 +57,50 @@ async fn upstream_response_limit_is_independent_of_uploads_on_both_transports() 
                 expected,
                 "h2={h2}, limit={limit}, upload={upload}"
             );
+            assert_eq!(calls(&origins), 1);
+            let stats = proxy.load_balancer.as_ref().unwrap().runtime_stats();
+            assert_eq!(stats.passive_ejected_backend_count, 0);
+            assert_eq!(stats.retry.admitted, 0);
         }
+    }
+}
+
+#[tokio::test]
+async fn oversized_http1_responses_do_not_eject_or_retry_for_any_framing() {
+    for fields_and_body in [
+        "Content-Length: 67108865\r\n\r\n",
+        "Connection: close\r\n\r\nlong",
+        "Transfer-Encoding: chunked\r\n\r\n4\r\nlong\r\n0\r\n\r\n",
+    ] {
+        let response = format!("HTTP/1.1 200 OK\r\n{fields_and_body}");
+        let origins = origins(&[response.clone(), response]).await;
+        let mut cfg = config(&origins);
+        cfg.load_balance.passive_health.enabled = true;
+        cfg.load_balance.passive_health.consecutive_failure = 1;
+        cfg.load_balance.passive_health.min_healthy_backends = 0;
+        let mut limits = fluxheim_config::ServerLimitsConfig::default();
+        if !fields_and_body.starts_with("Content-Length") {
+            limits.max_upstream_response_bytes = fluxheim_config::ByteSize::from_bytes(3);
+        }
+        let proxy = NativeHttp1Proxy::from_proxy_config_with_native_load_balancer(
+            "test",
+            "proxy.test",
+            None,
+            &cfg,
+            DownstreamHttp1Policy::from_server_limits(limits),
+            0,
+        )
+        .unwrap()
+        .unwrap()
+        .0;
+        for expected_calls in 1..=3 {
+            let response = dispatch(&proxy, native_proxy_test_request()).await;
+            assert_eq!(response.status(), 502, "{fields_and_body:?}");
+            assert_eq!(calls(&origins), expected_calls);
+        }
+        let stats = proxy.load_balancer.as_ref().unwrap().runtime_stats();
+        assert_eq!(stats.retry.admitted, 0);
+        assert_eq!(stats.passive_ejected_backend_count, 0);
     }
 }
 

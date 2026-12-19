@@ -12,6 +12,23 @@ use super::{
 };
 
 #[tokio::test]
+async fn oversized_response_is_not_a_temporary_failure_or_static_failover() {
+    let first = upstream(|_, mut stream| async move {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 67108865\r\n\r\n")
+            .await
+            .unwrap();
+    })
+    .await;
+    let (second, calls) = counting_upstream("two", 1).await;
+    let proxy = failover_proxy_listener(first, second).await;
+    let response = downstream_get(proxy, "/large").await;
+    assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+    assert!(!response.to_ascii_lowercase().contains("retry-after:"));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn native_proxy_fails_over_get_to_second_static_upstream() {
     let capture = fluxheim_observability::event_test_support::Capture::start();
     let first = rejecting_upstream().await;
