@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use fluxheim_protocol::{
     Http1BodyFraming, Http1ConnectionDirective, Http1HeadLimits, Http1ParseError,
-    parse_http1_request_head,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
@@ -194,12 +193,19 @@ where
     H: NativeHttp1Handler,
 {
     let limits = Http1HeadLimits::from(policy);
-    let mut buffer = Vec::with_capacity(READ_CHUNK_BYTES);
+    struct ConnectionBuffer(Vec<u8>);
+    impl Drop for ConnectionBuffer {
+        fn drop(&mut self) {
+            sanitization::wipe::vec(&mut self.0);
+        }
+    }
+    let mut connection = ConnectionBuffer(Vec::with_capacity(READ_CHUNK_BYTES));
+    let buffer = &mut connection.0;
 
     loop {
         let head_result = timeout(
             policy.request_head_timeout(),
-            read_until_head(&mut stream, &mut buffer, limits),
+            read_until_head(&mut stream, buffer, limits),
         )
         .await
         .map_err(|_| {
@@ -208,8 +214,8 @@ where
                 "request head timeout",
             ))
         })?;
-        let Some(head_len) = (match head_result {
-            Ok(head_len) => head_len,
+        let Some(head) = (match head_result {
+            Ok(head) => head,
             Err(NativeHttp1Error::Parse(error)) => {
                 write_request_head_error(&mut stream, &error).await?;
                 return Ok(());
@@ -218,17 +224,11 @@ where
         }) else {
             return Ok(());
         };
-        let (close_after_response, body_framing, request) = {
-            let head = match parse_http1_request_head(&buffer, limits)? {
-                Some(head) => head,
-                None => return Ok(()),
-            };
-            (
-                head.connection_directive() == Http1ConnectionDirective::Close,
-                head.body_framing(),
-                owned_request_from_head(&head, peer_addr, &request_context),
-            )
-        };
+        let head_len = head.head_len();
+        let close_after_response = head.connection_directive() == Http1ConnectionDirective::Close;
+        let body_framing = head.body_framing();
+        let request = owned_request_from_head(&head, peer_addr, &request_context);
+        drop(head);
         let pinned_handler = handler.pin_request_handler();
         let request_handler = pinned_handler
             .as_deref()
@@ -299,7 +299,7 @@ where
                 upload,
             },
             &mut stream,
-            &mut buffer,
+            buffer,
             head_len,
             body_framing,
             &mut request_body_reservation,
@@ -367,7 +367,7 @@ where
         request.body = body;
         request_handler.prepare_request_context(&mut request);
         if request_handler.handles_connection_takeover(&request) {
-            let prebuffered = std::mem::take(&mut buffer);
+            let prebuffered = std::mem::take(buffer);
             let stream = Box::new(stream);
             return request_handler
                 .handle_connection_takeover(request, prebuffered, stream)

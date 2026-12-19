@@ -32,10 +32,19 @@ pub enum Http1Version {
     Http11,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Http1Header<'a> {
     name: &'a str,
     value: &'a str,
+}
+
+impl std::fmt::Debug for Http1Header<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Http1Header")
+            .field("name", &self.name)
+            .field("value_len", &self.value.len())
+            .finish()
+    }
 }
 
 impl<'a> Http1Header<'a> {
@@ -64,7 +73,7 @@ impl<'a> Http1Header<'a> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct RawHttp1RequestHead<'a> {
     method: &'a str,
     target: &'a str,
@@ -86,8 +95,10 @@ impl<'a> RawHttp1RequestHead<'a> {
         http1_request_target(self.method, self.target)
     }
 
-    fn effective_authority(&self) -> Result<&'a str, Http1ParseError> {
-        let target = self.request_target()?;
+    fn effective_authority(
+        &self,
+        target: Http1RequestTarget<'a>,
+    ) -> Result<&'a str, Http1ParseError> {
         let host = http1_optional_host(&self.headers)?;
         match target {
             Http1RequestTarget::AbsoluteUri {
@@ -115,24 +126,40 @@ impl<'a> RawHttp1RequestHead<'a> {
             http1_required_host(&self.headers)?;
         }
         let request_target = self.request_target()?;
-        let effective_authority = match self.effective_authority() {
+        let effective_authority = match self.effective_authority(request_target) {
             Ok(authority) => Some(authority),
             Err(Http1ParseError::MissingHost) if self.version == Http1Version::Http10 => None,
             Err(error) => return Err(error),
         };
+        let body_framing = self.body_framing()?;
+        if matches!(request_target, Http1RequestTarget::Authority { .. })
+            && body_framing != Http1BodyFraming::NoBody
+        {
+            return Err(Http1ParseError::ConflictingBodyFraming);
+        }
         Ok(Http1RequestValidation {
             request_target,
-            body_framing: self.body_framing()?,
+            body_framing,
             connection_directive: self.connection_directive()?,
             effective_authority,
         })
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ValidatedHttp1RequestHead<'a> {
     head: RawHttp1RequestHead<'a>,
     validation: Http1RequestValidation<'a>,
+}
+
+impl std::fmt::Debug for ValidatedHttp1RequestHead<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidatedHttp1RequestHead")
+            .field("version", &self.version())
+            .field("header_count", &self.headers().len())
+            .field("head_len", &self.head_len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> ValidatedHttp1RequestHead<'a> {
@@ -173,10 +200,70 @@ impl<'a> ValidatedHttp1RequestHead<'a> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Feed only newly received bytes, starting with a fresh scanner per head.
+/// The returned length includes the delimiter but excludes read-ahead.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Http1HeadScanner {
+    scanned: usize,
+    matched: u8,
+}
+
+impl Http1HeadScanner {
+    pub fn scan(&mut self, input: &[u8], max: usize) -> Result<Option<usize>, Http1ParseError> {
+        if self.matched == 4 {
+            return Ok(Some(self.scanned));
+        }
+        for &byte in input {
+            if self.scanned >= max {
+                return Err(Http1ParseError::HeadTooLarge);
+            }
+            self.scanned += 1;
+            self.matched = match (self.matched, byte) {
+                (3, b'\n') => 4,
+                (2, b'\r') => 3,
+                (1, b'\n') => 2,
+                (_, b'\r') => 1,
+                _ => 0,
+            };
+            if self.matched == 4 {
+                return Ok(Some(self.scanned));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Never let the allocator move live HTTP bytes into a new allocation and
+/// free the old allocation without erasing it first.
+pub fn extend_sensitive_buffer(
+    buffer: &mut Vec<u8>,
+    bytes: &[u8],
+) -> Result<(), std::collections::TryReserveError> {
+    let required = buffer.len().saturating_add(bytes.len());
+    if required > buffer.capacity() {
+        let mut next = Vec::new();
+        next.try_reserve_exact(required.max(buffer.capacity().saturating_mul(2)))?;
+        next.extend_from_slice(buffer);
+        sanitization::wipe::vec(buffer);
+        *buffer = next;
+    }
+    buffer.extend_from_slice(bytes);
+    Ok(())
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub struct Http1HeadBuffer {
     bytes: Vec<u8>,
     limits: Http1HeadLimits,
+    scanner: Http1HeadScanner,
+}
+
+impl std::fmt::Debug for Http1HeadBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Http1HeadBuffer")
+            .field("buffered_len", &self.buffered_len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Http1HeadBuffer {
@@ -184,6 +271,7 @@ impl Http1HeadBuffer {
         Self {
             bytes: Vec::new(),
             limits,
+            scanner: Http1HeadScanner::default(),
         }
     }
 
@@ -191,31 +279,36 @@ impl Http1HeadBuffer {
         self.bytes.len()
     }
 
+    /// Returns bytes consumed from this fragment and the optional head.
+    /// Retain the unconsumed suffix for the body or next request. Clear the
+    /// buffer after completion or error before starting a new head.
     pub fn append(
         &mut self,
         chunk: &[u8],
-    ) -> Result<Option<ValidatedHttp1RequestHead<'_>>, Http1ParseError> {
-        if self.bytes.len() > self.limits.max_head_bytes {
-            return Err(Http1ParseError::HeadTooLarge);
-        }
-        let search_cap = self.limits.max_head_bytes;
-        let remaining = search_cap.saturating_sub(self.bytes.len());
-        self.bytes
-            .extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-        match parse_http1_request_head(&self.bytes, self.limits) {
-            Ok(Some(head)) => Ok(Some(head)),
-            Ok(None)
-                if chunk.len() > remaining || self.bytes.len() > self.limits.max_head_bytes =>
-            {
-                Err(Http1ParseError::HeadTooLarge)
-            }
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
-        }
+    ) -> Result<(usize, Option<ValidatedHttp1RequestHead<'_>>), Http1ParseError> {
+        let mut scanner = self.scanner.clone();
+        let end = scanner.scan(chunk, self.limits.max_head_bytes)?;
+        let consumed = scanner.scanned - self.bytes.len();
+        extend_sensitive_buffer(&mut self.bytes, &chunk[..consumed])
+            .map_err(|_| Http1ParseError::HeadTooLarge)?;
+        self.scanner = scanner;
+        let head = if end.is_some() {
+            parse_http1_request_head(&self.bytes, self.limits)?
+        } else {
+            None
+        };
+        Ok((consumed, head))
     }
 
     pub fn clear(&mut self) {
-        self.bytes.clear();
+        sanitization::wipe::vec(&mut self.bytes);
+        self.scanner = Http1HeadScanner::default();
+    }
+}
+
+impl Drop for Http1HeadBuffer {
+    fn drop(&mut self) {
+        sanitization::wipe::vec(&mut self.bytes);
     }
 }
 
@@ -378,20 +471,7 @@ pub(super) fn complete_head_len(
     input: &[u8],
     max_head_bytes: usize,
 ) -> Result<Option<usize>, Http1ParseError> {
-    let search_len = input.len().min(max_head_bytes.saturating_add(4));
-    for index in 0..search_len.saturating_sub(3) {
-        if &input[index..index + 4] == b"\r\n\r\n" {
-            let head_len = index + 4;
-            if head_len > max_head_bytes {
-                return Err(Http1ParseError::HeadTooLarge);
-            }
-            return Ok(Some(head_len));
-        }
-    }
-    if input.len() > max_head_bytes {
-        return Err(Http1ParseError::HeadTooLarge);
-    }
-    Ok(None)
+    Http1HeadScanner::default().scan(input, max_head_bytes)
 }
 
 fn parse_content_length(value: &str) -> Result<u64, Http1ParseError> {
@@ -437,7 +517,6 @@ fn parse_request_line(line: &str) -> Result<(&str, &str, Http1Version), Http1Par
         "HTTP/1.1" => Http1Version::Http11,
         _ => return Err(Http1ParseError::UnsupportedVersion),
     };
-    http1_request_target(method, target)?;
     Ok((method, target, version))
 }
 

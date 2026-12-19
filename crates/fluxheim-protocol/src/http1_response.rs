@@ -3,13 +3,23 @@ use crate::http1::{
     parse_header_line,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Http1ResponseHead<'a> {
     pub version: Http1Version,
     pub status: u16,
     pub reason: &'a str,
     pub headers: Vec<Http1Header<'a>>,
     pub head_len: usize,
+}
+
+impl std::fmt::Debug for Http1ResponseHead<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Http1ResponseHead")
+            .field("status", &self.status)
+            .field("header_count", &self.headers.len())
+            .field("head_len", &self.head_len)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn parse_http1_response_head(
@@ -44,6 +54,7 @@ pub fn parse_http1_response_head(
         headers.push(parse_header_line(line)?);
     }
 
+    crate::http1_connection_options(&headers)?;
     Ok(Some(Http1ResponseHead {
         version,
         status,

@@ -9,6 +9,14 @@ use crate::{NativeHttp1Error, NativeHttp1RequestBody};
 
 const READ_CHUNK_BYTES: usize = 8192;
 
+struct Scratch([u8; READ_CHUNK_BYTES]);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        sanitization::wipe::bytes(&mut self.0);
+    }
+}
+
 #[cfg(feature = "php-fpm")]
 mod upload;
 
@@ -124,20 +132,21 @@ async fn read_chunked_body<S>(
 where
     S: AsyncRead + Unpin,
 {
-    buffer.drain(..head_len);
     let limits = Http1ChunkLimits::default().with_max_body_bytes(max_body_bytes);
     let mut decoder = Http1ChunkedDecoder::new(limits);
     let mut body = NativeHttp1RequestBody::empty();
     let initial = NativeHttp1RequestBody::from_vec(std::mem::take(buffer));
-    reserve_chunked_body_growth(&mut body, reservation, initial.len(), max_body_bytes).await?;
-    if let Some(decoded) = decoder.push_to(&initial, &mut body)? {
-        buffer.extend_from_slice(&initial[decoded.consumed_len..]);
+    let prefix = &initial[head_len..];
+    reserve_chunked_body_growth(&mut body, reservation, prefix.len(), max_body_bytes).await?;
+    if let Some(decoded) = decoder.push_to(prefix, &mut body)? {
+        buffer.extend_from_slice(&prefix[decoded.consumed_len..]);
         return Ok(body);
     }
-    let mut fed_len = initial.len();
+    let mut fed_len = prefix.len();
+    drop(initial);
+    let mut chunk = Scratch([0; READ_CHUNK_BYTES]);
     loop {
-        let mut chunk = [0u8; READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk.0).await?;
         if read == 0 {
             return Err(Http1ParseError::InvalidChunk.into());
         }
@@ -145,31 +154,14 @@ where
             .checked_add(read)
             .ok_or(Http1ParseError::EncodedBodyTooLarge)?;
         reserve_chunked_body_growth(&mut body, reservation, read, max_body_bytes).await?;
-        let decoded = decoder.push_to(&chunk[..read], &mut body);
-        match decoded {
-            Ok(Some(decoded)) => {
-                let preserve_result = (|| {
-                    let consumed_from_chunk = decoded
-                        .consumed_len
-                        .checked_sub(fed_len)
-                        .ok_or(Http1ParseError::InvalidChunk)?;
-                    let remainder = chunk
-                        .get(consumed_from_chunk..read)
-                        .ok_or(Http1ParseError::InvalidChunk)?;
-                    buffer.extend_from_slice(remainder);
-                    Ok::<(), Http1ParseError>(())
-                })();
-                sanitization::wipe::bytes(&mut chunk[..read]);
-                preserve_result?;
-                return Ok(body);
-            }
-            Ok(None) => {
-                sanitization::wipe::bytes(&mut chunk[..read]);
-            }
-            Err(error) => {
-                sanitization::wipe::bytes(&mut chunk[..read]);
-                return Err(error.into());
-            }
+        if let Some(decoded) = decoder.push_to(&chunk.0[..read], &mut body)? {
+            let remainder = decoded
+                .consumed_len
+                .checked_sub(fed_len)
+                .and_then(|offset| chunk.0.get(offset..read))
+                .ok_or(Http1ParseError::InvalidChunk)?;
+            buffer.extend_from_slice(remainder);
+            return Ok(body);
         }
         fed_len = prospective_encoded;
     }
@@ -274,6 +266,42 @@ mod tests {
         assert_eq!(buffer, pipeline);
         assert!(buffer.capacity() < original_capacity);
         assert!(body.capacity() >= body.len());
+    }
+
+    #[tokio::test]
+    async fn fragmented_chunk_is_charged_before_completion_and_releases_capacity() {
+        let budget = NativeRequestBodyBudget::new(64 * 1024);
+        let mut reservation = budget.reservation();
+        let mut prefix = b"100000\r\n".to_vec();
+        let data = vec![b'a'; 128 * 1024];
+        let mut network = data.as_slice();
+        let error = read_chunked_body(&mut network, &mut prefix, 0, 1024 * 1024, &mut reservation)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, NativeHttp1Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert!(!network.is_empty());
+        drop(reservation);
+        assert!(budget.reserve(64 * 1024).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn chunked_partial_delivery_still_requires_the_terminator() {
+        let mut prefix = b"5\r\nhello".to_vec();
+        let mut reservation = NativeRequestBodyBudget::default().reservation();
+        let result = read_chunked_body(
+            &mut b"xx0\r\n\r\n".as_slice(),
+            &mut prefix,
+            0,
+            5,
+            &mut reservation,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NativeHttp1Error::Parse(Http1ParseError::InvalidChunk))
+        ));
     }
 
     #[tokio::test]

@@ -341,8 +341,13 @@ Stripping covers trailers too. Repeating singleton credentials or asking
 `Connection` to remove identity, framing, authorization outputs or configured
 replacement/append fields makes a proxy request invalid (400). Connection
 options are limited to 128 entries and 8192 bytes across field values.
-Empty entries are ignored but count toward the limit.
-Only a single `chunked` transfer coding is accepted on HTTP/1.1.
+Empty entries and duplicates count toward the limit. The HTTP/1 parser
+also limits origin responses to 128 options. An origin cannot use
+`Connection` to remove protected fields such as `Set-Cookie`, `Cache-Control`
+or `Strict-Transport-Security`; Fluxheim rejects that response.
+Only a single `chunked` transfer coding is accepted on HTTP/1.1. A declared
+chunk must fit the remaining body limit before its payload is read.
+HTTP/1 CONNECT requests cannot carry a body.
 HTTP/2 requires lowercase field names and rejects values that start or end
 with spaces or tabs. Fluxheim checks these rules before request conversion,
 rejects connection-specific fields and allows `te` only for `trailers`.

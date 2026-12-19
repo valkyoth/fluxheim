@@ -174,8 +174,8 @@ fn mapped_stream_source_matches_ipv4_deny_and_trusted_peer_scope() {
     assert!(!policy.source_allowed(Some("192.0.2.1:5000".parse().unwrap())));
     assert!(policy.source_allowed(Some("[::ffff:192.0.3.1]:5000".parse().unwrap())));
     let sources = parse_stream_trusted_sources(&route).unwrap();
-    assert!(sources[0].matches("127.0.0.1".parse().unwrap()));
-    assert!(!sources[0].matches("127.0.0.2".parse().unwrap()));
+    assert!(sources[0].contains("127.0.0.1".parse().unwrap()));
+    assert!(!sources[0].contains("127.0.0.2".parse().unwrap()));
     route.trusted_proxies = vec!["::ffff:0.0.0.0/96".into()];
     assert!(route.validate().is_err());
     assert!(parse_stream_trusted_sources(&route).is_err());

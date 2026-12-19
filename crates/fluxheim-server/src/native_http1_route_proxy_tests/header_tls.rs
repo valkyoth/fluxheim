@@ -26,8 +26,8 @@ fn proxy(origin: std::net::SocketAddr) -> Arc<NativeHttp1RouteProxy> {
         .with_request_header_policy(&headers);
     #[cfg(not(feature = "privacy-mode"))]
     let route = route.with_trusted_sources(&[
-        crate::ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap()),
-        crate::ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
+        crate::ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap(),
+        crate::ProxyProtocolTrustedSource::parse("203.0.113.10").unwrap(),
     ]);
     Arc::new(NativeHttp1RouteProxy::new(vec![route], None))
 }

@@ -9,6 +9,166 @@ fn header<'a>(name: &'a str, value: &'a str) -> Http1Header<'a> {
 }
 
 #[test]
+fn fragmented_head_consumes_only_the_head_and_resets() {
+    let mut head = b"GET / HTTP/1.1\r\nHost: test\r\nX: ".to_vec();
+    head.resize(65536 - 4, b'a');
+    head.extend_from_slice(b"\r\n\r\n");
+    let mut buffer = crate::Http1HeadBuffer::new(Http1HeadLimits {
+        max_head_bytes: head.len(),
+        max_header_line_bytes: head.len(),
+        ..Default::default()
+    });
+    for byte in &head[..head.len() - 1] {
+        assert_eq!(
+            buffer.append(std::slice::from_ref(byte)).unwrap(),
+            (1, None)
+        );
+    }
+    let tail = b"\nbody plus read-ahead";
+    let (consumed, parsed) = buffer.append(tail).unwrap();
+    assert_eq!(parsed.unwrap().head_len(), head.len());
+    assert_eq!(&tail[consumed..], b"body plus read-ahead");
+    assert_eq!(buffer.buffered_len(), head.len());
+    buffer.clear();
+    assert_eq!(buffer.buffered_len(), 0);
+    let (n, parsed) = buffer.append(b"GET /next HTTP/1.0\r\n\r\nextra").unwrap();
+    assert_eq!(parsed.unwrap().target(), "/next");
+    assert_eq!(n, b"GET /next HTTP/1.0\r\n\r\n".len());
+}
+
+#[test]
+fn debug_hides_targets_headers_and_buffered_content() {
+    let mut buffer = crate::Http1HeadBuffer::new(Default::default());
+    let (_, parsed) = buffer
+        .append(b"GET /private?q=CANARY HTTP/1.1\r\nHost: test\r\nAuthorization: CANARY\r\n\r\n")
+        .unwrap();
+    let parsed = parsed.unwrap();
+    let response = crate::parse_http1_response_head(
+        b"HTTP/1.1 200 CANARY\r\nSet-Cookie: CANARY\r\n\r\n",
+        Default::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let mut decoder = Http1ChunkedDecoder::new(Default::default());
+    decoder.push(b"40\r\nCANARY", &mut Vec::new()).unwrap();
+    let log = format!(
+        "{parsed:?} {:?} {:?} {response:?} {decoder:?}",
+        parsed.request_target(),
+        parsed.headers()
+    );
+    let log = format!("{log} {buffer:?}");
+    assert!(!log.contains("CANARY"));
+    assert!(!log.contains("/private"));
+    assert!(!log.contains("67, 65, 78, 65, 82, 89"));
+}
+
+#[test]
+fn chunk_size_is_checked_before_payload_even_for_atomic_sinks() {
+    for prefix in [b"5\r\n".as_slice(), b"3\r\nabc\r\n2\r\n"] {
+        let limits = Http1ChunkLimits::default().with_max_body_bytes(4);
+        assert_eq!(
+            decode_http1_chunked_body(prefix, &mut [0; 4], limits),
+            Err(Http1ParseError::BodyTooLarge)
+        );
+        let mut decoder = Http1ChunkedDecoder::new(limits);
+        let mut output = Vec::new();
+        let (start, end) = prefix.split_at(prefix.len() - 1);
+        assert_eq!(decoder.push(start, &mut output), Ok(None));
+        assert_eq!(
+            decoder.push(end, &mut output),
+            Err(Http1ParseError::BodyTooLarge)
+        );
+    }
+}
+
+#[test]
+fn sensitive_growth_preserves_previous_data_in_a_fresh_allocation() {
+    let mut bytes = vec![1; 32];
+    let original = bytes.as_ptr();
+    let extra = vec![2; bytes.capacity()];
+    crate::Http1ChunkSink::append(&mut bytes, &extra).unwrap();
+    assert_ne!(bytes.as_ptr(), original);
+    assert_eq!(&bytes[..32], &[1; 32]);
+    assert_eq!(&bytes[32..], extra);
+}
+
+#[test]
+fn protected_connection_nominations_fail_in_both_directions() {
+    for name in [
+        "Host",
+        "Content-Length",
+        "Authorization",
+        "Cookie",
+        "Set-Cookie",
+        "Forwarded",
+        "X-Forwarded-For",
+        "Strict-Transport-Security",
+        "Content-Security-Policy",
+        "Cache-Control",
+        "Vary",
+    ] {
+        let fields = format!("Connection: close, {name}\r\n\r\n");
+        let request = format!("GET / HTTP/1.1\r\nHost: example.test\r\n{fields}");
+        let response = format!("HTTP/1.1 200 OK\r\n{fields}");
+        assert_eq!(
+            parse_http1_request_head(request.as_bytes(), Default::default()),
+            Err(Http1ParseError::InvalidConnection)
+        );
+        assert_eq!(
+            crate::parse_http1_response_head(response.as_bytes(), Default::default()),
+            Err(Http1ParseError::InvalidConnection)
+        );
+    }
+}
+
+#[test]
+fn connect_rejects_body_framing_but_accepts_empty_messages() {
+    for field in [
+        "Content-Length: 1",
+        "Transfer-Encoding: chunked",
+        "Content-Length: 0",
+    ] {
+        let request = format!("CONNECT test:443 HTTP/1.1\r\nHost: test:443\r\n{field}\r\n\r\n");
+        let result = parse_http1_request_head(request.as_bytes(), Default::default());
+        if field == "Content-Length: 0" {
+            assert!(result.unwrap().is_some());
+        } else {
+            assert_eq!(result, Err(Http1ParseError::ConflictingBodyFraming));
+        }
+    }
+}
+
+#[test]
+fn origin_and_absolute_paths_share_policy_validation_without_decoding_queries() {
+    for path in [
+        "//admin",
+        "/a//b",
+        "/a/../b",
+        "/a/%2e./b",
+        "/a/.%3bparam/b",
+        "/..;x/b",
+        "/a%2fb",
+        "/a%5Cb",
+        "/a%00b",
+        "/%252e%252e/b",
+        "/%25%36%31",
+        "/%ff",
+        "/%c2%85",
+    ] {
+        for prefix in ["", "http://example.test"] {
+            assert_eq!(
+                http1_request_target("GET", &format!("{prefix}{path}")),
+                Err(Http1ParseError::InvalidRequestTarget),
+                "{prefix}{path}"
+            );
+        }
+    }
+    let path = crate::http_path_for_policy("/%61dmin/users").unwrap();
+    assert!(crate::route_prefix_matches_path("/admin", &path));
+    assert!(http1_request_target("GET", "/caf%C3%A9/v1.0?next=//a/../b%2f%00").is_ok());
+}
+
+#[test]
 fn canonical_authority_rejects_conflicting_or_malformed_host() {
     assert_eq!(
         parse_http1_request_head(
@@ -94,8 +254,8 @@ fn connection_options_identify_standard_and_nominated_hop_headers() {
 }
 
 #[test]
-fn connection_option_parsing_scales_with_many_unique_tokens() {
-    let value = (0..16_384)
+fn connection_option_budget_counts_all_members_across_fields() {
+    let value = (0..128)
         .map(|index| format!("x-hop-{index}"))
         .collect::<Vec<_>>()
         .join(",");
@@ -103,8 +263,13 @@ fn connection_option_parsing_scales_with_many_unique_tokens() {
     let options = http1_connection_options(&headers).expect("valid options");
 
     assert!(options.contains("x-hop-0"));
-    assert!(options.contains("X-HOP-16383"));
-    assert!(!options.contains("x-hop-16384"));
+    assert!(options.contains("X-HOP-127"));
+    for extra in ["", "x-hop-0", "x-hop-128"] {
+        assert_eq!(
+            http1_connection_options(&[headers[0], header("connection", extra)]),
+            Err(Http1ParseError::InvalidConnection)
+        );
+    }
 }
 
 #[test]

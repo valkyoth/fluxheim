@@ -190,12 +190,13 @@ async fn fill_upstream_response_head<S>(
 where
     S: AsyncRead + Unpin,
 {
-    loop {
-        match parse_http1_response_head(buffer, limits) {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) => {}
-            Err(error) => return Err(error.into()),
-        }
+    let mut scanner = fluxheim_protocol::Http1HeadScanner::default();
+    let mut offset = 0;
+    while scanner
+        .scan(&buffer[offset..], limits.max_head_bytes)?
+        .is_none()
+    {
+        offset = buffer.len();
         if buffer.len() >= limits.max_head_bytes {
             return Err(Http1ParseError::HeadTooLarge.into());
         }
@@ -210,8 +211,11 @@ where
             }
             return Err(Http1ParseError::InvalidResponseLine.into());
         }
-        buffer.extend_from_slice(&chunk[..read]);
+        let appended = fluxheim_protocol::extend_sensitive_buffer(buffer, &chunk[..read]);
+        sanitization::wipe::bytes(&mut chunk[..read]);
+        appended.map_err(|_| Http1ParseError::HeadTooLarge)?;
     }
+    Ok(())
 }
 
 pub(crate) fn parsed_upstream_response_head<'a>(

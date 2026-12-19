@@ -1,39 +1,77 @@
 use std::net::{IpAddr, SocketAddr};
 
 use super::{
-    DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V2_HEADER_LEN, PROXY_PROTOCOL_V2_SIGNATURE,
-    ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError,
+    DownstreamProxyProtocolParseError, IpMatcher, PROXY_PROTOCOL_V2_HEADER_LEN,
+    PROXY_PROTOCOL_V2_SIGNATURE, ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError,
     parse_downstream_proxy_protocol_v1, parse_downstream_proxy_protocol_v2,
     parse_proxy_protocol_trusted_source, proxy_protocol_v1_header, proxy_protocol_v2_header,
 };
 
 #[test]
+fn wide_acls_cannot_be_used_as_trust_grants() {
+    for value in [
+        "0.0.0.0",
+        "0.0.0.0/0",
+        "::/0",
+        "128.0.0.0/1",
+        "2000::/16",
+        "::ffff:0.0.0.0/96",
+    ] {
+        assert!(super::parse_ip_matcher(value).is_ok());
+        assert_eq!(
+            ProxyProtocolTrustedSource::parse(value),
+            Err(ProxyProtocolTrustedSourceParseError::UnsafeScope)
+        );
+    }
+}
+
+#[test]
+fn v1_requires_single_ascii_spaces_and_canonical_decimal_ports() {
+    for separator in ["\t", "\n", "\r", "\u{a0}", "  "] {
+        for fields in ["TCP4 192.0.2.1 192.0.2.2 1 2", "UNKNOWN"] {
+            let line = format!("PROXY{separator}{fields}\r\n");
+            assert!(parse_downstream_proxy_protocol_v1(line.as_bytes()).is_err());
+        }
+    }
+    for ports in ["+1 2", "1 +2", "1 0002", "01 2", "1 65536"] {
+        let line = format!("PROXY TCP4 192.0.2.1 192.0.2.2 {ports}\r\n");
+        assert_eq!(
+            parse_downstream_proxy_protocol_v1(line.as_bytes()),
+            Err(DownstreamProxyProtocolParseError::InvalidPort)
+        );
+    }
+    assert!(
+        parse_downstream_proxy_protocol_v1(b"PROXY TCP4 192.0.2.1 192.0.2.2 0 65535\r\n").is_ok()
+    );
+}
+
+#[test]
 fn parses_proxy_protocol_trusted_ip_and_cidr_sources() {
     assert_eq!(
         parse_proxy_protocol_trusted_source("192.0.2.10"),
-        Ok(ProxyProtocolTrustedSource::Ip(IpAddr::from([
+        Ok(ProxyProtocolTrustedSource(IpMatcher::Ip(IpAddr::from([
             192, 0, 2, 10
-        ])))
+        ]))))
     );
     assert_eq!(
         parse_proxy_protocol_trusted_source("2001:db8::1"),
-        Ok(ProxyProtocolTrustedSource::Ip(
+        Ok(ProxyProtocolTrustedSource(IpMatcher::Ip(
             "2001:db8::1".parse().expect("valid IPv6")
-        ))
+        )))
     );
     assert_eq!(
         parse_proxy_protocol_trusted_source("198.51.100.0/24"),
-        Ok(ProxyProtocolTrustedSource::Cidr {
+        Ok(ProxyProtocolTrustedSource(IpMatcher::Cidr {
             network: IpAddr::from([198, 51, 100, 0]),
             prefix: 24,
-        })
+        }))
     );
     assert_eq!(
         parse_proxy_protocol_trusted_source("2001:db8::/32"),
-        Ok(ProxyProtocolTrustedSource::Cidr {
+        Ok(ProxyProtocolTrustedSource(IpMatcher::Cidr {
             network: "2001:db8::".parse().expect("valid IPv6 network"),
             prefix: 32,
-        })
+        }))
     );
 }
 
@@ -62,7 +100,7 @@ fn mapped_matcher_networks_are_confined_to_one_address_family() {
         parse_proxy_protocol_trusted_source("192.0.2.10").unwrap()
     );
     for prefix in [0, 95, 119, 129, 255] {
-        let invalid = ProxyProtocolTrustedSource::Cidr {
+        let invalid = IpMatcher::Cidr {
             network: "::ffff:192.0.3.0".parse().unwrap(),
             prefix,
         };

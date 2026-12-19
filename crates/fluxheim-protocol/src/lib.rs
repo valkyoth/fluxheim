@@ -23,9 +23,9 @@ pub use accept_encoding::{AcceptEncoding, parse_accept_encoding_qvalue};
 pub use http1::{
     DEFAULT_HTTP1_MAX_HEAD_BYTES, DEFAULT_HTTP1_MAX_HEADER_COUNT,
     DEFAULT_HTTP1_MAX_HEADER_LINE_BYTES, DEFAULT_HTTP1_MAX_START_LINE_BYTES, Http1BodyFraming,
-    Http1HeadBuffer, Http1HeadLimits, Http1Header, Http1ParseError, Http1Version,
-    ValidatedHttp1RequestHead, http1_request_body_framing, http1_required_host,
-    parse_http1_request_head,
+    Http1HeadBuffer, Http1HeadLimits, Http1HeadScanner, Http1Header, Http1ParseError, Http1Version,
+    ValidatedHttp1RequestHead, extend_sensitive_buffer, http1_request_body_framing,
+    http1_required_host, parse_http1_request_head,
 };
 pub use http1_chunked::{
     DEFAULT_HTTP1_MAX_BODY_BYTES, DEFAULT_HTTP1_MAX_CHUNK_COUNT,
@@ -38,13 +38,15 @@ pub use http1_connection::{
     http1_connection_options,
 };
 pub use http1_response::{Http1ResponseHead, parse_http1_response_head};
-pub use http1_target::{Http1RequestTarget, http1_request_target, validate_authority_host};
+pub use http1_target::{
+    Http1RequestTarget, http_path_for_policy, http1_request_target, validate_authority_host,
+};
 pub use proxy_protocol::{
-    DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V1_MAX_LINE, PROXY_PROTOCOL_V2_HEADER_LEN,
-    PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE, ProxyProtocolTrustedSource,
-    ProxyProtocolTrustedSourceParseError, parse_downstream_proxy_protocol_v1,
-    parse_downstream_proxy_protocol_v2, parse_ip_matcher, parse_proxy_protocol_trusted_source,
-    proxy_protocol_v1_header, proxy_protocol_v2_header,
+    DownstreamProxyProtocolParseError, IpMatcher, PROXY_PROTOCOL_V1_MAX_LINE,
+    PROXY_PROTOCOL_V2_HEADER_LEN, PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE,
+    ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError,
+    parse_downstream_proxy_protocol_v1, parse_downstream_proxy_protocol_v2, parse_ip_matcher,
+    parse_proxy_protocol_trusted_source, proxy_protocol_v1_header, proxy_protocol_v2_header,
 };
 
 pub fn route_method_matches(methods: &[String], method: &str) -> bool {
@@ -54,6 +56,8 @@ pub fn route_method_matches(methods: &[String], method: &str) -> bool {
             .any(|configured| configured.eq_ignore_ascii_case(method))
 }
 
+/// Segment matcher, not a decoder. Apply policy to both the validated wire
+/// path and the result of [http_path_for_policy] when they differ.
 pub fn route_prefix_matches_path(prefix: &str, path: &str) -> bool {
     let Some(suffix) = path.strip_prefix(prefix) else {
         return false;

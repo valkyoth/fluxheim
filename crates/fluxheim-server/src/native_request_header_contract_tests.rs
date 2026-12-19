@@ -396,9 +396,9 @@ fn forwarding_ignores_untrusted_fields_without_stripping_and_respects_listener_s
         Some("127.0.0.1")
     );
     assert!(request_header_value(&req, "cf-connecting-ip").is_none());
-    policy.set_trusted_sources(vec![ProxyProtocolTrustedSource::Ip(
-        "127.0.0.1".parse().unwrap(),
-    )]);
+    policy.set_trusted_sources(vec![
+        ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap(),
+    ]);
     let mut req = spoofed();
     req.effective_client_addr = Some("[2001:db8::42]:5555".parse().unwrap());
     assert!(policy.apply(&mut req, None));

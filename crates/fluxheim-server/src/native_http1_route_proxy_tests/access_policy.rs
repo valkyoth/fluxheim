@@ -241,7 +241,7 @@ async fn native_route_proxy_vhost_access_uses_trusted_forwarded_chain() {
         None,
         DownstreamHttp1Policy::default(),
         0,
-        &[ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap())],
+        &[ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap()],
     )
     .unwrap();
     let proxy = route_proxy_listener(route_proxy).await;

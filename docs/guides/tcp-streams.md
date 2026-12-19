@@ -164,6 +164,12 @@ entire client network as trusted proxies. Ordinary clients without a preamble
 cannot use that port. Global HTTP `server.proxy_protocol` and
 `server.trusted_proxies` do not configure it.
 
+For PROXY v1, separate fields with a single ASCII space and terminate the line
+with CRLF. Write both ports as unsigned decimal numbers without leading zeros
+(for example, `443`, not `0443`). These rules also apply to HTTP listeners
+using PROXY v1. A broad source ACL such as `0.0.0.0/0` is not a valid proxy
+trust grant.
+
 **If either source list has entries, the client address is required.** A
 trusted proxy's own address never substitutes for the missing client. PROXY v1
 `UNKNOWN`, v2 `LOCAL` or `UNSPEC`, and unspecified source addresses such as

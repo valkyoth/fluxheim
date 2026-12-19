@@ -198,6 +198,12 @@ impl AsRef<[u8]> for NativeHttp1RequestBody {
 }
 
 impl fluxheim_protocol::Http1ChunkSink for NativeHttp1RequestBody {
+    // Admission grows before each read is decoded. Framing errors discard
+    // this entire body, including bytes received before a chunk's final CRLF.
+    fn accepts_partial_chunks(&self) -> bool {
+        true
+    }
+
     fn len(&self) -> usize {
         self.bytes.len()
     }

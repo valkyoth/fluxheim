@@ -8,4 +8,5 @@ publish = false
 description = "Internal Fluxheim protocol framing helpers."
 
 [dependencies]
-sanitization = { version = "2.2.0", features = ["alloc"] }
+percent-encoding = "2.3.2"
+sanitization = { version = "2.2.1", features = ["alloc"] }

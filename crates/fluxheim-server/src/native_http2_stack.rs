@@ -504,6 +504,10 @@ pub(crate) fn validate_request_fields(
         }
     }
     if let Some(uri) = uri {
+        if uri.path() != "*" && !uri.path().is_empty() {
+            fluxheim_protocol::http_path_for_policy(uri.path())
+                .map_err(|_| NativeHttp2StackError::InvalidRequestHeader)?;
+        }
         if let Some(authority) = uri.authority() {
             fluxheim_headers::RequestControlData {
                 scheme: uri.scheme_str(),

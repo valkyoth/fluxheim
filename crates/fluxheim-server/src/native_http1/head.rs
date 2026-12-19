@@ -32,20 +32,21 @@ where
     write_response(stream, response, true).await
 }
 
-pub(super) async fn read_until_head<S>(
+pub(super) async fn read_until_head<'a, S>(
     stream: &mut S,
-    buffer: &mut Vec<u8>,
+    buffer: &'a mut Vec<u8>,
     limits: Http1HeadLimits,
-) -> Result<Option<usize>, NativeHttp1Error>
+) -> Result<Option<fluxheim_protocol::ValidatedHttp1RequestHead<'a>>, NativeHttp1Error>
 where
     S: AsyncRead + Unpin,
 {
-    loop {
-        match parse_http1_request_head(buffer, limits) {
-            Ok(Some(head)) => return Ok(Some(head.head_len())),
-            Ok(None) => {}
-            Err(error) => return Err(error.into()),
-        }
+    let mut scanner = fluxheim_protocol::Http1HeadScanner::default();
+    let mut offset = 0;
+    while scanner
+        .scan(&buffer[offset..], limits.max_head_bytes)?
+        .is_none()
+    {
+        offset = buffer.len();
         if buffer.len() >= limits.max_head_bytes {
             return Err(Http1ParseError::HeadTooLarge.into());
         }
@@ -54,9 +55,11 @@ where
         if read == 0 {
             return Ok(None);
         }
-        buffer.extend_from_slice(&chunk[..read]);
+        let appended = fluxheim_protocol::extend_sensitive_buffer(buffer, &chunk[..read]);
         sanitization::wipe::bytes(&mut chunk[..read]);
+        appended.map_err(|_| Http1ParseError::HeadTooLarge)?;
     }
+    Ok(parse_http1_request_head(buffer, limits)?)
 }
 
 pub(super) fn owned_request_from_head(

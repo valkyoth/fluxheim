@@ -13,6 +13,33 @@ use super::{
 };
 
 #[tokio::test]
+async fn ambiguous_paths_are_rejected_before_plain_proxy_dispatch() {
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router = std::sync::Arc::new(NativeHttp1RouteProxy::new(
+        Vec::new(),
+        Some(proxy_for(origin.local_addr().unwrap())),
+    ));
+    for h2 in [false, true] {
+        for path in [
+            "/public/../admin",
+            "/public/%2e%2e/admin",
+            "/public//admin",
+            "/public%2Fadmin",
+            "/public/%00",
+            "/public/..;x/admin",
+        ] {
+            let (status, _) = super::protocol_request::request(router.clone(), path, h2).await;
+            assert_eq!(status, 400, "{path} h2={h2}");
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), origin.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn native_route_proxy_prefers_longest_matching_prefix() {
     let api = upstream_expect_path("/api/users", "api").await;
     let admin = upstream_expect_path("/admin/users", "admin").await;

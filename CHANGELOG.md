@@ -11,6 +11,12 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- HTTP/1 and HTTP/2 now reject [ambiguous paths](docs/guides/routing.md)
+  before routing. Send single slashes between segments and put data that
+  contains slashes in the query. [PROXY v1](docs/guides/tcp-streams.md)
+  requires single spaces and decimal ports without leading zeros.
+  HTTP/1 limits [Connection options](docs/guides/request-headers.md) to
+  128 per head and rejects attempts to remove protected headers.
 - [Load balancer migration](docs/guides/load-balancer.md): use authenticated
   MySQL readiness checks or explicitly enable the unauthenticated greeting
   probe. Exec checks require trusted executable paths. NGINX Ketama pools

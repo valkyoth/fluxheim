@@ -12,7 +12,7 @@ use std::time::Duration;
 use fluxheim_common::{FluxError, FluxResult};
 use fluxheim_config::config::{DownstreamProxyProtocol, UpstreamProxyProtocol};
 use fluxheim_config::config_stream::StreamRouteConfig;
-use fluxheim_protocol::ProxyProtocolTrustedSource as IpMatcher;
+use fluxheim_protocol::IpMatcher;
 use fluxheim_protocol::{
     DownstreamProxyProtocolParseError, PROXY_PROTOCOL_V1_MAX_LINE, PROXY_PROTOCOL_V2_HEADER_LEN,
     PROXY_PROTOCOL_V2_MAX_PAYLOAD, PROXY_PROTOCOL_V2_SIGNATURE, parse_downstream_proxy_protocol_v1,
@@ -93,7 +93,7 @@ impl StreamSourceMatcher {
     }
 }
 
-pub type StreamTrustedSource = StreamSourceMatcher;
+pub type StreamTrustedSource = fluxheim_protocol::ProxyProtocolTrustedSource;
 
 pub fn parse_stream_trusted_sources(
     route: &StreamRouteConfig,
@@ -105,11 +105,11 @@ pub fn parse_stream_trusted_sources(
         .trusted_proxies
         .iter()
         .map(|source| {
-            StreamSourceMatcher::from_rule(
-                fluxheim_protocol::parse_proxy_protocol_trusted_source(source),
-                source,
-                "trusted proxy",
-            )
+            StreamTrustedSource::parse(source).map_err(|error| {
+                FluxError::invalid_input(format!(
+                    "invalid stream trusted proxy {source:?}: {error}"
+                ))
+            })
         })
         .collect::<FluxResult<Vec<_>>>()
 }
@@ -231,7 +231,7 @@ pub async fn apply_downstream_proxy_protocol_to_stream(
     };
     if !trusted_sources
         .iter()
-        .any(|source| source.matches(direct_source.ip()))
+        .any(|source| source.contains(direct_source.ip()))
     {
         return Err(FluxError::InvalidInput(
             "stream downstream PROXY protocol peer is not trusted",

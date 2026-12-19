@@ -5,7 +5,7 @@ use fluxheim_protocol::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::READ_CHUNK_BYTES;
+use super::{READ_CHUNK_BYTES, Scratch};
 use crate::request_body_budget::NativeRequestBodyReservation;
 use crate::request_body_collect::{BodyCollector, CollectError};
 use crate::{NativeHttp1Error, NativeHttp1RequestBody, NativePhpUploadPlan};
@@ -94,14 +94,6 @@ fn failure(error: CollectError) -> NativeHttp1Error {
         CollectError::Length => Http1ParseError::InvalidContentLength.into(),
         CollectError::TooLarge => Http1ParseError::BodyTooLarge.into(),
         CollectError::Unavailable => io::Error::from(io::ErrorKind::WouldBlock).into(),
-    }
-}
-
-struct Scratch([u8; READ_CHUNK_BYTES]);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        sanitization::wipe::bytes(&mut self.0);
     }
 }
 

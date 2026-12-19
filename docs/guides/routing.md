@@ -112,10 +112,18 @@ file. A broad prefix `/` therefore shadows every regex for the same methods.
 
 Paths are case-sensitive and matching excludes the query string. A prefix is
 segment-aware: `/api` matches `/api`, `/api/` and `/api/item`, not `/apix`.
-The trailing slash matters: `/api/` does not match `/api`. Unsafe traversal and
-separator forms are rejected; do not depend on an origin normalizing them.
+The trailing slash matters: `/api/` does not match `/api`.
+
+HTTP/1 and HTTP/2 reject ambiguous paths with 400 before dispatch. Examples
+include repeated slashes, dot segments (including `..;param`), encoded slashes
+or backslashes, controls, invalid UTF-8 and escapes that would still decode a
+second time. Use `/items/42`, not `/items%2F42`. If a value contains a slash,
+pass it as query data instead: `/items?key=a%2Fb`. The path checks do not
+decode or normalize the query.
+
 Forwarding selection uses the incoming path spelling, while native ACL checks
-also enforce decoded-path policy. Following the **Current limitation:** correction,
+also enforce decoded-path policy. For example, `/%61dmin` must satisfy the
+access rules for `/admin` as well. Following the **Current limitation:** correction,
 Wasm access hooks cover both routes and any Wasm-selected route, with shared
 attachments executed once in configured priority order. A denial or fail-closed
 error on one route cannot be replaced by another route's allow. Older binaries

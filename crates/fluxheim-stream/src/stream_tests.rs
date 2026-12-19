@@ -120,7 +120,7 @@ async fn assert_proxy_header_drip_times_out(protocol: DownstreamProxyProtocol, b
     const DRIP_INTERVAL: Duration = Duration::from_secs(4);
 
     let (mut downstream, mut peer) = tokio::io::duplex(64);
-    let trusted = [StreamSourceMatcher::parse("127.0.0.1", "trusted proxy").unwrap()];
+    let trusted = [StreamTrustedSource::parse("127.0.0.1").unwrap()];
     let parse = apply_downstream_proxy_protocol_to_stream(
         &mut downstream,
         protocol,

@@ -54,7 +54,7 @@ enum Http1ChunkedDecodeState {
     End,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct Http1ChunkedDecoder {
     limits: Http1ChunkLimits,
     input: Vec<u8>,
@@ -67,6 +67,16 @@ pub struct Http1ChunkedDecoder {
     extension_bytes: usize,
     state: Http1ChunkedDecodeState,
     complete: Option<Http1ChunkedDecode>,
+}
+
+impl std::fmt::Debug for Http1ChunkedDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Http1ChunkedDecoder")
+            .field("buffered_len", &self.buffered_len())
+            .field("decoded_len", &self.decoded_len)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Http1ChunkedDecoder {
@@ -138,10 +148,8 @@ impl Http1ChunkedDecoder {
             let end = offset
                 .checked_add(fragment_len)
                 .ok_or(Http1ParseError::EncodedBodyTooLarge)?;
-            self.input
-                .try_reserve(fragment_len)
+            crate::extend_sensitive_buffer(&mut self.input, &chunk[offset..end])
                 .map_err(|_| Http1ParseError::EncodedBodyTooLarge)?;
-            self.input.extend_from_slice(&chunk[offset..end]);
             self.received_len = self
                 .received_len
                 .checked_add(fragment_len)
@@ -189,6 +197,9 @@ impl Http1ChunkedDecoder {
                     }
                     let (size, extension_bytes) =
                         parse_chunk_size_line(line, self.limits.max_chunk_size)?;
+                    if size > self.limits.max_body_bytes.saturating_sub(self.decoded_len) {
+                        return Err(Http1ParseError::BodyTooLarge);
+                    }
                     self.extension_bytes = self
                         .extension_bytes
                         .checked_add(extension_bytes)
@@ -216,9 +227,6 @@ impl Http1ChunkedDecoder {
                         .ok_or(Http1ParseError::InvalidChunk)?;
                     if chunk_end > self.input.len() {
                         if output.accepts_partial_chunks() {
-                            if size > self.limits.max_body_bytes.saturating_sub(self.decoded_len) {
-                                return Err(Http1ParseError::BodyTooLarge);
-                            }
                             let end = data_end.min(self.input.len());
                             let count = end - self.input_offset;
                             if count != 0 {
@@ -331,10 +339,7 @@ impl Http1ChunkSink for Vec<u8> {
     }
 
     fn append(&mut self, bytes: &[u8]) -> Result<(), Http1ParseError> {
-        self.try_reserve(bytes.len())
-            .map_err(|_| Http1ParseError::BodyTooLarge)?;
-        self.extend_from_slice(bytes);
-        Ok(())
+        crate::extend_sensitive_buffer(self, bytes).map_err(|_| Http1ParseError::BodyTooLarge)
     }
 }
 

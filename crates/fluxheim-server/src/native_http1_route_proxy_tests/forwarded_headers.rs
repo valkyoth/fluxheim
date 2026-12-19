@@ -146,8 +146,8 @@ async fn native_route_proxy_trusted_append_preserves_forwarded_chain() {
     let route = NativeHttp1RouteProxyRoute::prefix("/api/", Vec::new(), proxy_for(upstream))
         .with_request_header_policy(&policy)
         .with_trusted_sources(&[
-            ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap()),
-            ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
+            ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap(),
+            ProxyProtocolTrustedSource::parse("203.0.113.10").unwrap(),
         ]);
     let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
 
@@ -194,11 +194,8 @@ async fn trusted_chain_acl_and_all_forwarded_fields_share_the_client() {
                 .add
                 .insert("x-client".into(), "{remote_addr}".into());
             let trusted = [
-                ProxyProtocolTrustedSource::Cidr {
-                    network: "::ffff:127.0.0.1".parse().unwrap(),
-                    prefix: 128,
-                },
-                ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap()),
+                ProxyProtocolTrustedSource::parse("::ffff:127.0.0.1/128").unwrap(),
+                ProxyProtocolTrustedSource::parse("203.0.113.10").unwrap(),
             ];
             let router = std::sync::Arc::new(
                 NativeHttp1RouteProxy::from_vhost_config_with_trusted_sources(

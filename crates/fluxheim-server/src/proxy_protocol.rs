@@ -55,47 +55,41 @@ mod tests {
 
     #[test]
     fn trusted_source_contains_exact_and_cidr_matches() {
-        let exact = ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap());
+        let exact = ProxyProtocolTrustedSource::parse("203.0.113.10").unwrap();
         assert!(exact.contains("203.0.113.10".parse().unwrap()));
         assert!(!exact.contains("203.0.113.11".parse().unwrap()));
 
-        let v4_cidr = ProxyProtocolTrustedSource::Cidr {
-            network: "198.51.100.0".parse().unwrap(),
-            prefix: 24,
-        };
+        let v4_cidr = ProxyProtocolTrustedSource::parse("198.51.100.0/24").unwrap();
         assert!(v4_cidr.contains("198.51.100.42".parse().unwrap()));
         assert!(!v4_cidr.contains("198.51.101.42".parse().unwrap()));
 
-        let v6_cidr = ProxyProtocolTrustedSource::Cidr {
-            network: "2001:db8:abcd::".parse().unwrap(),
-            prefix: 48,
-        };
+        let v6_cidr = ProxyProtocolTrustedSource::parse("2001:db8:abcd::/48").unwrap();
         assert!(v6_cidr.contains("2001:db8:abcd::42".parse().unwrap()));
         assert!(!v6_cidr.contains("2001:db8:abce::42".parse().unwrap()));
     }
 
     #[test]
     fn trusted_source_matches_ipv4_mapped_ipv6_literals() {
-        let exact = ProxyProtocolTrustedSource::Ip("203.0.113.10".parse().unwrap());
+        let exact = ProxyProtocolTrustedSource::parse("203.0.113.10").unwrap();
         assert!(exact.contains("::ffff:203.0.113.10".parse().unwrap()));
 
-        let v4_cidr = ProxyProtocolTrustedSource::Cidr {
-            network: "198.51.100.0".parse().unwrap(),
-            prefix: 24,
-        };
+        let v4_cidr = ProxyProtocolTrustedSource::parse("198.51.100.0/24").unwrap();
         assert!(v4_cidr.contains("::ffff:198.51.100.42".parse().unwrap()));
         assert!(!v4_cidr.contains("::ffff:198.51.101.42".parse().unwrap()));
     }
 
     #[test]
-    fn trusted_source_rejects_directly_constructed_invalid_prefixes() {
-        let invalid_v4 = ProxyProtocolTrustedSource::Cidr {
+    fn invalid_prefixes_cannot_grant_trust_or_match_acl_entries() {
+        assert!(ProxyProtocolTrustedSource::parse("198.51.100.0/33").is_err());
+        assert!(ProxyProtocolTrustedSource::parse("2001:db8::/129").is_err());
+
+        let invalid_v4 = fluxheim_protocol::IpMatcher::Cidr {
             network: "198.51.100.0".parse().unwrap(),
             prefix: 33,
         };
         assert!(!invalid_v4.contains("198.51.100.42".parse().unwrap()));
 
-        let invalid_v6 = ProxyProtocolTrustedSource::Cidr {
+        let invalid_v6 = fluxheim_protocol::IpMatcher::Cidr {
             network: "2001:db8::".parse().unwrap(),
             prefix: 129,
         };

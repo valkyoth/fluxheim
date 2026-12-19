@@ -57,23 +57,56 @@ pub fn http1_connection_options(
     headers: &[Http1Header<'_>],
 ) -> Result<Http1ConnectionOptions, Http1ParseError> {
     let mut options = HashSet::new();
-    let mut remaining_empty = 128_usize;
+    let mut remaining = 128_usize;
     for header in headers {
         if !header.name().eq_ignore_ascii_case("connection") {
             continue;
         }
         for token in header.value().split(',') {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or(Http1ParseError::InvalidConnection)?;
             let token = token.trim_matches([' ', '\t']);
             if token.is_empty() {
-                remaining_empty = remaining_empty
-                    .checked_sub(1)
-                    .ok_or(Http1ParseError::InvalidConnection)?;
                 continue;
             }
             if !http_token_valid(token) {
                 return Err(Http1ParseError::InvalidConnection);
             }
-            options.insert(token.to_ascii_lowercase());
+            let name = token.to_ascii_lowercase();
+            if name.starts_with("x-forwarded-")
+                || name.starts_with("access-control-")
+                || matches!(
+                    name.as_str(),
+                    "host"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "content-encoding"
+                        | "content-type"
+                        | "content-range"
+                        | "authorization"
+                        | "www-authenticate"
+                        | "cookie"
+                        | "set-cookie"
+                        | "forwarded"
+                        | "x-real-ip"
+                        | "cache-control"
+                        | "vary"
+                        | "expires"
+                        | "etag"
+                        | "last-modified"
+                        | "strict-transport-security"
+                        | "content-security-policy"
+                        | "content-security-policy-report-only"
+                        | "permissions-policy"
+                        | "referrer-policy"
+                        | "x-frame-options"
+                        | "x-content-type-options"
+                )
+            {
+                return Err(Http1ParseError::InvalidConnection);
+            }
+            options.insert(name);
         }
     }
     Ok(Http1ConnectionOptions { options })

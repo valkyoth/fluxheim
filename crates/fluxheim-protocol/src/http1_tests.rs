@@ -46,11 +46,12 @@ fn returns_none_for_incomplete_head() {
 fn buffers_fragmented_request_head_until_complete() {
     let mut buffer = Http1HeadBuffer::new(Http1HeadLimits::default());
 
-    assert_eq!(buffer.append(b"GET / HT").unwrap(), None);
+    assert_eq!(buffer.append(b"GET / HT").unwrap(), (8, None));
     assert_eq!(buffer.buffered_len(), 8);
     let parsed = buffer
         .append(b"TP/1.1\r\nHost: example.test\r\n\r\n")
         .unwrap()
+        .1
         .expect("complete head");
 
     assert_eq!(parsed.method(), "GET");

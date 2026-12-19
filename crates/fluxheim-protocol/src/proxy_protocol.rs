@@ -1,9 +1,37 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum ProxyProtocolTrustedSource {
+pub enum IpMatcher {
     Ip(IpAddr),
     Cidr { network: IpAddr, prefix: u8 },
+}
+
+/// A validated trust grant, distinct from a potentially unrestricted ACL.
+///
+/// ```compile_fail
+/// let grant: fluxheim_protocol::ProxyProtocolTrustedSource =
+///     fluxheim_protocol::parse_ip_matcher("0.0.0.0/0").unwrap();
+/// ```
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct ProxyProtocolTrustedSource(IpMatcher);
+
+impl ProxyProtocolTrustedSource {
+    pub fn parse(value: &str) -> Result<Self, ProxyProtocolTrustedSourceParseError> {
+        parse_proxy_protocol_trusted_source(value)
+    }
+
+    pub fn contains(self, address: IpAddr) -> bool {
+        self.0.contains(address)
+    }
+}
+
+impl std::fmt::Display for ProxyProtocolTrustedSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            IpMatcher::Ip(ip) => write!(f, "{ip}"),
+            IpMatcher::Cidr { network, prefix } => write!(f, "{network}/{prefix}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -36,22 +64,20 @@ pub fn parse_proxy_protocol_trusted_source(
 ) -> Result<ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError> {
     let source = parse_ip_matcher(value)?;
     let safe = match source {
-        ProxyProtocolTrustedSource::Ip(ip) => !ip.is_unspecified(),
-        ProxyProtocolTrustedSource::Cidr { network, prefix } => {
+        IpMatcher::Ip(ip) => !ip.is_unspecified(),
+        IpMatcher::Cidr { network, prefix } => {
             !network.is_unspecified() && prefix >= if network.is_ipv4() { 8 } else { 29 }
         }
     };
     if !safe {
         return Err(ProxyProtocolTrustedSourceParseError::UnsafeScope);
     }
-    Ok(source)
+    Ok(ProxyProtocolTrustedSource(source))
 }
 
 /// Access rules may include whole address families. Trust grants must use
 /// parse_proxy_protocol_trusted_source, which restricts the normalized scope.
-pub fn parse_ip_matcher(
-    value: &str,
-) -> Result<ProxyProtocolTrustedSource, ProxyProtocolTrustedSourceParseError> {
+pub fn parse_ip_matcher(value: &str) -> Result<IpMatcher, ProxyProtocolTrustedSourceParseError> {
     use ProxyProtocolTrustedSourceParseError as Error;
     let (address, prefix) = match value.split_once('/') {
         Some((address, prefix)) => (address, Some(prefix)),
@@ -61,14 +87,14 @@ pub fn parse_ip_matcher(
         .parse::<IpAddr>()
         .map_err(|_| Error::InvalidAddress)?;
     let Some(prefix) = prefix else {
-        return Ok(ProxyProtocolTrustedSource::Ip(ip.to_canonical()));
+        return Ok(IpMatcher::Ip(ip.to_canonical()));
     };
     if !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Error::InvalidPrefix);
     }
     let prefix = prefix.parse::<u8>().map_err(|_| Error::InvalidPrefix)?;
     let (network, prefix) = normalized_network(ip, prefix)?;
-    Ok(ProxyProtocolTrustedSource::Cidr { network, prefix })
+    Ok(IpMatcher::Cidr { network, prefix })
 }
 
 fn normalized_network(
@@ -96,7 +122,7 @@ fn normalized_network(
     Ok((canonical, prefix))
 }
 
-impl ProxyProtocolTrustedSource {
+impl IpMatcher {
     pub fn contains(self, address: IpAddr) -> bool {
         let address = address.to_canonical();
         match self {
@@ -272,7 +298,13 @@ pub fn parse_downstream_proxy_protocol_v1(
     let line = line
         .strip_suffix("\r\n")
         .ok_or(DownstreamProxyProtocolParseError::V1MissingCrlf)?;
-    let mut fields = line.split_whitespace();
+    if !line.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        || line.contains("  ")
+        || line.ends_with(' ')
+    {
+        return Err(DownstreamProxyProtocolParseError::V1UnexpectedFields);
+    }
+    let mut fields = line.split(' ');
     if fields.next() != Some("PROXY") {
         return Err(DownstreamProxyProtocolParseError::V1MissingPrefix);
     }
@@ -357,6 +389,12 @@ pub fn parse_downstream_proxy_protocol_v2(
 }
 
 fn parse_proxy_protocol_port(value: &str) -> Result<u16, DownstreamProxyProtocolParseError> {
+    if value.is_empty()
+        || !value.bytes().all(|b| b.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0'))
+    {
+        return Err(DownstreamProxyProtocolParseError::InvalidPort);
+    }
     value
         .parse::<u16>()
         .map_err(|_| DownstreamProxyProtocolParseError::InvalidPort)

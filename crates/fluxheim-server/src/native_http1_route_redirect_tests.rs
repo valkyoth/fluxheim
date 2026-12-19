@@ -24,7 +24,7 @@ async fn native_route_proxy_redirect_expands_uri_template() {
 }
 
 #[tokio::test]
-async fn native_route_proxy_redirect_rejects_unsafe_uri_expansion() {
+async fn ambiguous_slashes_are_rejected_before_redirect_expansion() {
     let route = NativeHttp1RouteProxyRoute::prefix_redirect(
         "/old",
         Vec::new(),
@@ -36,11 +36,12 @@ async fn native_route_proxy_redirect_rejects_unsafe_uri_expansion() {
     let response = downstream_get(proxy, "/old//admin").await;
 
     assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
-    assert!(response.ends_with("invalid redirect target\n"));
+    assert!(response.ends_with("bad request\n"));
+    assert!(response_header(&response, "location").is_none());
 }
 
 #[tokio::test]
-async fn native_route_proxy_redirect_rejects_ambiguous_encoded_path() {
+async fn ambiguous_encoded_paths_are_rejected_before_redirect_expansion() {
     let route = NativeHttp1RouteProxyRoute::prefix_redirect(
         "/old",
         Vec::new(),
@@ -55,7 +56,8 @@ async fn native_route_proxy_redirect_rejects_ambiguous_encoded_path() {
             response.starts_with("HTTP/1.1 400 Bad Request\r\n"),
             "target: {target}"
         );
-        assert!(response.ends_with("invalid redirect target\n"));
+        assert!(response.ends_with("bad request\n"), "target: {target}");
+        assert!(response_header(&response, "location").is_none());
     }
 }
 

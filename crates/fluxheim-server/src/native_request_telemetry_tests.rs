@@ -28,7 +28,7 @@ fn telemetry(trusted: bool) -> RequestTelemetry {
     RequestTelemetry::new(
         &config,
         if trusted {
-            vec![ProxyProtocolTrustedSource::Ip("127.0.0.1".parse().unwrap())]
+            vec![ProxyProtocolTrustedSource::parse("127.0.0.1").unwrap()]
         } else {
             Vec::new()
         },

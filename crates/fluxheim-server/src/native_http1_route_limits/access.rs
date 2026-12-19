@@ -2,14 +2,14 @@ use std::net::IpAddr;
 
 use fluxheim_config::AccessPolicyConfig;
 
-use crate::ProxyProtocolTrustedSource;
 use crate::native_http1_route_proxy::NativeHttp1RouteProxyConfigError;
+use fluxheim_protocol::IpMatcher;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct NativeIpAccessPolicy {
     enabled: bool,
-    allow: Vec<ProxyProtocolTrustedSource>,
-    deny: Vec<ProxyProtocolTrustedSource>,
+    allow: Vec<IpMatcher>,
+    deny: Vec<IpMatcher>,
     require_client_cert: bool,
     allow_client_cert_sha256: Vec<String>,
     deny_client_cert_sha256: Vec<String>,
@@ -175,24 +175,17 @@ fn normalized_access_strings(values: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn decoded_route_policy_path(path: &str) -> Option<String> {
-    // One decode pass mirrors the compatibility access-policy path check. This
-    // catches ordinary encoded route aliases such as /%61dmin while avoiding a
-    // second, independent route-normalization model for double-encoded input.
     if !path.as_bytes().contains(&b'%') {
         return None;
     }
-    let decoded = percent_encoding::percent_decode_str(path)
-        .decode_utf8()
-        .ok()?;
-    if decoded == path || decoded.contains('\0') || !decoded.starts_with('/') {
-        return None;
-    }
-    Some(decoded.into_owned())
+    fluxheim_protocol::http_path_for_policy(path)
+        .ok()
+        .map(|p| p.into_owned())
 }
 
 fn parse_native_access_sources(
     values: &[String],
-) -> Result<Vec<ProxyProtocolTrustedSource>, NativeHttp1RouteProxyConfigError> {
+) -> Result<Vec<IpMatcher>, NativeHttp1RouteProxyConfigError> {
     values
         .iter()
         .map(|value| {

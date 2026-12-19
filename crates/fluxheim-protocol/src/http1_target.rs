@@ -1,6 +1,6 @@
 use crate::http1::Http1ParseError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Http1RequestTarget<'a> {
     Origin {
         raw: &'a str,
@@ -19,6 +19,17 @@ pub enum Http1RequestTarget<'a> {
         port: u16,
     },
     Asterisk,
+}
+
+impl std::fmt::Debug for Http1RequestTarget<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Origin { .. } => "Origin(<redacted>)",
+            Self::AbsoluteUri { .. } => "AbsoluteUri(<redacted>)",
+            Self::Authority { .. } => "Authority(<redacted>)",
+            Self::Asterisk => "Asterisk",
+        })
+    }
 }
 
 pub fn http1_request_target<'a>(
@@ -45,9 +56,6 @@ pub fn http1_request_target<'a>(
         return Ok(Http1RequestTarget::Authority { raw: target, port });
     }
 
-    if target.starts_with("//") {
-        return Err(Http1ParseError::InvalidRequestTarget);
-    }
     if target.starts_with('/') {
         let (path, query) = split_query(target)?;
         return Ok(Http1RequestTarget::Origin {
@@ -98,21 +106,40 @@ fn parse_absolute_uri(
 
 fn split_query(value: &str) -> Result<(&str, Option<&str>), Http1ParseError> {
     let Some(index) = value.find('?') else {
-        validate_path(value)?;
+        http_path_for_policy(value)?;
         return Ok((value, None));
     };
     let path = &value[..index];
     let query = &value[index + 1..];
-    validate_path(path)?;
+    http_path_for_policy(path)?;
     validate_query(query)?;
     Ok((path, Some(query)))
 }
 
-fn validate_path(value: &str) -> Result<(), Http1ParseError> {
-    if value.is_empty() {
+/// Validate only the path, never the query. Keep the wire spelling for
+/// dispatch and forwarding, but also enforce policy on this one decoded view.
+pub fn http_path_for_policy(value: &str) -> Result<std::borrow::Cow<'_, str>, Http1ParseError> {
+    if !value.starts_with('/') || value.contains("//") {
         return Err(Http1ParseError::InvalidRequestTarget);
     }
-    validate_uri_component(value, false)
+    validate_uri_component(value, false)?;
+    let path = percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map_err(|_| Http1ParseError::InvalidRequestTarget)?;
+    if path.chars().any(char::is_control)
+        || path.contains('\\')
+        || path.split('/').any(|segment| {
+            let name = segment.split_once(';').map_or(segment, |(name, _)| name);
+            matches!(name, "." | "..")
+        })
+        || path
+            .as_bytes()
+            .windows(3)
+            .any(|s| s[0] == b'%' && s[1].is_ascii_hexdigit() && s[2].is_ascii_hexdigit())
+    {
+        return Err(Http1ParseError::InvalidRequestTarget);
+    }
+    Ok(path)
 }
 
 fn validate_query(value: &str) -> Result<(), Http1ParseError> {
@@ -131,6 +158,10 @@ fn validate_uri_component(value: &str, query: bool) -> Result<(), Http1ParseErro
                     .get(index + 2)
                     .is_none_or(|byte| !byte.is_ascii_hexdigit())
             {
+                return Err(Http1ParseError::InvalidRequestTarget);
+            }
+            // A decoded separator would change the path's segment boundaries.
+            if !query && bytes[index + 1..index + 3].eq_ignore_ascii_case(b"2f") {
                 return Err(Http1ParseError::InvalidRequestTarget);
             }
             index += 3;

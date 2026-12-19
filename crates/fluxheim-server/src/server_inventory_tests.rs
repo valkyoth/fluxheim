@@ -289,11 +289,8 @@ fn server_plan_parses_proxy_protocol_trusted_sources() {
         plan.proxy_protocol(),
         &ProxyProtocolPolicy::V1 {
             trusted_sources: vec![
-                ProxyProtocolTrustedSource::Cidr {
-                    network: "127.0.0.1".parse().unwrap(),
-                    prefix: 32,
-                },
-                ProxyProtocolTrustedSource::Ip("::1".parse().unwrap()),
+                ProxyProtocolTrustedSource::parse("127.0.0.1/32").unwrap(),
+                ProxyProtocolTrustedSource::parse("::1").unwrap(),
             ],
         }
     );

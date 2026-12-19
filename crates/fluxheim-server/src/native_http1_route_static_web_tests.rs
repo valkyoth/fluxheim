@@ -277,8 +277,8 @@ async fn native_route_proxy_fallback_static_web_rejects_double_encoded_traversal
 
     let response = downstream_get(proxy, "/%252e%252e/secret.txt").await;
 
-    assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"));
-    assert!(response.ends_with("forbidden\n"));
+    assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+    assert!(response.ends_with("bad request\n"));
 
     root.close().unwrap();
 }

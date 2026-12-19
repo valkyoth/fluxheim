@@ -89,12 +89,7 @@ impl<'a> NativeRouteProxyBuildContext<'a> {
         effective.server.trusted_proxies = self
             .trusted_sources
             .iter()
-            .map(|source| match source {
-                ProxyProtocolTrustedSource::Ip(ip) => ip.to_string(),
-                ProxyProtocolTrustedSource::Cidr { network, prefix } => {
-                    format!("{network}/{prefix}")
-                }
-            })
+            .map(ToString::to_string)
             .collect();
         if let Some(compression) = self.inherited_compression {
             effective.compression = compression.clone();
