@@ -124,11 +124,14 @@ query: `http://example.test?x=1` reaches the origin as `/?x=1`.
 
 Forwarding selection uses the incoming path spelling. Fluxheim also checks
 the decoded path and the path an origin would see if it ignored semicolon
-parameters on each segment. If an alternate view selects a different
-explicit route, the request returns 400 before proxying, including on
-WebSocket upgrades. For example, `/%61dmin%3Bx/users` cannot use an open
-route to reach a protected `/admin/users` route. Send the canonical path
-instead; sites relying on cross-route aliases must update those links.
+parameters on each segment. Every view must select the same route, including
+an explicit fallback route or the vhost default action. Otherwise the request
+returns 400 before proxying, including on WebSocket upgrades. For example,
+`/%61dmin%3Bx/users` cannot use an open route to reach a protected
+`/admin/users` route, and `/account;x.png` cannot use an open asset route to
+reach a protected fallback. Canonical `/admin/users`, `/account`, and asset
+paths remain available. Send the canonical path instead; sites relying on
+cross-route aliases must update those links.
 Fluxheim rejects segments made entirely of parameters, such as `/a/;x/b`,
 with 400. A semicolon in the query has no effect on route selection.
 

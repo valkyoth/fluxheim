@@ -453,14 +453,14 @@ grep -q '^wasm access denied$' "$TMP_DIR/irules-deny.body"
 status=$(request irules-public irules.test /admin/public)
 test "$status" = "302"
 status=$(request irules-encoded irules.test /admin/%70ublic)
-test "$status" = "403"
-grep -q '^wasm access denied$' "$TMP_DIR/irules-encoded.body"
+test "$status" = "400"
+grep -q '^bad request$' "$TMP_DIR/irules-encoded.body"
 status=$(request irules-upgrade irules.test /admin/%70ublic \
     --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
     --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
     --header 'Sec-WebSocket-Version: 13')
-test "$status" = "403"
-grep -q '^wasm access denied$' "$TMP_DIR/irules-upgrade.body"
+test "$status" = "400"
+grep -q '^bad request$' "$TMP_DIR/irules-upgrade.body"
 
 status=$(request openresty openresty.test /gold/item)
 test "$status" = "200"

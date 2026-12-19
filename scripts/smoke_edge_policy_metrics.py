@@ -123,9 +123,11 @@ max_in_flight = 1
                     'path_prefix="/private"\n[vhosts.routes.access]\nenabled=true\n'
                     'require_client_cert=true\n[vhosts.routes.proxy]\n'
                     f'upstreams=["127.0.0.1:{origin}"]\n', metrics):
-            assert request(public, "/%70rivate")[0] == 403
+            assert request(public, "/%70rivate")[0] == 400
+            assert not counters(metrics)
+            assert request(public, "/private")[0] == 403
             assert counters(metrics) == {
-                ("", "access", "allow"): 1, ("application", "access", "allow"): 1,
+                ("", "access", "allow"): 1,
                 ("private", "access", "deny"): 1,
             }
         for mode, second_status, outcome in (("delay", 200, "delay"), ("nodelay", 429, "reject")):

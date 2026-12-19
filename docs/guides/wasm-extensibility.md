@@ -46,7 +46,7 @@ the header or route transformations of an HTTP-only policy.
 
 A request can match more than one policy. Fluxheim checks access for the
 vhost and route matched by the original path, plus any route selected by a
-Wasm routing decision. A different explicit route matched by a decoded or
+Wasm routing decision. A different route or fallback matched by a decoded or
 parameter-free path is rejected with 400 before Wasm evaluation. A shared
 attachment runs once, in priority order. An allow never cancels a denial.
 

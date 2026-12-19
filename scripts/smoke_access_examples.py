@@ -31,9 +31,12 @@ def ip_checks():
         with gateway(source, upstream) as port:
             expect(port, hits, 200)
             expect(port, hits, 200, path="/administrator")
-            for path in ("/admin", "/admin/secret", "/%61dmin", "/%61dmin/secret"):
+            for path in ("/admin", "/admin/secret"):
                 for method in ("GET", "POST", "HEAD", "OPTIONS"):
                     expect(port, hits, 403, method, path)
+            for path in ("/%61dmin", "/%61dmin/secret"):
+                for method in ("GET", "POST", "HEAD", "OPTIONS"):
+                    expect(port, hits, 400, method, path)
             expect(port, hits, 403, path="/admin", extra={"X-Forwarded-For": "192.0.2.10"})
         disabled = replace_once(source, '[vhosts.routes.access]', '[vhosts.routes.access]\nenabled = false')
         with gateway(disabled, upstream) as port:
@@ -57,7 +60,7 @@ def ip_checks():
         with gateway(trusted, upstream) as port:
             expect(port, hits, 403, path="/admin")
             expect(port, hits, 200, path="/admin", extra={"X-Forwarded-For": "192.0.2.10"})
-            expect(port, hits, 403, path="/admin", extra={"X-Forwarded-For": "192.0.2.10, broken"})
+            expect(port, hits, 400, path="/admin", extra={"X-Forwarded-For": "192.0.2.10, broken"})
         cert = replace_once(source, "deny = []", "deny = []\nrequire_client_cert = true")
         with gateway(cert, upstream) as port:
             expect(port, hits, 403, extra={"X-Forwarded-Client-Cert": "ab" * 32})

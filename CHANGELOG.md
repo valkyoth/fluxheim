@@ -11,7 +11,7 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
-- Reject path aliases that select a different explicit route with 400 before
+- Reject path aliases that select a different route or fallback with 400 before
   proxying or WebSocket takeover. This prevents route-specific authentication,
   header policy and body-limit bypasses; update links that relied on ambiguous
   encoded or semicolon-parameter paths. See [routing](docs/guides/routing.md).

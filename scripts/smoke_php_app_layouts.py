@@ -64,9 +64,11 @@ index_files = ["index.php"]
 deny = ["0.0.0.0/0", "::/0"]
 '''
     with gateway(root, blocked, listen):
-        for path in ("/uploads/payload.php", "/%75ploads/payload.php", "/uploads/photo.txt"):
+        for path in ("/uploads/payload.php", "/uploads/photo.txt"):
             status, _, body = request(listen, path)
             assert status == 403 and b"<?php" not in body
+        status, _, body = request(listen, "/%75ploads/payload.php")
+        assert status == 400 and b"<?php" not in body
     print("PHP layout: explicit static route ACL denies access before file delivery: ok")
 
 

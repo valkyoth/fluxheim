@@ -233,7 +233,7 @@ disabling a route limiter does not disable its vhost limiter. Different route
 policies have separate state, while the vhost rate budget spans its routes.
 
 An alternate [decoded or parameter-free path](routing.md) that selects a
-different explicit route returns 400 before admission, including on WebSocket
+different route or fallback returns 400 before admission, including on WebSocket
 upgrades. Otherwise the selected route is charged only once.
 
 Rate consumption is not transactional across scopes. For example, a vhost token

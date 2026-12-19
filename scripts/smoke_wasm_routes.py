@@ -128,12 +128,12 @@ def exercise(root):
         for route, module, cases in (
             ("protected", deny, [
                 ("GET", "/route", 302), ("POST", "/route", 403),
-                ("GET", "/private", 403), ("GET", "/%72oute", 403),
-                ("GET", "/%72%6fute", 403), ("GET", "/asset.txt", 200),
+                ("GET", "/private", 403), ("GET", "/%72oute", 400),
+                ("GET", "/%72%6fute", 400), ("GET", "/asset.txt", 200),
             ]),
-            ("public", deny, [("GET", "/route", 403), ("GET", "/%72oute", 403)]),
-            ("assets", deny, [("GET", "/asset.txt", 403), ("GET", "/%61sset.txt", 403)]),
-            ("protected", allow, [("GET", "/%72oute", 200)]),
+            ("public", deny, [("GET", "/route", 403), ("GET", "/%72oute", 400)]),
+            ("assets", deny, [("GET", "/asset.txt", 403), ("GET", "/%61sset.txt", 400)]),
+            ("protected", allow, [("GET", "/%72oute", 400), ("GET", "/private", 200)]),
         ):
             plugin.write_bytes(module)
             listen = port()
@@ -142,7 +142,7 @@ def exercise(root):
                     for method, path, expected in cases:
                         actual = request(context, listen, protocol, method, path)
                         assert actual == expected, (protocol, method, path, route, actual)
-                        if module == allow:
+                        if module == allow and expected == 200:
                             assert events.get(timeout=3)["path"] == path
             assert events.empty(), "unexpected origin request"
     print("Wasm: TLS HTTP/1.1 and HTTP/2 route access, static and origin controls: ok")

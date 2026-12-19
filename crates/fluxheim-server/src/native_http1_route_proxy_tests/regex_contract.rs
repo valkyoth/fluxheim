@@ -16,6 +16,127 @@ fn regex_route(pattern: &str, upstream: std::net::SocketAddr) -> fluxheim_config
     config
 }
 
+async fn check_fallback_aliases(
+    mut vhost: fluxheim_config::VhostConfig,
+    origin: &TcpListener,
+    h2: bool,
+    expected: u16,
+) {
+    let mut assets = regex_route(r"^/.*\.(css|js|png)$", origin.local_addr().unwrap());
+    assets.name = "assets".into();
+    assets.proxy.as_mut().unwrap().websocket = true;
+    vhost.routes.push(assets);
+    let router = Arc::new(
+        NativeHttp1RouteProxy::from_vhost_config(
+            &vhost,
+            &Default::default(),
+            None,
+            DownstreamHttp1Policy::default(),
+            0,
+        )
+        .unwrap(),
+    );
+
+    let checks = async {
+        for path in ["/account;x.png", "/account%3bx.png", "/account%3Bx.js"] {
+            assert_eq!(
+                request(router.clone(), path, h2).await.0,
+                400,
+                "{path} h2={h2}"
+            );
+        }
+        if !h2 {
+            let upgrade = [
+                ("Connection", "Upgrade"),
+                ("Upgrade", "websocket"),
+                ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+                ("Sec-WebSocket-Version", "13"),
+            ];
+            assert_eq!(
+                super::protocol_request::exchange(
+                    router.clone(),
+                    "/account;x.png",
+                    false,
+                    "GET",
+                    &upgrade,
+                )
+                .await
+                .0,
+                400
+            );
+        }
+        assert_eq!(request(router.clone(), "/account", h2).await.0, expected);
+    };
+    tokio::select! {
+        biased;
+        _ = origin.accept() => panic!("a rejected path reached the origin"),
+        () = checks => {}
+    }
+
+    let reply = async {
+        let (mut stream, _) = origin.accept().await.unwrap();
+        let head = crate::native_http1_test_utils::read_request_head(&mut stream).await;
+        assert!(head.starts_with(b"GET /logo.png "));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    };
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(request(router, "/logo.png", h2), reply).0
+    })
+    .await
+    .unwrap();
+    assert_eq!((status, body.as_str()), (200, "ok"));
+}
+
+#[tokio::test]
+async fn fallback_aliases_respect_ip_denial() {
+    for h2 in [false, true] {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut fallback = native_route_proxy_test_route();
+        fallback.path_exact = None;
+        fallback.fallback = true;
+        fallback.access.deny = vec!["127.0.0.1".into()];
+        let mut vhost = native_route_proxy_test_vhost();
+        vhost.routes.push(fallback);
+        check_fallback_aliases(vhost, &origin, h2, 403).await;
+    }
+}
+
+#[cfg(feature = "auth-request")]
+#[tokio::test]
+async fn fallback_aliases_respect_route_and_vhost_authentication() {
+    for h2 in [false, true] {
+        for explicit in [false, true] {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let auth = upstream_response(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            let mut vhost = native_route_proxy_test_vhost();
+            let mut proxy = fluxheim_config::ProxyConfig {
+                upstream: Some(origin.local_addr().unwrap().to_string()),
+                ..Default::default()
+            };
+            proxy.auth_request.enabled = true;
+            proxy.auth_request.url = Some(format!("http://{auth}/auth"));
+            if explicit {
+                vhost.routes.push(fluxheim_config::RouteConfig {
+                    path_exact: None,
+                    fallback: true,
+                    redirect: None,
+                    proxy: Some(proxy),
+                    ..native_route_proxy_test_route()
+                });
+            } else {
+                vhost.proxy = proxy;
+            }
+            check_fallback_aliases(vhost, &origin, h2, 401).await;
+        }
+    }
+}
+
 #[test]
 fn validates_references_in_rewrites_and_headers() {
     let pattern = format!("^/{}(?P<last>b)(?P<beyond>c)$", "(a)".repeat(14));

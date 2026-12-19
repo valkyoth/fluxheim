@@ -88,8 +88,7 @@ root = "site"
 
 
 def websocket_config(listen, origin, module, route, *, selected=True):
-    # The named-route case has a WebSocket fallback too. Its encoded target
-    # has a distinct raw route and must still satisfy decoded-path policy.
+    # An encoded target cannot switch between the named route and fallback.
     scope = 'route = "socket"' if route else ""
     phases = 'phases = ["access-decision"]' if selected else ""
     proxy = f"""upstreams = ["127.0.0.1:{origin}"]
@@ -148,7 +147,8 @@ def websocket(root, listen):
                     with socket.create_connection(("127.0.0.1", listen), timeout=5) as stream:
                         stream.sendall(websocket_request(target) + FRAME)
                         response = head(stream)
-                        assert response.startswith(b"HTTP/1.1 403 ") and ACCEPT not in response
+                        status = b"403" if target == targets[0] else b"400"
+                        assert response.startswith(b"HTTP/1.1 " + status + b" ") and ACCEPT not in response
         # The kernel still queues an unexpected connection if the gateway has
         # already closed its end. Check only after both gateways have exited.
         try:
@@ -166,6 +166,9 @@ def websocket(root, listen):
                     with socket.create_connection(("127.0.0.1", listen), timeout=5) as stream:
                         stream.sendall(websocket_request(target) + FRAME)
                         response = head(stream)
+                        if target != targets[0]:
+                            assert response.startswith(b"HTTP/1.1 400 ") and ACCEPT not in response
+                            continue
                         assert response.startswith(b"HTTP/1.1 101 ") and ACCEPT in response
                         assert exact(stream, 6) == b"\x81\x04pong"
                         assert events.get(timeout=5) == b"echo"

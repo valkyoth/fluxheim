@@ -52,14 +52,6 @@ impl NativeHttp1RouteProxy {
             })
     }
 
-    pub(crate) fn select_route(
-        &self,
-        method: &str,
-        path: &str,
-    ) -> Option<&NativeHttp1RouteProxyRoute> {
-        self.select_route_with_fallback(method, path, true)
-    }
-
     pub(crate) fn select_policy_routes(
         &self,
         method: &str,
@@ -67,20 +59,16 @@ impl NativeHttp1RouteProxy {
     ) -> Result<[Option<&NativeHttp1RouteProxyRoute>; 3], fluxheim_protocol::Http1ParseError> {
         let paths = fluxheim_protocol::HttpPolicyPaths::parse(path)?;
         let (wire, decoded, stripped) = paths.views();
-        let policy = |view| self.select_route_with_fallback(method, view, false);
-        let routes = [
-            self.select_route(method, wire),
-            decoded.and_then(policy),
-            stripped.and_then(policy),
-        ];
-        if routes[1..]
-            .iter()
-            .flatten()
-            .any(|alias| routes[0].is_none_or(|selected| !std::ptr::eq(selected, *alias)))
-        {
-            return Err(fluxheim_protocol::Http1ParseError::InvalidRequestTarget);
+        let selected = self.select_route(method, wire);
+        // A missing view is not the same as a view selecting the vhost fallback.
+        for alias in [decoded, stripped].into_iter().flatten() {
+            match (selected, self.select_route(method, alias)) {
+                (Some(route), Some(other)) if std::ptr::eq(route, other) => {}
+                (None, None) => {}
+                _ => return Err(fluxheim_protocol::Http1ParseError::InvalidRequestTarget),
+            }
         }
-        Ok(routes)
+        Ok([selected, decoded.and(selected), stripped.and(selected)])
     }
 
     #[cfg(feature = "wasm")]
@@ -97,11 +85,10 @@ impl NativeHttp1RouteProxy {
         })
     }
 
-    fn select_route_with_fallback(
+    pub(crate) fn select_route(
         &self,
         method: &str,
         path: &str,
-        include_fallback: bool,
     ) -> Option<&NativeHttp1RouteProxyRoute> {
         let mut fallback = None;
         let mut best_prefix = None;
@@ -127,7 +114,7 @@ impl NativeHttp1RouteProxy {
                 {
                     first_regex = Some(route);
                 }
-                NativeHttp1RouteMatcher::Fallback if include_fallback => fallback = Some(route),
+                NativeHttp1RouteMatcher::Fallback => fallback = Some(route),
                 _ => {}
             }
         }
