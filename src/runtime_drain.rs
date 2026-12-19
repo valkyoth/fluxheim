@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::time::Duration;
 
+type DrainError = Box<dyn Error + Send + Sync>;
+
 pub(super) struct NativeRuntimeTasks {
     proxy: Option<fluxheim_server::NativeHttp1ProxyRuntimeHandle>,
     admin: super::runtime_admin::NativeAdminListenerTasks,
@@ -23,23 +25,21 @@ impl NativeRuntimeTasks {
         }
     }
 
-    pub(super) async fn drain(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let result = tokio::time::timeout(timeout, self.join()).await;
-        match result {
-            Ok(result) => result?,
-            Err(_) => {
-                self.abort_all();
-                log::warn!(
-                    target: "fluxheim::native_runtime",
-                    "native runtime graceful drain timed out after {}s; remaining work aborted",
-                    timeout.as_secs()
-                );
-            }
+    pub(super) async fn drain(&mut self, timeout: Duration) -> Result<(), DrainError> {
+        // Keep observed failures even if the deadline cancels a later join.
+        let mut first_error = None;
+        if tokio::time::timeout(timeout, self.join(&mut first_error))
+            .await
+            .is_err()
+        {
+            self.abort_all();
+            log::warn!(
+                target: "fluxheim::native_runtime",
+                "native runtime graceful drain timed out after {}s; remaining work aborted",
+                timeout.as_secs()
+            );
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn abort_all(&mut self) {
@@ -54,18 +54,29 @@ impl NativeRuntimeTasks {
         self.watchdog.abort();
     }
 
-    async fn join(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+    async fn join(&mut self, first_error: &mut Option<DrainError>) {
         if let Some(proxy) = self.proxy.take() {
-            for result in proxy.join().await {
-                result?;
+            proxy
+                .join_each(|result| {
+                    if let Err(error) = result {
+                        first_error.get_or_insert_with(|| error.into());
+                    }
+                })
+                .await;
+        }
+        while let Some(result) = self.admin.join_next().await {
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
             }
         }
-        self.admin.join().await?;
         while let Some(handle) = self.background.pop() {
-            handle.join().await?;
+            if let Err(error) = handle.join().await {
+                first_error.get_or_insert_with(|| error.into());
+            }
         }
-        self.watchdog.wait().await?;
-        Ok(())
+        if let Err(error) = self.watchdog.wait().await {
+            first_error.get_or_insert_with(|| error.into());
+        }
     }
 }
 
@@ -119,6 +130,112 @@ mod tests {
             assert_eq!(result.is_err(), stalled);
             assert!(supervisor.critical_failure().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn listener_failure_does_not_skip_other_cleanup_or_get_lost_at_timeout() {
+        use fluxheim_runtime::{BackgroundTaskKind, BackgroundTaskSpawner, BackgroundTaskSpec};
+        for stalled in [false, true] {
+            let supervisor = fluxheim_runtime::NativeBackgroundSupervisor::new();
+            let mut admin = super::super::runtime_admin::NativeAdminListenerTasks::new();
+            let (failed, failure_ready) = tokio::sync::oneshot::channel();
+            admin.spawn(async move {
+                failed.send(()).unwrap();
+                Err(std::io::Error::other("first listener failed").into())
+            });
+            failure_ready.await.unwrap();
+            let (release, wait) = tokio::sync::oneshot::channel();
+            let (done, mut completed) = tokio::sync::oneshot::channel();
+            admin.spawn(async move {
+                wait.await.unwrap();
+                done.send(()).unwrap();
+                Err(std::io::Error::other("second listener failed").into())
+            });
+            let (finish, mut finished) = tokio::sync::oneshot::channel();
+            let mut shutdown = supervisor.shutdown_view();
+            let critical = supervisor.spawn_background(
+                BackgroundTaskSpec::new("reload", BackgroundTaskKind::CertificateReload)
+                    .critical(true),
+                async move {
+                    shutdown.wait_for_shutdown().await;
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    finish.send(()).unwrap();
+                },
+            );
+            let watchdog = supervisor.spawn_critical_watchdog([critical.try_into().unwrap()]);
+            let mut tasks = NativeRuntimeTasks::new(None, admin, Vec::new(), watchdog);
+            assert!(supervisor.shutdown());
+            let deadline = if stalled {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_secs(2)
+            };
+            let drain = tasks.drain(deadline);
+            tokio::pin!(drain);
+            assert!(futures::poll!(drain.as_mut()).is_pending());
+            release.send(()).unwrap();
+            let error = drain.await.unwrap_err();
+            assert!(error.to_string().contains("first listener failed"));
+            completed.try_recv().unwrap();
+            if stalled {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(2), finished)
+                        .await
+                        .unwrap()
+                        .is_err()
+                );
+            } else {
+                finished.try_recv().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_background_task_does_not_skip_critical_cleanup() {
+        use fluxheim_runtime::{BackgroundTaskKind, BackgroundTaskSpawner, BackgroundTaskSpec};
+        let supervisor = fluxheim_runtime::NativeBackgroundSupervisor::new();
+        let (held, dropped) = tokio::sync::oneshot::channel::<()>();
+        let cancelled = supervisor.spawn_background(
+            BackgroundTaskSpec::new("metrics", BackgroundTaskKind::CacheMetrics),
+            async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            },
+        );
+        cancelled.abort();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), dropped)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let (done, mut finished) = tokio::sync::oneshot::channel();
+        let critical = supervisor.spawn_background(
+            BackgroundTaskSpec::new("reload", BackgroundTaskKind::CertificateReload).critical(true),
+            async move {
+                wait.await.unwrap();
+                done.send(()).unwrap();
+            },
+        );
+        let watchdog = supervisor.spawn_critical_watchdog([critical.try_into().unwrap()]);
+        let admin = super::super::runtime_admin::NativeAdminListenerTasks::new();
+        let mut tasks = NativeRuntimeTasks::new(None, admin, vec![cancelled], watchdog);
+        assert!(supervisor.shutdown());
+        let drain = tasks.drain(Duration::from_secs(2));
+        tokio::pin!(drain);
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+        release.send(()).unwrap();
+        let error = drain.await.unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<tokio::task::JoinError>()
+                .unwrap()
+                .is_cancelled()
+        );
+        finished.try_recv().unwrap();
     }
 
     #[tokio::test]

@@ -170,7 +170,9 @@ the runtime requests immediate shutdown, even during startup or the grace
 period. A running gateway drains under the same timeout and exits with an
 error identifying the first failed task and its outcome.
 
-Cancelling a wait for critical workers does not stop them. The gateway
+If a listener or background task fails during drain, the gateway keeps the
+first observed drain error and gives the remaining tasks the rest of the
+original timeout. Cancelling a wait for critical workers does not stop them. The gateway
 explicitly aborts remaining work at the drain deadline. Once shutdown starts,
 normal returns and cancellation are expected. In builds that unwind, a critical
 worker panic still counts as a failure during cleanup. Release builds use

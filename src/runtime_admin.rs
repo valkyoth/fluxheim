@@ -132,15 +132,15 @@ impl NativeAdminListenerTasks {
         self.tasks.spawn(task);
     }
 
-    pub(super) async fn join(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+    pub(super) async fn join_next(&mut self) -> Option<Result<(), Box<dyn Error + Send + Sync>>> {
         while let Some(result) = self.tasks.join_next().await {
             match result {
-                Ok(result) => result?,
+                Ok(result) => return Some(result.map_err(Into::into)),
                 Err(error) if error.is_cancelled() => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Some(Err(error.into())),
             }
         }
-        Ok(())
+        None
     }
 
     pub(super) fn abort_all(&mut self) {

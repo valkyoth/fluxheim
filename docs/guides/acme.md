@@ -292,6 +292,10 @@ the gateway's Unix certificate-reload socket. The legacy `fluxheim acme-renew`
 also installs but does not request that socket. Installation and serving the
 new certificate are distinct steps; verify the certificate on a new connection.
 
+If the Unix reload socket is at its concurrency limit, the gateway closes
+the excess connection and pauses acceptance for 100 ms. Retry the reload
+after a short delay rather than issuing another certificate.
+
 The companion's reload command requires Unix sockets and is unavailable on
 Windows. For external Windows renewal use `--no-reload`, then the supported
 server lifecycle to load the new pair. Background renewal uses the in-process

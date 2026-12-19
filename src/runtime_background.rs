@@ -113,6 +113,10 @@ fn handle_certificate_reload_control_request(
     Ok(())
 }
 
+#[cfg(all(test, feature = "acme-client", unix))]
+#[path = "runtime_reload_accept_tests.rs"]
+mod reload_accept_tests;
+
 #[cfg(all(feature = "acme-client", unix))]
 pub(super) struct CertificateReloadControlBackgroundService {
     listener: std::os::unix::net::UnixListener,
@@ -140,7 +144,11 @@ impl crate::background::FluxBackgroundTask for CertificateReloadControlBackgroun
             match self.listener.accept() {
                 Ok((mut stream, _addr)) => {
                     let Ok(permit) = self.semaphore.clone().try_acquire_owned() else {
+                        drop(stream);
                         log::debug!("certificate reload control request dropped: concurrency cap");
+                        if shutdown.sleep_or_shutdown(retry_delay).await {
+                            break;
+                        }
                         continue;
                     };
                     let reloader = self.reloader.clone();
@@ -159,6 +167,8 @@ impl crate::background::FluxBackgroundTask for CertificateReloadControlBackgroun
                             log::warn!("certificate reload control request failed: {error}");
                         }
                     });
+                    // A nonblocking listener with a full backlog may never return WouldBlock.
+                    tokio::task::yield_now().await;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     if shutdown.sleep_or_shutdown(retry_delay).await {

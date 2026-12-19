@@ -20,20 +20,25 @@ impl NativeHttp1ProxyRuntimeHandle {
         }
     }
 
-    pub async fn join(mut self) -> Vec<Result<(), NativeHttp1Error>> {
-        let listeners = std::mem::take(&mut self.listeners);
-        let mut results = Vec::with_capacity(listeners.len());
-        for listener in listeners {
+    pub async fn join(self) -> Vec<Result<(), NativeHttp1Error>> {
+        let mut results = Vec::with_capacity(self.listeners.len());
+        self.join_each(|result| results.push(result)).await;
+        results
+    }
+
+    /// Report each joined listener before waiting on the next one so that
+    /// a drain timeout cannot discard a failure already observed.
+    pub async fn join_each(mut self, mut report: impl FnMut(Result<(), NativeHttp1Error>)) {
+        for listener in std::mem::take(&mut self.listeners) {
             match listener.join().await {
                 None => {}
-                Some(Ok(result)) => results.push(result),
+                Some(Ok(result)) => report(result),
                 Some(Err(error)) if error.is_cancelled() => {}
                 Some(Err(error)) => {
-                    results.push(Err(NativeHttp1Error::Io(io::Error::other(error))));
+                    report(Err(NativeHttp1Error::Io(io::Error::other(error))));
                 }
             }
         }
-        results
     }
 }
 
@@ -63,5 +68,39 @@ impl Drop for NativeHttp1ProxyRuntimeHandle {
                 handle.abort();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reports_failure_before_a_later_listener_stalls() {
+        let (done, ready) = tokio::sync::oneshot::channel();
+        let failed = tokio::spawn(async move {
+            done.send(()).unwrap();
+            Err(io::Error::other("listener failure").into())
+        });
+        ready.await.unwrap();
+        let stalled = tokio::spawn(std::future::pending());
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let runtime = NativeHttp1ProxyRuntimeHandle {
+            listeners: [failed, stalled]
+                .into_iter()
+                .map(|handle| NativeHttp1ProxyListenerHandle {
+                    local_addr: addr,
+                    handle: Some(handle),
+                })
+                .collect(),
+        };
+        let mut errors = Vec::new();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            runtime.join_each(|result| errors.push(result.unwrap_err().to_string())),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(errors, ["HTTP/1 IO error: listener failure"]);
     }
 }
