@@ -109,10 +109,8 @@ async fn check_activation() {
     // No renewal outcome or in-process notification reaches this resolver.
     std::fs::write(&generation, [b'a'; 32]).unwrap();
     let supervisor = fluxheim_runtime::NativeBackgroundSupervisor::new();
-    let task = supervisor.spawn_service(fluxheim_runtime::background_service(
-        "ACME activation",
-        monitor.clone(),
-    ));
+    let task = supervisor.spawn_service(monitor.service());
+    assert!(task.is_critical());
     loop {
         let (connection, _) = handshake().await;
         if &connection.get_ref().1.peer_certificates().unwrap()[0] == next.cert.der() {
@@ -122,6 +120,7 @@ async fn check_activation() {
     }
     assert!(supervisor.shutdown());
     task.join().await.unwrap();
+    assert!(supervisor.critical_failure().is_none());
     assert!(!monitor.reconcile().await.unwrap());
     assert_eq!(
         &handshake().await.0.get_ref().1.peer_certificates().unwrap()[0],

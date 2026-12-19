@@ -354,8 +354,7 @@ async fn run_native_runtime_async(
         runtime_background::ActivationMonitor::new(&config, native_certificate_reloader);
     #[cfg(feature = "acme-client")]
     if let Some(monitor) = &activation {
-        let service = fluxheim_runtime::background_service("ACME activation", monitor.clone());
-        background_handles.push(background_readiness.spawn(&supervisor, service));
+        background_handles.push(background_readiness.spawn(&supervisor, monitor.service()));
     }
 
     #[cfg(all(feature = "acme-client", unix))]

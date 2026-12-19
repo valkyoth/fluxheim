@@ -432,38 +432,144 @@ async fn service_panic_signals_shutdown_even_behind_waiting_task() {
 }
 
 #[tokio::test]
-async fn cancelling_collector_stops_current_and_remaining_tasks() {
-    for graceful in [false, true] {
+async fn cancelling_collector_does_not_interrupt_workers_or_cleanup() {
+    for cancel in ["drop", "abort", "timeout"] {
         let supervisor = NativeBackgroundSupervisor::new();
-        let (tx, mut rx) = mpsc::channel::<()>(1);
+        let (done, mut completed) = mpsc::channel(2);
+        let (release, _) = watch::channel(false);
         let tasks = ["first", "second"].map(|name| {
-            let owned = tx.clone();
+            let done = done.clone();
+            let mut shutdown = supervisor.shutdown_view();
+            let mut release = release.subscribe();
             supervisor
                 .spawn_background(critical_spec(name), async move {
-                    let _owned = owned;
-                    std::future::pending::<()>().await;
+                    shutdown.wait_for_shutdown().await;
+                    release.wait_for(|ready| *ready).await.unwrap();
+                    done.send(name).await.unwrap();
                 })
                 .try_into()
                 .unwrap()
         });
-        drop(tx);
+        drop(done);
         let watchdog = supervisor.spawn_critical_watchdog(tasks);
-        tokio::task::yield_now().await;
-        if graceful {
-            assert!(supervisor.shutdown());
-            watchdog.abort();
-            assert!(watchdog.join().await.unwrap_err().is_cancelled());
-        } else {
-            drop(watchdog);
+        match cancel {
+            "drop" => drop(watchdog),
+            "abort" => {
+                watchdog.abort();
+                assert!(watchdog.join().await.unwrap_err().is_cancelled());
+            }
+            _ => {
+                assert!(supervisor.shutdown());
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), watchdog.join())
+                        .await
+                        .is_err()
+                );
+            }
         }
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        if cancel != "timeout" {
+            tokio::task::yield_now().await;
+            assert!(supervisor.shutdown());
+        }
+        release.send_replace(true);
+        let mut names = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(name) = completed.recv().await {
+                names.push(name);
+            }
+        })
+        .await
+        .unwrap();
+        names.sort_unstable();
+        assert_eq!(names, ["first", "second"], "{cancel}");
+        assert!(supervisor.critical_failure().is_none());
+    }
+}
+
+#[tokio::test]
+async fn detached_worker_still_signals_unexpected_exit() {
+    let supervisor = NativeBackgroundSupervisor::new();
+    let (release, wait) = oneshot::channel();
+    let task = supervisor.spawn_background(critical_spec("detached"), async move {
+        wait.await.unwrap();
+    });
+    drop(supervisor.spawn_critical_watchdog([task.try_into().unwrap()]));
+    release.send(()).unwrap();
+    assert!(
+        supervisor
+            .shutdown_view()
+            .sleep_or_shutdown(Duration::from_secs(2))
+            .await
+    );
+    assert_eq!(
+        supervisor.critical_failure().unwrap().outcome,
+        CriticalTaskOutcome::Returned
+    );
+}
+
+#[tokio::test]
+async fn explicit_abort_reaches_all_workers_after_cancelled_wait() {
+    let supervisor = NativeBackgroundSupervisor::new();
+    let (tx, mut rx) = mpsc::channel::<()>(1);
+    let tasks = ["first", "second"].map(|name| {
+        let owned = tx.clone();
+        supervisor
+            .spawn_background(critical_spec(name), async move {
+                let _owned = owned;
+                std::future::pending::<()>().await;
+            })
+            .try_into()
+            .unwrap()
+    });
+    drop(tx);
+    let mut watchdog = supervisor.spawn_critical_watchdog(tasks);
+    assert!(supervisor.shutdown());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), watchdog.wait())
+            .await
+            .is_err()
+    );
+    watchdog.abort_collected_tasks();
+    tokio::time::timeout(Duration::from_secs(2), watchdog.join())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rx.recv().await, None);
+    assert!(supervisor.critical_failure().is_none());
+}
+
+#[tokio::test]
+async fn cleanup_panic_is_fatal_without_overwriting_earlier_failure() {
+    for earlier_failure in [false, true] {
+        let supervisor = NativeBackgroundSupervisor::new();
+        let mut shutdown = supervisor.shutdown_view();
+        let cleanup = supervisor.spawn_background(critical_spec("cleanup"), async move {
+            shutdown.wait_for_shutdown().await;
+            panic!("test cleanup failure");
+        });
+        let watchdog = supervisor.spawn_critical_watchdog([cleanup.try_into().unwrap()]);
+        if earlier_failure {
+            supervisor
+                .spawn_background(critical_spec("first"), async {})
+                .join()
                 .await
-                .unwrap(),
-            None
+                .unwrap();
+        } else {
+            assert!(supervisor.shutdown());
+        }
+        watchdog.join().await.unwrap();
+        assert_eq!(
+            supervisor.shutdown_state().reason(),
+            Some(ShutdownReason::Fatal)
         );
-        assert!(supervisor.shutdown_view().is_shutdown());
-        assert_eq!(supervisor.critical_failure().is_none(), graceful);
+        let failure = supervisor.critical_failure().unwrap();
+        if earlier_failure {
+            assert_eq!(failure.name, "first");
+            assert_eq!(failure.outcome, CriticalTaskOutcome::Returned);
+        } else {
+            assert_eq!(failure.name, "cleanup");
+            assert_eq!(failure.outcome, CriticalTaskOutcome::Panicked);
+        }
     }
 }
 

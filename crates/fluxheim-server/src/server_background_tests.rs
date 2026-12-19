@@ -77,22 +77,47 @@ fn server_plan_from_config_collects_background_task_inventory() {
                 "OTLP metrics export",
                 false,
             ),
-            (BackgroundTaskKind::AcmeRenewal, "ACME renewal", false),
+            (BackgroundTaskKind::AcmeRenewal, "ACME renewal", true),
             (
                 BackgroundTaskKind::CertificateReload,
                 "Certificate reload control socket",
-                false,
+                true,
             ),
             (
                 BackgroundTaskKind::RuntimeWatchdog,
                 "Fluxheim Self-Healing Watchdog",
-                false,
+                true,
             ),
         ]
     );
     assert!(launch_plan.to_tsv().contains(
         "native-runtime-launch-background-task\tMetricsExport\tOTLP metrics export\tfalse\n"
     ));
+}
+
+#[test]
+fn critical_tasks_follow_configured_services() {
+    let mut config = Config::default();
+    config.tls.acme.enabled = true;
+    config.tls.acme.automation = fluxheim_config::AcmeAutomationMode::External;
+    config.admin.enabled = true;
+    let critical = |config: &Config| {
+        ServerPlan::from_config(config)
+            .unwrap()
+            .background_tasks()
+            .iter()
+            .filter(|task| task.is_critical())
+            .map(|task| task.kind())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(critical(&config), [BackgroundTaskKind::CertificateReload]);
+    config.tls.acme.renewal.reload_after_renewal = false;
+    assert!(critical(&config).is_empty());
+    config.tls.acme.automation = fluxheim_config::AcmeAutomationMode::Background;
+    assert_eq!(critical(&config), [BackgroundTaskKind::AcmeRenewal]);
+    config.tls.acme.renewal.enabled = false;
+    config.admin.self_healing.enabled = true;
+    assert_eq!(critical(&config), [BackgroundTaskKind::RuntimeWatchdog]);
 }
 
 #[test]

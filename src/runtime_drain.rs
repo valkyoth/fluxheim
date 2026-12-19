@@ -5,7 +5,7 @@ pub(super) struct NativeRuntimeTasks {
     proxy: Option<fluxheim_server::NativeHttp1ProxyRuntimeHandle>,
     admin: super::runtime_admin::NativeAdminListenerTasks,
     background: Vec<fluxheim_runtime::NativeBackgroundJoinHandle>,
-    watchdog: Option<fluxheim_runtime::NativeBackgroundJoinHandle>,
+    watchdog: fluxheim_runtime::NativeBackgroundJoinHandle,
 }
 
 impl NativeRuntimeTasks {
@@ -19,7 +19,7 @@ impl NativeRuntimeTasks {
             proxy,
             admin,
             background,
-            watchdog: Some(watchdog),
+            watchdog,
         }
     }
 
@@ -50,9 +50,8 @@ impl NativeRuntimeTasks {
         for handle in &self.background {
             handle.abort();
         }
-        if let Some(watchdog) = &self.watchdog {
-            watchdog.abort();
-        }
+        self.watchdog.abort_collected_tasks();
+        self.watchdog.abort();
     }
 
     async fn join(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -65,9 +64,7 @@ impl NativeRuntimeTasks {
         while let Some(handle) = self.background.pop() {
             handle.join().await?;
         }
-        if let Some(watchdog) = self.watchdog.take() {
-            watchdog.join().await?;
-        }
+        self.watchdog.wait().await?;
         Ok(())
     }
 }

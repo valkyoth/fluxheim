@@ -161,12 +161,20 @@ The shutdown sequence is:
    keep-alive, HTTP/2 and WebSocket sessions can keep this phase busy.
 5. Abort remaining tracked work at timeout, then perform remaining teardown.
 
-This grace period applies to an ordinary stop. If a background task marked
-critical returns, panics or is cancelled unexpectedly, the runtime requests
-shutdown immediately, even during startup or the grace period. A running
-gateway drains under the same timeout, then exits with an error identifying
-the first failed task and its outcome. Tasks finishing after shutdown was
-requested do not turn an ordinary stop into a failure.
+The grace period applies to an ordinary stop. When enabled, the background
+ACME renewal worker, certificate activation monitor, certificate reload
+control socket and admin self-healing watchdog are critical. An individual
+renewal, reload or rollback error does not stop the gateway: the worker
+continues its loop. If the worker itself returns or is cancelled unexpectedly,
+the runtime requests immediate shutdown, even during startup or the grace
+period. A running gateway drains under the same timeout and exits with an
+error identifying the first failed task and its outcome.
+
+Cancelling a wait for critical workers does not stop them. The gateway
+explicitly aborts remaining work at the drain deadline. Once shutdown starts,
+normal returns and cancellation are expected. In builds that unwind, a critical
+worker panic still counts as a failure during cleanup. Release builds use
+`panic = "abort"` and terminate immediately on panic without a graceful drain.
 
 A drain timeout is logged as a warning but can still produce exit status zero.
 Zero is not proof that every request finished. Clients need ordinary timeout,

@@ -1,12 +1,10 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock, Weak};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShutdownReason {
@@ -113,6 +111,7 @@ pub struct NativeBackgroundJoinHandle {
     kind: Option<BackgroundTaskKind>,
     critical: bool,
     handle: Option<JoinHandle<()>>,
+    collected_tasks: Box<[AbortHandle]>,
 }
 
 /// An ownership-checked handle accepted by the critical-task watchdog.
@@ -163,11 +162,26 @@ impl NativeBackgroundJoinHandle {
         }
     }
 
-    pub async fn join(mut self) -> Result<(), tokio::task::JoinError> {
-        let Some(handle) = self.handle.take() else {
+    /// Explicitly stop a watchdog's workers after the graceful drain deadline.
+    /// Aborting the collector itself only stops observation.
+    pub fn abort_collected_tasks(&self) {
+        for task in &self.collected_tasks {
+            task.abort();
+        }
+    }
+
+    /// Wait without giving up ownership or abort authority if the wait is cancelled.
+    pub async fn wait(&mut self) -> Result<(), tokio::task::JoinError> {
+        let Some(handle) = &mut self.handle else {
             return Ok(());
         };
-        AbortOnCancelJoin::new(handle).await
+        let result = handle.await;
+        self.handle.take();
+        result
+    }
+
+    pub async fn join(mut self) -> Result<(), tokio::task::JoinError> {
+        self.wait().await
     }
 }
 
@@ -179,39 +193,8 @@ impl Drop for NativeBackgroundJoinHandle {
     }
 }
 
-struct AbortOnCancelJoin {
-    handle: Option<JoinHandle<()>>,
-}
-
-impl AbortOnCancelJoin {
-    fn new(handle: JoinHandle<()>) -> Self {
-        Self {
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Future for AbortOnCancelJoin {
-    type Output = Result<(), tokio::task::JoinError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Poll::Ready(Ok(()));
-        };
-        let result = std::task::ready!(Pin::new(handle).poll(cx));
-        self.handle.take();
-        Poll::Ready(result)
-    }
-}
-
-impl Drop for AbortOnCancelJoin {
-    fn drop(&mut self) {
-        if let Some(handle) = &self.handle {
-            handle.abort();
-        }
-    }
-}
-
+/// Supervisor state can be created outside Tokio. Call the spawn methods
+/// inside an entered Tokio runtime, as required by `tokio::spawn`.
 #[derive(Clone)]
 pub struct NativeBackgroundSupervisor {
     inner: Arc<NativeBackgroundSupervisorInner>,
@@ -248,10 +231,11 @@ impl Drop for CriticalExitGuard {
         };
         // Serialize the first failure with explicit shutdown, before waking waiters.
         inner.shutdown_tx.send_if_modified(|requested| {
-            if *requested {
+            let panicked = std::thread::panicking();
+            if *requested && !panicked {
                 return false;
             }
-            let outcome = if std::thread::panicking() {
+            let outcome = if panicked {
                 CriticalTaskOutcome::Panicked
             } else if self.returned {
                 CriticalTaskOutcome::Returned
@@ -262,8 +246,7 @@ impl Drop for CriticalExitGuard {
                 name: std::mem::take(&mut self.name),
                 outcome,
             });
-            *requested = true;
-            true
+            !std::mem::replace(requested, true)
         });
     }
 }
@@ -294,7 +277,7 @@ impl NativeBackgroundSupervisor {
         FluxShutdown::new(self.inner.shutdown_tx.subscribe())
     }
 
-    /// The first unexpected critical exit. Exits during graceful shutdown are normal.
+    /// The first unexpected critical exit. During shutdown only panics are failures.
     pub fn critical_failure(&self) -> Option<&CriticalTaskExit> {
         self.inner.critical_failure.get()
     }
@@ -326,6 +309,7 @@ impl NativeBackgroundSupervisor {
             kind,
             critical,
             handle: Some(handle),
+            collected_tasks: Box::default(),
         }
     }
 
@@ -356,16 +340,24 @@ impl NativeBackgroundSupervisor {
 
     /// Collect already-supervised critical tasks for a graceful drain.
     ///
-    /// Dropping or aborting the collector aborts all remaining tasks. Each
-    /// task signals its spawning supervisor independently of join order.
+    /// Dropping or aborting the collector detaches the workers. Each task
+    /// signals its spawning supervisor independently of join order. Check
+    /// `critical_failure` after draining for the first failure, including a
+    /// cleanup panic. Use `wait` to retain explicit abort authority on timeout.
     pub fn spawn_critical_watchdog<I>(&self, handles: I) -> NativeBackgroundJoinHandle
     where
         I: IntoIterator<Item = CriticalBackgroundJoinHandle>,
     {
-        let tasks = handles.into_iter().collect::<Vec<_>>();
+        // Transfer only Tokio's detach-on-drop handles, even before the
+        // collector's first poll. Ordinary service handles still abort on drop.
+        let tasks: Vec<_> = handles
+            .into_iter()
+            .filter_map(|CriticalBackgroundJoinHandle(mut task)| task.handle.take())
+            .collect();
+        let collected_tasks = tasks.iter().map(JoinHandle::abort_handle).collect();
         let handle = tokio::spawn(async move {
-            for CriticalBackgroundJoinHandle(task) in tasks {
-                let _ = task.join().await;
+            for task in tasks {
+                let _ = task.await;
             }
         });
 
@@ -374,6 +366,7 @@ impl NativeBackgroundSupervisor {
             kind: Some(BackgroundTaskKind::RuntimeWatchdog),
             critical: false,
             handle: Some(handle),
+            collected_tasks,
         }
     }
 }

@@ -17,6 +17,15 @@ pub(in crate::runtime) struct ActivationMonitor {
 }
 
 impl ActivationMonitor {
+    pub(in crate::runtime) fn service(&self) -> fluxheim_runtime::FluxBackgroundService<Self> {
+        let spec = fluxheim_runtime::BackgroundTaskSpec::new(
+            "ACME activation",
+            fluxheim_runtime::BackgroundTaskKind::CertificateReload,
+        )
+        .critical(true);
+        fluxheim_runtime::FluxBackgroundService::from_spec(spec, self.clone())
+    }
+
     pub(in crate::runtime) fn new(
         config: &crate::config::Config,
         reloader: Option<DownstreamCertificateReloader>,

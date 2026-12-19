@@ -87,6 +87,8 @@ pub enum RuntimeDecisionReason {
     UnsafePath,
 }
 
+/// Caller-supplied diagnostic metadata, not an authorization capability.
+/// Never accept a proof in place of evaluating the applicable policy.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PolicyProof {
     decision: RuntimeDecision,

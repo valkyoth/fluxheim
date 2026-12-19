@@ -34,22 +34,27 @@ pub(crate) fn background_task_specs_from_config(config: &Config) -> Vec<Backgrou
         && config.tls.acme.automation == AcmeAutomationMode::Background
         && config.tls.acme.renewal.enabled
     {
-        tasks.push(BackgroundTaskSpec::new(
-            "ACME renewal",
-            BackgroundTaskKind::AcmeRenewal,
-        ));
+        tasks.push(
+            BackgroundTaskSpec::new("ACME renewal", BackgroundTaskKind::AcmeRenewal).critical(true),
+        );
     }
     if config.tls.acme.enabled && config.tls.acme.renewal.reload_after_renewal {
-        tasks.push(BackgroundTaskSpec::new(
-            "Certificate reload control socket",
-            BackgroundTaskKind::CertificateReload,
-        ));
+        tasks.push(
+            BackgroundTaskSpec::new(
+                "Certificate reload control socket",
+                BackgroundTaskKind::CertificateReload,
+            )
+            .critical(true),
+        );
     }
     if config.admin.enabled && config.admin.self_healing.enabled {
-        tasks.push(BackgroundTaskSpec::new(
-            "Fluxheim Self-Healing Watchdog",
-            BackgroundTaskKind::RuntimeWatchdog,
-        ));
+        tasks.push(
+            BackgroundTaskSpec::new(
+                "Fluxheim Self-Healing Watchdog",
+                BackgroundTaskKind::RuntimeWatchdog,
+            )
+            .critical(true),
+        );
     }
 
     tasks
