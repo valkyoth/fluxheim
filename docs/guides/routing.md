@@ -132,6 +132,9 @@ returns 400 before proxying, including on WebSocket upgrades. For example,
 reach a protected fallback. Canonical `/admin/users`, `/account`, and asset
 paths remain available. Send the canonical path instead; sites relying on
 cross-route aliases must update those links.
+Path matching is case-sensitive and does not trim a decoded trailing space.
+If an upstream treats `/Admin` or `/admin%20` as `/admin`, put authentication
+or a deny rule on the fallback and open only known public routes.
 Fluxheim rejects segments made entirely of parameters, such as `/a/;x/b`,
 with 400. A semicolon in the query has no effect on route selection.
 

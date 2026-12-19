@@ -22,6 +22,7 @@ async fn check_fallback_aliases(
     h2: bool,
     expected: u16,
 ) {
+    let capture = fluxheim_observability::event_test_support::Capture::start();
     let mut assets = regex_route(r"^/.*\.(css|js|png)$", origin.local_addr().unwrap());
     assets.name = "assets".into();
     assets.proxy.as_mut().unwrap().websocket = true;
@@ -72,6 +73,7 @@ async fn check_fallback_aliases(
         _ = origin.accept() => panic!("a rejected path reached the origin"),
         () = checks => {}
     }
+    capture.assert_reason("path_rejected", if h2 { 3 } else { 4 });
 
     let reply = async {
         let (mut stream, _) = origin.accept().await.unwrap();

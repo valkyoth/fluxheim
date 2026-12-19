@@ -56,6 +56,9 @@ impl NativeHttp1RouteProxy {
             let is_preflight = preflight_method.is_some();
             let route_method = preflight_method.unwrap_or(&request.method);
             let Ok(routes @ [selected_route, decoded, stripped]) = self.select_policy_routes(route_method, &path) else {
+                fluxheim_observability::operational::security(
+                    fluxheim_observability::event::SecurityReason::PathRejected,
+                );
                 return NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection();
             };
             access_log::selection(&self.metrics_vhost, selected_route, &path);
@@ -557,6 +560,9 @@ impl NativeHttp1RouteProxy {
         let Ok(routes @ [selected_route, decoded, stripped]) =
             self.select_policy_routes(&request.method, &path)
         else {
+            fluxheim_observability::operational::security(
+                fluxheim_observability::event::SecurityReason::PathRejected,
+            );
             return write_takeover_rejection(
                 &Default::default(),
                 &mut stream,
