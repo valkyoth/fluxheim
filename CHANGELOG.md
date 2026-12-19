@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Reject path aliases that select a different explicit route with 400 before
+  proxying or WebSocket takeover. This prevents route-specific authentication,
+  header policy and body-limit bypasses; update links that relied on ambiguous
+  encoded or semicolon-parameter paths. See [routing](docs/guides/routing.md).
 - Route access and admission checks now include paths without semicolon
   parameters. Absolute request URLs without a path preserve their query.
   HTTP/1 rejects upstream responses with conflicting framing headers or

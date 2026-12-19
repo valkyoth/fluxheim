@@ -8,7 +8,7 @@ use crate::{
 use tokio::time::timeout;
 
 const SWITCH: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
-const PATH: &str = "/ws/%65cho";
+const PATH: &str = "/ws/other";
 
 fn router(origin: &TcpListener, deadline: Duration) -> NativeHttp1RouteProxy {
     let proxy = NativeHttp1Proxy::new(
@@ -39,11 +39,7 @@ fn upgrade() -> crate::NativeHttp1Request {
 }
 
 async fn scopes(router: &NativeHttp1RouteProxy, held: bool) {
-    for scope in [
-        &router.concurrency,
-        &router.routes[0].concurrency,
-        &router.routes[1].concurrency,
-    ] {
+    for scope in [&router.concurrency, &router.routes[0].concurrency] {
         if held {
             assert_eq!(scope.acquire().await.unwrap_err(), 503);
         } else {
@@ -53,7 +49,7 @@ async fn scopes(router: &NativeHttp1RouteProxy, held: bool) {
 }
 
 #[tokio::test]
-async fn parameter_views_share_admission_and_enforce_the_stripped_upgrade_route() {
+async fn parameter_views_share_admission_and_reject_cross_route_upgrades() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut router = router(&origin, Duration::from_secs(3));
     let views = router
@@ -70,7 +66,7 @@ async fn parameter_views_share_admission_and_enforce_the_stripped_upgrade_route(
     assert_eq!(permits.len(), 1);
     drop(permits);
 
-    router.routes[1].rate_limit = NativeRateLimit::from_config(&fluxheim_config::RateLimitConfig {
+    router.routes[0].rate_limit = NativeRateLimit::from_config(&fluxheim_config::RateLimitConfig {
         enabled: true,
         reject_indeterminate: true,
         requests_per_second: 1,
@@ -86,14 +82,14 @@ async fn parameter_views_share_admission_and_enforce_the_stripped_upgrade_route(
     assert!(
         read_request_head(&mut client)
             .await
-            .starts_with(b"HTTP/1.1 429 ")
+            .starts_with(b"HTTP/1.1 400 ")
     );
     scopes(&router, false).await;
 }
 
 #[tokio::test]
-async fn takeover_checks_rate_for_both_selected_and_decoded_routes() {
-    for index in 0..2 {
+async fn takeover_checks_rate_for_selected_route() {
+    for index in 0..1 {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut router = router(&origin, Duration::from_secs(3));
         router.routes[index].rate_limit =
@@ -170,7 +166,7 @@ async fn admission_released_when_handshake_or_relay_is_cancelled_fails_or_times_
 
 #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
 #[tokio::test]
-async fn tls_websocket_owns_both_distinct_routes_and_deduplicates_an_identical_route() {
+async fn tls_websocket_owns_selected_route_and_deduplicates_identical_views() {
     timeout(Duration::from_secs(12), async {
         let key = rcgen::KeyPair::generate().unwrap();
         let leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap()
@@ -194,7 +190,7 @@ async fn tls_websocket_owns_both_distinct_routes_and_deduplicates_an_identical_r
             assert!(read_request_head(&mut stream).await.starts_with(b"HTTP/1.1 101 "));
             assert!(router.concurrency.acquire().await.is_err());
             assert!(router.routes[0].concurrency.acquire().await.is_err());
-            assert_eq!(router.routes[1].concurrency.acquire().await.is_err(), path == PATH);
+            free(&router.routes[1].concurrency).await;
             stream.write_all(b"live").await.unwrap();
             let mut payload = [0; 4];
             server.read_exact(&mut payload).await.unwrap();
@@ -214,7 +210,7 @@ async fn graceful_shutdown_drains_a_charged_tunnel_before_returning_capacity() {
         let router = router(&origin, Duration::from_secs(10));
         let (addr, stop, task) = route_proxy_listener_with_shutdown(router.clone()).await;
         let mut client = TcpStream::connect(addr).await.unwrap();
-        client.write_all(b"GET /ws/%65cho HTTP/1.1\r\nHost: route.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").await.unwrap();
+        client.write_all(b"GET /ws/other HTTP/1.1\r\nHost: route.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").await.unwrap();
         let (mut server, _) = origin.accept().await.unwrap();
         assert!(read_request_head(&mut server).await.starts_with(b"GET "));
         server.write_all(SWITCH).await.unwrap();
@@ -256,10 +252,7 @@ async fn cancelling_queue_and_delay_returns_admission_but_preserves_reserved_rat
         let mut waiting = router.handle_connection_takeover(upgrade(), vec![], Box::new(gateway));
         assert!(waiting.as_mut().poll(&mut context).is_pending());
         assert_eq!(router.concurrency.acquire().await.unwrap_err(), 503);
-        assert_eq!(
-            router.routes[1].concurrency.acquire().await.unwrap_err(),
-            503
-        );
+        free(&router.routes[1].concurrency).await;
         assert_eq!(
             router.routes[0].concurrency.acquire().await.unwrap_err(),
             503

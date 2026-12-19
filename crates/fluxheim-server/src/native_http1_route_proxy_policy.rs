@@ -68,11 +68,19 @@ impl NativeHttp1RouteProxy {
         let paths = fluxheim_protocol::HttpPolicyPaths::parse(path)?;
         let (wire, decoded, stripped) = paths.views();
         let policy = |view| self.select_route_with_fallback(method, view, false);
-        Ok([
+        let routes = [
             self.select_route(method, wire),
             decoded.and_then(policy),
             stripped.and_then(policy),
-        ])
+        ];
+        if routes[1..]
+            .iter()
+            .flatten()
+            .any(|alias| routes[0].is_none_or(|selected| !std::ptr::eq(selected, *alias)))
+        {
+            return Err(fluxheim_protocol::Http1ParseError::InvalidRequestTarget);
+        }
+        Ok(routes)
     }
 
     #[cfg(feature = "wasm")]

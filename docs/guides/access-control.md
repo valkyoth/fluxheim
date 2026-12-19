@@ -286,8 +286,9 @@ before ACL evaluation; TLS verification failures do not produce an HTTP status.
 
 With metrics enabled outside privacy mode, `fluxheim_edge_policy_events_total`
 counts one `access` decision (`allow` or `deny`) per enabled policy evaluated,
-not per matching rule. Checks cover the vhost, selected route and distinct
-[decoded and parameter-free routes](routing.md). They stop at the first
+not per matching rule. If an alternate [decoded or parameter-free path](routing.md)
+selects a different explicit route, Fluxheim returns 400 before ACL evaluation.
+Otherwise checks cover the vhost and selected route, stopping at the first
 denial, including on WebSocket upgrades. A failed TLS handshake
 does not reach HTTP ACL evaluation. These counters are not an audit trail.
 

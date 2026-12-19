@@ -115,13 +115,17 @@ async fn check_upgrade(
                 let mut stream = TcpStream::connect(addr).await.unwrap();
                 stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: route.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).await.unwrap();
                 let head = read_head(&mut stream).await;
-                assert!(
-                    head.starts_with(&format!("HTTP/1.1 {expected_upgrade} ")),
-                    "{head}"
-                );
+                let expected = if index == 1 && route_scope {
+                    400
+                } else {
+                    expected_upgrade
+                };
+                assert!(head.starts_with(&format!("HTTP/1.1 {expected} ")), "{head}");
                 assert_eq!(
                     calls.load(Ordering::SeqCst),
-                    before + (index + 1) * usize::from(expected_upgrade == 101)
+                    before
+                        + usize::from(expected_upgrade == 101)
+                        + usize::from(index == 1 && expected == 101)
                 );
                 drop(stream);
             }

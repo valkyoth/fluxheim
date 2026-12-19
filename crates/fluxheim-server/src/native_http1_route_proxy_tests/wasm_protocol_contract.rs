@@ -43,7 +43,10 @@ async fn check_decoded_route_policy(h2: bool) {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     for path in ["/%72oute", "/%72%6fute", "/priv%61te"] {
-        assert_eq!(request(Arc::clone(&router), path, h2).await.0, 403);
+        assert_eq!(
+            request(Arc::clone(&router), path, h2).await.0,
+            if path == "/priv%61te" { 403 } else { 400 }
+        );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
@@ -52,7 +55,7 @@ async fn check_decoded_route_policy(h2: bool) {
     let router = Arc::new(
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap(),
     );
-    assert_eq!(request(router, "/%72oute", h2).await.0, 403);
+    assert_eq!(request(router, "/%72oute", h2).await.0, 400);
 
     // Native ACLs intersect both route policies and remain an effective control.
     config.wasm.attachments[0].route = Some("protected".into());
@@ -60,7 +63,7 @@ async fn check_decoded_route_policy(h2: bool) {
     let router = Arc::new(
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap(),
     );
-    assert_eq!(request(router, "/%72oute", h2).await.0, 403);
+    assert_eq!(request(router, "/%72oute", h2).await.0, 400);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     config.vhosts[0].routes[1].access.deny.clear();
     config.wasm.attachments.clear();
@@ -68,24 +71,24 @@ async fn check_decoded_route_policy(h2: bool) {
         NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap(),
     );
     let (status, body) = request(router, "/%72oute", h2).await;
-    assert_eq!((status, body.as_str()), (200, "protected-origin"));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!((status, body.as_str()), (400, "bad request\n"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
 }
 
 #[tokio::test]
-async fn wasm_access_checks_both_routes_over_http1() {
+async fn wasm_access_rejects_cross_route_alias_over_http1() {
     check_decoded_route_policy(false).await;
 }
 
 #[tokio::test]
-async fn wasm_access_checks_both_routes_over_http2() {
+async fn wasm_access_rejects_cross_route_alias_over_http2() {
     check_decoded_route_policy(true).await;
 }
 
 #[tokio::test]
-async fn wasm_access_keeps_initial_decoded_and_selected_route_policies() {
+async fn wasm_routing_cannot_override_cross_route_alias_rejection() {
     use fluxheim_config::WasmPluginPhase;
     for (branch, result) in [("canary", 1), ("mirror", 3)] {
         let mut fixture = WasmRouteFixture::new(&[
@@ -124,7 +127,7 @@ async fn wasm_access_keeps_initial_decoded_and_selected_route_policies() {
                     )
                     .unwrap(),
                 );
-                assert_eq!(request(router, "/%72oute", h2).await.0, 403, "{scope:?}");
+                assert_eq!(request(router, "/%72oute", h2).await.0, 400, "{scope:?}");
             }
         }
         assert!(
@@ -137,7 +140,7 @@ async fn wasm_access_keeps_initial_decoded_and_selected_route_policies() {
 
 #[cfg(feature = "php-fpm")]
 #[tokio::test]
-async fn wasm_access_precedes_fastcgi_for_both_dispatch_and_decoded_route() {
+async fn cross_route_alias_rejected_before_fastcgi() {
     let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("index.php"), b"<?php echo 'test';").unwrap();
@@ -172,8 +175,8 @@ async fn wasm_access_precedes_fastcgi_for_both_dispatch_and_decoded_route() {
         );
         for h2 in [false, true] {
             let (status, body) = request(router.clone(), "/%69ndex.php", h2).await;
-            assert_eq!(status, 403, "{scope}");
-            assert_eq!(body, "wasm access denied\n");
+            assert_eq!(status, 400, "{scope}");
+            assert_eq!(body, "bad request\n");
         }
     }
     assert!(
@@ -184,7 +187,7 @@ async fn wasm_access_precedes_fastcgi_for_both_dispatch_and_decoded_route() {
 }
 
 #[tokio::test]
-async fn wasm_access_checks_both_routes_before_websocket_takeover() {
+async fn cross_route_alias_rejected_before_websocket_takeover() {
     let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = origin.local_addr().unwrap();
@@ -211,7 +214,7 @@ async fn wasm_access_checks_both_routes_before_websocket_takeover() {
     let response = tokio::time::timeout(Duration::from_secs(5), downstream_request(addr,
         "GET /%72oute HTTP/1.1\r\nHost: route.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     )).await.unwrap();
-    assert!(response.starts_with("HTTP/1.1 403 "));
+    assert!(response.starts_with("HTTP/1.1 400 "));
     assert!(
         tokio::time::timeout(Duration::from_millis(20), origin.accept())
             .await
@@ -222,7 +225,7 @@ async fn wasm_access_checks_both_routes_before_websocket_takeover() {
 }
 
 #[tokio::test]
-async fn wasm_access_allow_does_not_mask_another_routes_failure() {
+async fn cross_route_alias_rejected_before_wasm_access_hooks() {
     let fixture = WasmRouteFixture::new(&[
         ("allow", WasmPluginBody::Decision(1)),
         ("invalid", WasmPluginBody::Decision(9)),
@@ -245,7 +248,7 @@ async fn wasm_access_allow_does_not_mask_another_routes_failure() {
                 NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
                     .unwrap(),
             );
-            assert_eq!(request(router, "/%72oute", h2).await.0, 503);
+            assert_eq!(request(router, "/%72oute", h2).await.0, 400);
         }
     }
     assert!(

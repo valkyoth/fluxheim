@@ -256,6 +256,84 @@ async fn grpc_method_and_type_rejections_keep_protocol_metadata() {
 
 #[cfg(feature = "auth-request")]
 #[tokio::test]
+async fn path_aliases_cannot_skip_route_authentication_or_header_policy() {
+    for h2 in [false, true] {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let auth = upstream_response(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let mut protected = proxy_route(origin.local_addr().unwrap());
+        protected.name = "admin".into();
+        protected.path_exact = None;
+        protected.path_prefix = Some("/admin".into());
+        protected.proxy.as_mut().unwrap().auth_request.enabled = true;
+        protected.proxy.as_mut().unwrap().auth_request.url = Some(format!("http://{auth}/auth"));
+        let mut open = proxy_route(origin.local_addr().unwrap());
+        open.name = "open".into();
+        open.path_exact = None;
+        open.path_prefix = Some("/".into());
+        let mut vhost = native_route_proxy_test_vhost();
+        vhost.routes = vec![protected, open];
+        let router = Arc::new(
+            NativeHttp1RouteProxy::from_vhost_config(
+                &vhost,
+                &policy(),
+                None,
+                DownstreamHttp1Policy::default(),
+                0,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            exchange(router.clone(), "/admin/users", h2, "GET", INPUT)
+                .await
+                .0,
+            401
+        );
+        for path in ["/%61dmin/users", "/admin;x/users", "/admin%3bx/users"] {
+            assert_eq!(
+                exchange(router.clone(), path, h2, "GET", INPUT).await.0,
+                400,
+                "{path}"
+            );
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), origin.accept())
+                .await
+                .is_err()
+        );
+        if !h2 {
+            for path in ["/%61dmin/ws", "/admin;x/ws"] {
+                let router = NativeHttp1RouteProxy::from_vhost_config(
+                    &vhost,
+                    &policy(),
+                    None,
+                    DownstreamHttp1Policy::default(),
+                    0,
+                )
+                .unwrap();
+                let addr = route_proxy_listener(router).await;
+                let response = downstream_request(addr, &format!("GET {path} HTTP/1.1\r\nHost: route.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")).await;
+                assert!(response.starts_with("HTTP/1.1 400 "), "{path}");
+            }
+        }
+        let origin_reply = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let _ = crate::native_http1_test_utils::read_request_head(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        assert_eq!(exchange(router, "/public", h2, "GET", INPUT).await.0, 200);
+        origin_reply.await.unwrap();
+    }
+}
+
+#[cfg(feature = "auth-request")]
+#[tokio::test]
 async fn auth_rejections_only_send_protection_including_upgrades_and_fallbacks() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     for fallback in [false, true] {

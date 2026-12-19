@@ -232,12 +232,9 @@ rate before executing the selected action. Both vhost and route limits apply;
 disabling a route limiter does not disable its vhost limiter. Different route
 policies have separate state, while the vhost rate budget spans its routes.
 
-The selected route and distinct [decoded and parameter-free routes](routing.md)
-can contribute limits. Each matching route is charged only once, including
-on WebSocket upgrades.
-For example, if the raw path selects a prefix and the decoded path selects a
-different exact route, both policies must admit the request. When several
-routes request a delay, the longest delay applies.
+An alternate [decoded or parameter-free path](routing.md) that selects a
+different explicit route returns 400 before admission, including on WebSocket
+upgrades. Otherwise the selected route is charged only once.
 
 Rate consumption is not transactional across scopes. For example, a vhost token
 already spent is not refunded if route admission later rejects. Failed origin

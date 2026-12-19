@@ -122,10 +122,13 @@ pass it as query data instead: `/items?key=a%2Fb`. The path checks do not
 decode or normalize the query. An absolute URL without a path keeps its
 query: `http://example.test?x=1` reaches the origin as `/?x=1`.
 
-Forwarding selection uses the incoming path spelling. Access checks also
-consider the decoded path and the path an origin would see if it ignored
-semicolon parameters on each segment. For example, `/%61dmin%3Bx/users`
-must satisfy the access rules for `/admin;x/users` and `/admin/users` too.
+Forwarding selection uses the incoming path spelling. Fluxheim also checks
+the decoded path and the path an origin would see if it ignored semicolon
+parameters on each segment. If an alternate view selects a different
+explicit route, the request returns 400 before proxying, including on
+WebSocket upgrades. For example, `/%61dmin%3Bx/users` cannot use an open
+route to reach a protected `/admin/users` route. Send the canonical path
+instead; sites relying on cross-route aliases must update those links.
 Fluxheim rejects segments made entirely of parameters, such as `/a/;x/b`,
 with 400. A semicolon in the query has no effect on route selection.
 

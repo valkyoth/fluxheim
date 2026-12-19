@@ -138,7 +138,7 @@ async fn native_route_proxy_route_access_denies_before_route_action() {
 }
 
 #[tokio::test]
-async fn native_route_proxy_route_access_checks_decoded_policy_path() {
+async fn native_route_proxy_rejects_cross_route_decoded_aliases() {
     let protected = fluxheim_config::RouteConfig {
         name: "admin".to_owned(),
         path_exact: Some("/admin".to_owned()),
@@ -225,11 +225,12 @@ async fn native_route_proxy_route_access_checks_decoded_policy_path() {
             "/%61dmin;x/users",
             "/staff%3bx",
         ] {
+            let expected = if path == "/admin" { 403 } else { 400 };
             assert_eq!(
                 super::protocol_request::request(router.clone(), path, h2)
                     .await
                     .0,
-                403,
+                expected,
                 "{path} h2={h2}"
             );
         }
@@ -245,8 +246,8 @@ async fn native_route_proxy_route_access_checks_decoded_policy_path() {
 
     for target in ["/%61dmin", "/admin;x", "/admin%3bx"] {
         let response = downstream_get(proxy, target).await;
-        assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"));
-        assert!(response.ends_with("forbidden\n"));
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(response.ends_with("bad request\n"));
     }
 }
 

@@ -92,7 +92,7 @@ async fn native_wasm_access_decision_uses_first_deny_in_priority_order() {
 }
 
 #[tokio::test]
-async fn native_wasm_access_decision_uses_decoded_policy_route() {
+async fn native_wasm_access_decision_protects_selected_route() {
     let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
     let upstream = super::upstream_expect_path("/%72oute", "unexpected").await;
     let router = NativeHttp1HostRouter::from_config(
@@ -103,7 +103,7 @@ async fn native_wasm_access_decision_uses_decoded_policy_route() {
     .unwrap();
     let proxy = router_listener(router).await;
 
-    let response = downstream_get(proxy, "/%72oute").await;
+    let response = downstream_get(proxy, "/route").await;
 
     assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"));
 }
