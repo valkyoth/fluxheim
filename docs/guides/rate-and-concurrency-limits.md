@@ -257,10 +257,18 @@ the same 1,024 sockets per listener. Leave headroom for other traffic:
 one proxy with a limit of 1,024 can fill the listener. The proxy allowance
 does not guarantee fairness among visitors behind that proxy.
 
-Socket admission warnings identify the limit reached: `scope=listener` for
-the total, `scope=client` for ordinary peers, `scope=trusted-proxy` for the
+TCP admission warnings identify the limit reached: `scope=listener` for
+the total, `scope=client` for direct peers or clients identified by a trusted
+PROXY preamble, `scope=trusted-proxy` for the
 header-only allowance, or `scope=pending-proxy-preamble` while waiting for
 PROXY protocol metadata. The accompanying `limit` is the cap for that scope.
+The logged `peer` is always the direct socket peer, not the forwarded address.
+
+Fluxheim emits at most one connection-capacity warning per second per process
+across native HTTP, HTTPS and Unix listeners. A warning shows one refusal;
+other limits may also have been reached during that second. For the full count,
+monitor [`fluxheim_listener_connections_total{outcome="rejected"}`](metrics.md).
+Warning suppression does not suppress the counter.
 
 Restrict `server.trusted_proxies` to the actual balancers, have them replace
 untrusted forwarding headers, and apply a vhost or route rate limit to

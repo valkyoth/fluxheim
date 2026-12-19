@@ -427,10 +427,10 @@ where
     H: NativeHttp1Handler,
 {
     let source = proxy_source_with_timeout(&mut stream, &proxy_protocol, peer_addr, policy).await?;
-    if proxy_protocol.enabled() && !permit.verify(source) {
-        fluxheim_observability::operational::metrics::record(
-            fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
-        );
+    if proxy_protocol.enabled()
+        && let Err(reason) = permit.verify(source)
+    {
+        listener::reject_connection("HTTP/1", peer_addr, reason);
         return Ok(());
     }
     let request_context = NativeHttp1RequestContext {

@@ -66,8 +66,15 @@ All sockets still count against the listener total of 1,024. Without the
 second setting the balancer shares the normal per-client allowance across
 its visitors and Fluxheim warns at startup.
 
+Enforce **per-visitor connection limits at the balancer** in this mode.
+A single visitor can otherwise consume the balancer's entire allowance.
+Fluxheim can limit requests using a trusted forwarded address after parsing
+HTTP, but that cannot reserve socket capacity for another visitor. This is
+especially important when the balancer pools connections across visitors.
+
 Use the [PROXY v2 example above](#https-behind-a-load-balancer) or `"v1"` for
-connection accounting by original client. Remove
+connection accounting by original client only when each backend connection
+represents one client. Remove
 `max_connections_per_trusted_proxy` when switching to either preamble mode.
 See [connection sizing](rate-and-concurrency-limits.md) for request limits.
 

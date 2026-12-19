@@ -82,8 +82,8 @@ where
                         record(Measurement::ConnectionRejected);
                         return;
                     };
-                    if proxy_protocol.enabled() && !permit.verify(source) {
-                        record(Measurement::ConnectionRejected);
+                    if proxy_protocol.enabled() && let Err(reason) = permit.verify(source) {
+                        super::listener::reject_connection("HTTPS", peer_addr, reason);
                         return;
                     }
                     let handshake = timeout(http1_policy.tls_handshake_timeout(), acceptor.accept(stream)).await;

@@ -185,22 +185,32 @@ impl Active {
 
 impl Slot {
     // Transfer only the network charge, never relinquish the listener slot.
-    pub(crate) fn verify(&mut self, source: Option<std::net::SocketAddr>) -> bool {
+    pub(crate) fn verify(
+        &mut self,
+        source: Option<std::net::SocketAddr>,
+    ) -> Result<(), CapacityRejection> {
         let Bucket::Pending(peer) = self.client else {
-            return false;
+            return Err(CapacityRejection::Unavailable);
         };
         let client = Bucket::Client(Some(source.map_or(peer, |addr| client_network(addr.ip()))));
-        let Ok(mut active) = self.state.lock() else {
-            return false;
-        };
+        let mut active = self
+            .state
+            .lock()
+            .map_err(|_| CapacityRejection::Unavailable)?;
         let count = active.clients.get(&client).copied().unwrap_or_default();
-        if count >= self.per_client || (count == 0 && active.clients.try_reserve(1).is_err()) {
-            return false;
+        if count >= self.per_client {
+            return Err(CapacityRejection::Client(self.per_client));
+        }
+        if count == 0 {
+            active
+                .clients
+                .try_reserve(1)
+                .map_err(|_| CapacityRejection::Unavailable)?;
         }
         active.release(self.client);
         active.clients.insert(client, count + 1);
         self.client = client;
-        true
+        Ok(())
     }
 }
 
@@ -284,20 +294,27 @@ fn proxy_transfer_preserves_global_limit_and_separates_verified_clients() {
         capacity.pending(proxy).err().unwrap().to_string(),
         "scope=pending-proxy-preamble; limit=1"
     );
-    assert!(first.verify(Some("[2001:db8::1]:80".parse().unwrap())));
+    first
+        .verify(Some("[2001:db8::1]:80".parse().unwrap()))
+        .unwrap();
     let mut second = capacity.pending(proxy).unwrap();
-    assert!(!second.verify(Some("[2001:db8::2]:80".parse().unwrap())));
+    assert!(matches!(
+        second.verify(Some("[2001:db8::2]:80".parse().unwrap())),
+        Err(CapacityRejection::Client(1))
+    ));
     assert!(capacity.acquire(None).is_none());
     drop(second);
     let mut second = capacity.pending(proxy).unwrap();
-    assert!(second.verify(Some("192.0.2.2:80".parse().unwrap())));
+    second
+        .verify(Some("192.0.2.2:80".parse().unwrap()))
+        .unwrap();
     assert!(matches!(
         capacity.pending(proxy),
         Err(CapacityRejection::Total(2))
     ));
     drop((first, second));
     let mut unknown = capacity.pending(proxy).unwrap();
-    assert!(unknown.verify(None));
+    unknown.verify(None).unwrap();
     assert!(capacity.acquire(Some(proxy)).is_none());
     drop(unknown);
     assert!(capacity.state.lock().unwrap().clients.is_empty());

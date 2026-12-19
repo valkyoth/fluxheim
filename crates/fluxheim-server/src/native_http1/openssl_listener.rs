@@ -85,8 +85,8 @@ where
                         record(Measurement::ConnectionRejected);
                         return;
                     };
-                    if proxy_protocol.enabled() && !permit.verify(source) {
-                        record(Measurement::ConnectionRejected);
+                    if proxy_protocol.enabled() && let Err(reason) = permit.verify(source) {
+                        super::listener::reject_connection("HTTPS", peer_addr, reason);
                         return;
                     }
                     let stream = match native_openssl_server_stream(&acceptor, stream) {

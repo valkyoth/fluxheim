@@ -1,7 +1,8 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::client_capacity::Capacity;
+use crate::client_capacity::{Capacity, CapacityRejection};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
@@ -32,6 +33,39 @@ use super::{
 };
 use crate::{DownstreamHttp1Policy, ProxyProtocolPolicy};
 
+fn warning_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut last) = last.try_lock() else {
+        return false;
+    };
+    if last.is_some_and(|previous| now.saturating_duration_since(previous) < Duration::from_secs(1))
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+fn record_rejection(message: std::fmt::Arguments<'_>) {
+    use fluxheim_observability::operational::metrics::{Measurement, record};
+
+    // Share one budget across listeners and never hold its lock during logging.
+    static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
+    record(Measurement::ConnectionRejected);
+    if warning_due(&LAST_WARNING, Instant::now()) {
+        log::warn!(target: "fluxheim::native_http1", "{message}");
+    }
+}
+
+pub(super) fn reject_connection(
+    protocol: &'static str,
+    peer: std::net::SocketAddr,
+    reason: CapacityRejection,
+) {
+    record_rejection(format_args!(
+        "{protocol} connection rejected: {reason}; peer={peer}"
+    ));
+}
+
 pub(super) fn admit_connection(
     capacity: &Capacity,
     peer: std::net::SocketAddr,
@@ -41,12 +75,7 @@ pub(super) fn admit_connection(
     match capacity.admit_socket(peer.ip(), policy) {
         Ok(permit) => Some(permit),
         Err(reason) => {
-            use fluxheim_observability::operational::metrics::{Measurement, record};
-            record(Measurement::ConnectionRejected);
-            log::warn!(
-                target: "fluxheim::native_http1",
-                "{protocol} connection rejected: {reason}; peer={peer}"
-            );
+            reject_connection(protocol, peer, reason);
             None
         }
     }
@@ -174,13 +203,9 @@ where
             accepted = listener.accept() => {
                 let Some((stream, _)) = accepted_or_retry(accepted).await? else { continue; };
                 let Some(permit) = capacity.acquire(None) else {
-                    fluxheim_observability::operational::metrics::record(
-                        fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
-                    );
-                    log::warn!(
-                        target: "fluxheim::native_http1",
+                    record_rejection(format_args!(
                         "HTTP/1 Unix listener connection rejected: listener at capacity; limit={}",
-                        policy.max_connections());
+                        policy.max_connections()));
                     continue;
                 };
                 let handler = handler.clone();
@@ -202,6 +227,21 @@ where
     drop(listener);
     connections.drain().await;
     Ok(())
+}
+
+#[test]
+fn rejection_warning_has_a_non_extending_monotonic_cooldown() {
+    let last = Mutex::new(None);
+    let start = Instant::now();
+    assert!(warning_due(&last, start));
+    assert!(!warning_due(&last, start));
+    assert!(!warning_due(&last, start + Duration::from_millis(999)));
+    assert!(warning_due(&last, start + Duration::from_secs(1)));
+    assert!(!warning_due(&last, start));
+    let held = last.lock().unwrap();
+    assert!(!warning_due(&last, start + Duration::from_secs(2)));
+    drop(held);
+    assert!(warning_due(&last, start + Duration::from_secs(2)));
 }
 
 #[tokio::test]
