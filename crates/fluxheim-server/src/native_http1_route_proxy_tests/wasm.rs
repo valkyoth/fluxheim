@@ -631,11 +631,20 @@ async fn native_wasm_openresty_header_policy_example_uses_bounded_host_calls() {
         .response
         .metadata
         .repr_digest = Some(true);
-    let router =
-        NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
-    let proxy = router_listener(router).await;
+    config.server.limits.allow_underscore_headers = true;
+    let policy = DownstreamHttp1Policy::from_server_limits(config.server.limits);
+    let router = NativeHttp1HostRouter::from_config(&config, policy, 0).unwrap();
+    let proxy = router_listener_with_policy(router, policy).await;
 
-    let response = downstream_get(proxy, "/gold/item").await;
+    let response = downstream_request(
+        proxy,
+        concat!(
+            "GET /gold/item HTTP/1.1\r\nHost: route.test\r\n",
+            "X_Policy_Tier: client\r\nX-Policy-Tier: duplicate\r\n",
+            "Connection: close\r\n\r\n"
+        ),
+    )
+    .await;
 
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
     assert_eq!(
@@ -2756,18 +2765,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 async fn router_listener(router: NativeHttp1HostRouter) -> std::net::SocketAddr {
+    router_listener_with_policy(router, DownstreamHttp1Policy::default()).await
+}
+
+async fn router_listener_with_policy(
+    router: NativeHttp1HostRouter,
+    policy: DownstreamHttp1Policy,
+) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        serve_native_http1_listener(
-            listener,
-            DownstreamHttp1Policy::default(),
-            Arc::new(router),
-            async {
-                let _ = shutdown_rx.await;
-            },
-        )
+        serve_native_http1_listener(listener, policy, Arc::new(router), async {
+            let _ = shutdown_rx.await;
+        })
         .await
         .unwrap();
     });
@@ -2800,12 +2811,13 @@ async fn upstream_expect_policy_header(expected_path: &'static str) -> std::net:
             request.starts_with(&format!("GET {expected_path} HTTP/1.1\r\n")),
             "unexpected upstream request: {request:?}"
         );
-        assert!(
-            request
-                .lines()
-                .any(|line| line.eq_ignore_ascii_case("x-policy-tier: gold")),
-            "missing wasm policy header in upstream request: {request:?}"
-        );
+        let tiers: Vec<_> = request
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| fluxheim_headers::backend_field_eq(name, "x-policy-tier"))
+            .map(|(_, value)| value.trim())
+            .collect();
+        assert_eq!(tiers, ["gold"]);
         assert!(
             !request.lines().any(|line| line
                 .split_once(':')

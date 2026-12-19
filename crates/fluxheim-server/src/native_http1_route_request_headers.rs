@@ -342,14 +342,14 @@ fn strip_spoofable_client_ip_headers(request: &mut NativeHttp1Request) {
         .retain(|(name, _)| !is_forwarding_header(name));
 }
 
-fn remove_request_header(request: &mut NativeHttp1Request, name: &str) {
+pub(super) fn remove_request_header(request: &mut NativeHttp1Request, name: &str) {
     let keep = |(field, _): &(String, String)| !backend_field_eq(field, name);
     request.headers.retain(keep);
     request.trailers.retain(keep);
 }
 
-#[cfg(not(feature = "privacy-mode"))]
-fn replace_request_header(
+#[cfg(any(not(feature = "privacy-mode"), feature = "wasm"))]
+pub(super) fn replace_request_header(
     request: &mut NativeHttp1Request,
     name: impl Into<String>,
     value: impl Into<String>,

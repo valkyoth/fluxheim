@@ -244,6 +244,11 @@ shadow request: normal configured [mirroring](traffic-mirroring.md) applies.
 The shipped header example can set `x-policy-tier`, remove `x-powered-by`
 and set `x-fluxheim-policy-branch`, using fixed integer IDs and fixed values.
 It cannot inspect arbitrary header strings or construct arbitrary headers.
+When a plugin sets `x-policy-tier`, Fluxheim replaces matching request
+headers and removes matching trailers, including case and underscore aliases
+such as `X_Policy_Tier`. The last plugin value wins. If the origin relies on
+this field, also [remove client-supplied values](request-headers.md) on paths
+where the plugin may be skipped or fail open.
 
 Cache hooks apply to the native **proxy cache**, not a general PHP/FastCGI
 cache. The lookup example splits mobile/desktop variants using a bounded

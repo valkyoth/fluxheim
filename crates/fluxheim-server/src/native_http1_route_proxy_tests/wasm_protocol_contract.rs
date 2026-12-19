@@ -3,6 +3,65 @@ use crate::native_http1_route_proxy_tests::protocol_request::request;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::task::JoinSet;
 
+#[tokio::test]
+async fn wasm_policy_replaces_http2_header_and_trailer_aliases_at_origin() {
+    use crate::{
+        NativeHttp2Handler, NativeHttp2Request, NativeHttp2Response, NativeHttp2RouteAdapter,
+    };
+
+    let fixture =
+        WasmRouteFixture::new(&[("headers", WasmPluginBody::OpenRestyHeaderPolicyExample)]);
+    for allow in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = fixture
+            .config_with_attachments(address, vec![wasm_attachment_all("headers", "route", 100)]);
+        config.server.limits.allow_underscore_headers = allow;
+        let route = &mut config.vhosts[0].routes[0];
+        route.path_exact = Some("/gold/item".into());
+        route.redirect = None;
+        route.proxy = Some(fluxheim_config::ProxyConfig {
+            upstreams: vec![address.to_string()],
+            upstream_http_version: fluxheim_config::UpstreamHttpVersion::Http2,
+            ..Default::default()
+        });
+        let policy = DownstreamHttp1Policy::from_server_limits(config.server.limits);
+        let router = NativeHttp1HostRouter::from_config(&config, policy, 0).unwrap();
+        let adapter = NativeHttp2RouteAdapter::new(Arc::new(router), None, Default::default())
+            .with_underscore_headers(allow);
+        let origin = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let check = |request: NativeHttp2Request| async move {
+                assert_eq!(request.headers.get_all("x-policy-tier").iter().count(), 1);
+                assert_eq!(request.headers["x-policy-tier"], "gold");
+                assert!(!request.headers.contains_key("x_policy_tier"));
+                let trailers = request.trailers.unwrap();
+                assert_eq!(trailers.len(), 1);
+                assert_eq!(trailers["x-checksum"], "keep");
+                NativeHttp2Response::no_content()
+            };
+            crate::serve_native_http2_connection(socket, Default::default(), Arc::new(check)).await
+        };
+        let mut fields = http::HeaderMap::new();
+        fields.insert("x-policy-tier", http::HeaderValue::from_static("client"));
+        fields.insert("x_policy_tier", http::HeaderValue::from_static("alias"));
+        let mut trailers = fields.clone();
+        trailers.insert("x-checksum", http::HeaderValue::from_static("keep"));
+        let request = NativeHttp2Request {
+            method: http::Method::GET,
+            uri: "https://route.test/gold/item".parse().unwrap(),
+            headers: fields,
+            body: Default::default(),
+            trailers: Some(trailers),
+        };
+        tokio::select! {
+            Err(error) = origin => panic!("HTTP/2 origin failed: {error:?}"),
+            response = adapter.handle(request) => assert_eq!(response.status, http::StatusCode::NO_CONTENT),
+            () = tokio::time::sleep(Duration::from_secs(5)) => panic!("HTTP/2 policy timeout"),
+        }
+    }
+}
+
 async fn check_decoded_route_policy(h2: bool) {
     let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();

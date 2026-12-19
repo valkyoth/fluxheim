@@ -1395,16 +1395,15 @@ impl NativeWasmHeaderMutations {
     }
 
     fn apply_request(&self, request: &mut NativeHttp1Request) {
+        use crate::native_http1_route_request_headers::{
+            remove_request_header, replace_request_header,
+        };
+
         for name in &self.remove {
-            request
-                .headers
-                .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
+            remove_request_header(request, name);
         }
         for (name, value) in &self.set {
-            request
-                .headers
-                .retain(|(header_name, _)| !header_name.eq_ignore_ascii_case(name));
-            request.headers.push((name.clone(), value.clone()));
+            replace_request_header(request, name, value);
         }
     }
 
@@ -1984,6 +1983,60 @@ mod abi_contract_tests;
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn wasm_request_mutations_replace_aliases_and_trailers_last_set_wins() {
+        let mut request = NativeHttp1Request {
+            method: "GET".into(),
+            peer_addr: None,
+            local_addr: None,
+            effective_client_addr: None,
+            downstream_tls: true,
+            tls_identity: None,
+            geo_context: None,
+            target: "/".into(),
+            version: fluxheim_protocol::Http1Version::Http11,
+            headers: vec![
+                ("X_Policy-Tier".into(), "client".into()),
+                ("X-Policy-Tier".into(), "duplicate".into()),
+                ("x-policy-tier-extra".into(), "keep".into()),
+            ],
+            body: Default::default(),
+            trailers: vec![
+                ("x-policy-tier".into(), "client".into()),
+                ("x_policy_tier".into(), "duplicate".into()),
+                ("x-checksum".into(), "keep".into()),
+            ],
+        };
+        let mut mutations = NativeWasmHeaderMutations::default();
+        mutations
+            .push_set("x-policy-tier".into(), "api".into())
+            .unwrap();
+        mutations
+            .push_set("x-policy-tier".into(), "standard".into())
+            .unwrap();
+        mutations.apply_request(&mut request);
+        assert_eq!(
+            request.headers,
+            [
+                ("x-policy-tier-extra".into(), "keep".into()),
+                ("x-policy-tier".into(), "standard".into()),
+            ]
+        );
+        assert_eq!(request.trailers, [("x-checksum".into(), "keep".into())]);
+
+        request
+            .trailers
+            .push(("x_policy-tier".into(), "client".into()));
+        let mut remove = NativeWasmHeaderMutations::default();
+        remove.push_remove("x-policy-tier".into()).unwrap();
+        remove.apply_request(&mut request);
+        assert_eq!(
+            request.headers,
+            [("x-policy-tier-extra".into(), "keep".into())]
+        );
+        assert_eq!(request.trailers, [("x-checksum".into(), "keep".into())]);
+    }
 
     proptest! {
         #[test]
