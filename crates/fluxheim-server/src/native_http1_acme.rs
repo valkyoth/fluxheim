@@ -1,13 +1,13 @@
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use fluxheim_config::acme_publication::valid_http_01_token;
 use sha2::{Digest, Sha256};
 
 const HTTP_01_CHALLENGE_DIR: &str = "http-01";
 const MANAGED_CERTIFICATE_DIR: &str = "certificates";
 const MANAGED_FULLCHAIN_FILE: &str = "fullchain.pem";
 const MANAGED_PRIVATE_KEY_FILE: &str = "privkey.pem";
-const MAX_HTTP_01_TOKEN_BYTES: usize = 256;
 const MAX_HTTP_01_KEY_AUTHORIZATION_BYTES: u64 = 4096;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,14 +120,6 @@ fn open_regular_http_01_challenge_file(path: &Path) -> io::Result<std::fs::File>
     }
 
     std::fs::File::open(path)
-}
-
-fn valid_http_01_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= MAX_HTTP_01_TOKEN_BYTES
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn valid_http_01_key_authorization(value: &str) -> bool {

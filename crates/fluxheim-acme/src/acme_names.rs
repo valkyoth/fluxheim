@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-use super::{MAX_HTTP_01_KEY_AUTHORIZATION_BYTES, MAX_HTTP_01_TOKEN_BYTES};
+use super::MAX_HTTP_01_KEY_AUTHORIZATION_BYTES;
 
 pub(super) fn normalized_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
@@ -37,14 +37,6 @@ pub(super) fn short_sha256_hex(input: &[u8]) -> String {
         let _ = write!(value, "{byte:02x}");
     }
     value
-}
-
-pub(super) fn valid_http_01_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= MAX_HTTP_01_TOKEN_BYTES
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 pub(super) fn valid_http_01_key_authorization(value: &str) -> bool {

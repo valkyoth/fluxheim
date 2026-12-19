@@ -45,39 +45,68 @@ fn warning_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
     true
 }
 
-fn record_rejection(message: std::fmt::Arguments<'_>) {
+fn record_rejection(last: &Mutex<Option<Instant>>, message: std::fmt::Arguments<'_>) {
     use fluxheim_observability::operational::metrics::{Measurement, record};
 
-    // Share one budget across listeners and never hold its lock during logging.
-    static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
     record(Measurement::ConnectionRejected);
-    if warning_due(&LAST_WARNING, Instant::now()) {
+    if warning_due(last, Instant::now()) {
         log::warn!(target: "fluxheim::native_http1", "{message}");
     }
 }
 
-pub(super) fn reject_connection(
-    protocol: &'static str,
-    peer: std::net::SocketAddr,
-    reason: CapacityRejection,
-) {
-    record_rejection(format_args!(
-        "{protocol} connection rejected: {reason}; peer={peer}"
-    ));
+#[derive(Default)]
+pub(super) struct RejectionWarnings(Mutex<Option<Instant>>);
+
+impl RejectionWarnings {
+    fn reject(
+        &self,
+        protocol: &'static str,
+        peer: std::net::SocketAddr,
+        reason: CapacityRejection,
+    ) {
+        record_rejection(
+            &self.0,
+            format_args!("{protocol} connection rejected: {reason}; peer={peer}"),
+        );
+    }
+
+    pub(super) fn admit(
+        self: &Arc<Self>,
+        capacity: &Capacity,
+        peer: std::net::SocketAddr,
+        policy: &ProxyProtocolPolicy,
+        protocol: &'static str,
+    ) -> Option<ConnectionPermit> {
+        match capacity.admit_socket(peer.ip(), policy) {
+            Ok(slot) => Some(ConnectionPermit {
+                slot,
+                warnings: Arc::clone(self),
+                peer,
+                protocol,
+            }),
+            Err(reason) => {
+                self.reject(protocol, peer, reason);
+                None
+            }
+        }
+    }
 }
 
-pub(super) fn admit_connection(
-    capacity: &Capacity,
+// Post-preamble admission must share the accepting listener's warning budget.
+pub(super) struct ConnectionPermit {
+    slot: crate::client_capacity::Slot,
+    warnings: Arc<RejectionWarnings>,
     peer: std::net::SocketAddr,
-    policy: &ProxyProtocolPolicy,
     protocol: &'static str,
-) -> Option<crate::client_capacity::Slot> {
-    match capacity.admit_socket(peer.ip(), policy) {
-        Ok(permit) => Some(permit),
-        Err(reason) => {
-            reject_connection(protocol, peer, reason);
-            None
+}
+
+impl ConnectionPermit {
+    pub(super) fn verify(&mut self, source: Option<std::net::SocketAddr>) -> bool {
+        if let Err(reason) = self.slot.verify(source) {
+            self.warnings.reject(self.protocol, self.peer, reason);
+            return false;
         }
+        true
     }
 }
 
@@ -95,6 +124,7 @@ where
         policy.max_connections(),
         policy.max_connections_per_client(),
     );
+    let warnings = Arc::new(RejectionWarnings::default());
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -105,7 +135,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = admit_connection(&capacity, peer_addr, &ProxyProtocolPolicy::Off, "HTTP/1") else {
+                let Some(permit) = warnings.admit(&capacity, peer_addr, &ProxyProtocolPolicy::Off, "HTTP/1") else {
                     continue;
                 };
                 let handler = handler.clone();
@@ -140,6 +170,7 @@ where
         policy.max_connections(),
         policy.max_connections_per_client(),
     );
+    let warnings = Arc::new(RejectionWarnings::default());
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -150,7 +181,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = admit_connection(&capacity, peer_addr, &proxy_protocol, "HTTP/1") else {
+                let Some(permit) = warnings.admit(&capacity, peer_addr, &proxy_protocol, "HTTP/1") else {
                     continue;
                 };
                 let handler = handler.clone();
@@ -193,6 +224,7 @@ where
     F: Future<Output = ()> + Send,
 {
     let capacity = Capacity::new(policy.max_connections(), policy.max_connections());
+    let last_warning = Mutex::new(None);
     let mut connections = NativeConnectionTasks::new();
     tokio::pin!(shutdown);
     loop {
@@ -203,7 +235,7 @@ where
             accepted = listener.accept() => {
                 let Some((stream, _)) = accepted_or_retry(accepted).await? else { continue; };
                 let Some(permit) = capacity.acquire(None) else {
-                    record_rejection(format_args!(
+                    record_rejection(&last_warning, format_args!(
                         "HTTP/1 Unix listener connection rejected: listener at capacity; limit={}",
                         policy.max_connections()));
                     continue;

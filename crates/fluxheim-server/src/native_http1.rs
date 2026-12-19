@@ -413,12 +413,12 @@ pub(super) async fn proxy_source_with_timeout<S: AsyncRead + Unpin>(
     })?
 }
 
-pub(super) async fn serve_native_http1_proxy_protocol_connection<S, H>(
+async fn serve_native_http1_proxy_protocol_connection<S, H>(
     mut stream: S,
     peer_addr: SocketAddr,
     local_addr: Option<SocketAddr>,
     proxy_protocol: ProxyProtocolPolicy,
-    mut permit: crate::client_capacity::Slot,
+    mut permit: listener::ConnectionPermit,
     policy: DownstreamHttp1Policy,
     handler: Arc<H>,
 ) -> Result<(), NativeHttp1Error>
@@ -427,10 +427,7 @@ where
     H: NativeHttp1Handler,
 {
     let source = proxy_source_with_timeout(&mut stream, &proxy_protocol, peer_addr, policy).await?;
-    if proxy_protocol.enabled()
-        && let Err(reason) = permit.verify(source)
-    {
-        listener::reject_connection("HTTP/1", peer_addr, reason);
+    if proxy_protocol.enabled() && !permit.verify(source) {
         return Ok(());
     }
     let request_context = NativeHttp1RequestContext {

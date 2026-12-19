@@ -116,6 +116,9 @@ async fn native_route_proxy_serves_managed_acme_http_01_locally() {
     let proxy = route_proxy_listener(route_proxy).await;
 
     let response = downstream_get(proxy, "/.well-known/acme-challenge/token_123").await;
+    let too_long = format!("/.well-known/acme-challenge/{}", "a".repeat(256));
+    let missing = downstream_get(proxy, &too_long).await;
+    assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
     let head_response = downstream_request(
         proxy,
         "HEAD /.well-known/acme-challenge/token_123 HTTP/1.1\r\nHost: route.test\r\nConnection: close\r\n\r\n",

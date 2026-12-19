@@ -110,6 +110,27 @@ pub(crate) fn native_static_web_with_cache(root: &std::path::Path) -> NativeHttp
 }
 
 #[tokio::test]
+async fn static_web_unresolvable_components_return_not_found() {
+    let _fixture = static_fixture_slot().await;
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("asset.txt"), b"file").unwrap();
+    let route = NativeHttp1RouteProxyRoute::prefix_static_web(
+        "/",
+        vec!["GET".into()],
+        native_static_web(root.path()),
+    );
+    let proxy = route_proxy_listener(NativeHttp1RouteProxy::new(vec![route], None)).await;
+    for path in [
+        "/asset.txt/child".to_owned(),
+        format!("/{}", "a".repeat(300)),
+    ] {
+        let response = downstream_get(proxy, &path).await;
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+    }
+    assert!(downstream_get(proxy, "/asset.txt").await.ends_with("file"));
+}
+
+#[tokio::test]
 async fn native_route_proxy_serves_static_web_file() {
     let _fixture = static_fixture_slot().await;
     let root = TempDir::new().unwrap();

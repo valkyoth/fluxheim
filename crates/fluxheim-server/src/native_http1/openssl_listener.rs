@@ -62,6 +62,7 @@ where
         http1_policy.max_connections(),
         http1_policy.max_connections_per_client(),
     );
+    let warnings = Arc::new(super::listener::RejectionWarnings::default());
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -72,7 +73,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((mut stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(mut permit) = super::listener::admit_connection(&capacity, peer_addr, &proxy_protocol, "HTTPS") else {
+                let Some(mut permit) = warnings.admit(&capacity, peer_addr, &proxy_protocol, "HTTPS") else {
                     continue;
                 };
                 let acceptor = acceptor.clone();
@@ -85,8 +86,7 @@ where
                         record(Measurement::ConnectionRejected);
                         return;
                     };
-                    if proxy_protocol.enabled() && let Err(reason) = permit.verify(source) {
-                        super::listener::reject_connection("HTTPS", peer_addr, reason);
+                    if proxy_protocol.enabled() && !permit.verify(source) {
                         return;
                     }
                     let stream = match native_openssl_server_stream(&acceptor, stream) {

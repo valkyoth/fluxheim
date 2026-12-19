@@ -402,6 +402,10 @@ fn install_managed_certificate_stale_backup_does_not_replace_previous_files() {
 
 #[test]
 fn http_01_token_from_path_accepts_single_safe_segment() {
+    for (len, accepted) in [(255, true), (256, false)] {
+        let path = format!("/.well-known/acme-challenge/{}", "a".repeat(len));
+        assert_eq!(http_01_token_from_path(&path).is_some(), accepted);
+    }
     assert_eq!(
         http_01_token_from_path("/.well-known/acme-challenge/abc-DEF_123"),
         Some("abc-DEF_123")

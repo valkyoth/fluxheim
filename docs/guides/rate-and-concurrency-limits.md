@@ -264,8 +264,8 @@ header-only allowance, or `scope=pending-proxy-preamble` while waiting for
 PROXY protocol metadata. The accompanying `limit` is the cap for that scope.
 The logged `peer` is always the direct socket peer, not the forwarded address.
 
-Fluxheim emits at most one connection-capacity warning per second per process
-across native HTTP, HTTPS and Unix listeners. A warning shows one refusal;
+Fluxheim emits at most one connection-capacity warning per second per listening
+socket across native HTTP, HTTPS and Unix listeners. A warning shows one refusal;
 other limits may also have been reached during that second. For the full count,
 monitor [`fluxheim_listener_connections_total{outcome="rejected"}`](metrics.md).
 Warning suppression does not suppress the counter.

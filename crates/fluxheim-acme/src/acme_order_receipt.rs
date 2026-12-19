@@ -110,3 +110,4 @@ pub(super) fn clear(dir: &Path, kind: Kind) -> io::Result<()> {
     // An unclaimed file is not ours. Keep it quarantined for inspection.
     fs::remove_dir(dir)
 }
+use fluxheim_config::acme_publication::MAX_HTTP_01_TOKEN_BYTES;

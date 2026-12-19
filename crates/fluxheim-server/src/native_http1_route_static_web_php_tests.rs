@@ -47,6 +47,36 @@ fn native_static_web_resolves_explicit_php_script_for_native_adapter() {
 }
 
 #[test]
+fn php_unresolvable_components_follow_the_configured_missing_path_policy() {
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("index.php"), b"fixture").unwrap();
+    fs::write(root.path().join("asset.txt"), b"file").unwrap();
+    let web = native_static_web(root.path());
+    let mut php = php_config();
+    for path in [
+        "/asset.txt/b.php".to_owned(),
+        format!("/{}.php", "a".repeat(300)),
+    ] {
+        assert_eq!(
+            web.resolve_php_script(&php, &path, false).unwrap(),
+            NativePhpScriptResolve::NotFound
+        );
+    }
+    let long = format!("/{}", "a".repeat(300));
+    for path in ["/asset.txt/child", &long] {
+        let result = web.resolve_php_script(&php, path, false).unwrap();
+        assert!(
+            matches!(result, NativePhpScriptResolve::Execute(script) if script.script_name == "/index.php")
+        );
+    }
+    php.try_files = fluxheim_config::PhpTryFilesMode::Strict;
+    assert_eq!(
+        web.resolve_php_script(&php, &long, false).unwrap(),
+        NativePhpScriptResolve::NotFound
+    );
+}
+
+#[test]
 fn native_static_web_php_front_controller_uses_index_when_missing_path() {
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("index.php"), b"<?php echo 'ok';").unwrap();

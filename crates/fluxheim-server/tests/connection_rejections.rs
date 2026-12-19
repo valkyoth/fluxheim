@@ -43,7 +43,7 @@ async fn refused(address: SocketAddr, prefix: &[u8]) {
 }
 
 #[tokio::test]
-async fn verified_and_direct_refusals_share_warnings_but_count_individually() {
+async fn listeners_warn_independently_and_count_every_refusal() {
     log::set_logger(&Warnings).unwrap();
     log::set_max_level(log::LevelFilter::Warn);
     assert!(install(|measurement| {
@@ -100,7 +100,12 @@ async fn verified_and_direct_refusals_share_warnings_but_count_individually() {
             refused(proxy_addr, prefix).await;
         }
         assert_eq!(REJECTED.load(Ordering::SeqCst), 9);
-        assert!(WARNINGS.lock().unwrap().len() as u64 <= start.elapsed().as_secs() + 1);
+        {
+            let warnings = WARNINGS.lock().unwrap();
+            let max_per_listener = start.elapsed().as_secs() + 1;
+            assert!(warnings.len() >= 2, "one listener suppressed the other");
+            assert!(warnings.len() as u64 <= 2 * max_per_listener);
+        }
         tasks.shutdown().await;
     })
     .await

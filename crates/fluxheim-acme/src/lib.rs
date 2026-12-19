@@ -15,7 +15,7 @@ use fluxheim_config::{AcmeChallenge, Config};
 const HTTP_01_CHALLENGE_DIR: &str = "http-01";
 const TLS_ALPN_01_CHALLENGE_DIR: &str = "tls-alpn-01";
 const ACME_TLS_ALPN_PROTOCOL: &[u8] = b"acme-tls/1";
-const MAX_HTTP_01_TOKEN_BYTES: usize = 256;
+use fluxheim_config::acme_publication::valid_http_01_token;
 const MAX_HTTP_01_KEY_AUTHORIZATION_BYTES: u64 = 4096;
 const MAX_EAB_SECRET_BYTES: u64 = 4096;
 const MAX_ACCOUNT_CREDENTIALS_BYTES: u64 = 32 * 1024;
@@ -326,7 +326,7 @@ pub use acme_instant_account::{
 use acme_instant_http::bounded_acme_account_builder;
 use acme_names::{
     managed_certificate_segment, normalized_domain, short_sha256_hex,
-    valid_http_01_key_authorization, valid_http_01_token,
+    valid_http_01_key_authorization,
 };
 use acme_pem::validate_issued_material;
 pub use acme_queue::{

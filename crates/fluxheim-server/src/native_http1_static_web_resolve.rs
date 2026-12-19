@@ -6,6 +6,13 @@ use percent_encoding::percent_decode_str;
 
 use super::{NativeHttp1StaticWeb, NativeStaticFile, NativeStaticResolve};
 
+fn is_missing_path(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
+}
+
 // PHP-FPM needs a checked script path, not read access to the script contents.
 pub(super) struct StaticPath {
     pub(super) path: PathBuf,
@@ -86,7 +93,7 @@ impl NativeHttp1StaticWeb {
         let candidate = self.root.join(relative.as_path());
         let canonical = match candidate.canonicalize() {
             Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if is_missing_path(&error) => {
                 return Ok(NativeStaticResolve::NotFound);
             }
             Err(error) => return Err(error),
@@ -98,7 +105,7 @@ impl NativeHttp1StaticWeb {
 
         let metadata = match canonical.metadata() {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if is_missing_path(&error) => {
                 return Ok(NativeStaticResolve::NotFound);
             }
             Err(error) => return Err(error),
@@ -130,7 +137,7 @@ impl NativeHttp1StaticWeb {
         let expected = self.root.join(relative.as_path());
         let canonical = match candidate.canonicalize() {
             Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if is_missing_path(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
         if !canonical.starts_with(&self.root) || canonical != expected {
