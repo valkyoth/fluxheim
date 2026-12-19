@@ -300,6 +300,23 @@ mod tests {
                 return;
             }
         }
+        // A deep checkout can exceed sun_path. A shared /tmp ancestor would
+        // violate the broker's trust checks, so use a private home fixture.
+        #[cfg(unix)]
+        let root = if SockAddr::unix(endpoint(&root)).is_err() {
+            use std::os::unix::fs::DirBuilderExt as _;
+            let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+            let short = home.join(format!(".fh-{:016x}", getrandom::u64().unwrap()));
+            SockAddr::unix(endpoint(&short))
+                .expect("need a short home directory for the ALPN test");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&short)
+                .unwrap();
+            short
+        } else {
+            root
+        };
         for _ in 0..2 {
             let broker = Broker::bind(&root, publish.clone()).unwrap();
             assert!(Broker::bind(&root, publish.clone()).is_err());

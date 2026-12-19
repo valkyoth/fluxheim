@@ -38,6 +38,10 @@ working directory. For a deployed service, use an absolute root such as
 `root = 'C:\sites\example\public'`. Create it before starting the server.
 The service account needs directory traversal and file-read permission.
 Use real directories, not symlink-based `current` deployment paths.
+At request time, a permission denial or symlink loop returns 403 instead
+of falling through to a proxy or PHP front controller. Fluxheim logs at most
+one static access warning per second per process. Use access logs to count
+individual 403 responses.
 
 The recipe has a default vhost so local testing is convenient. For a production
 host allowlist, use [strict host routing](routing.md#select-a-site-by-hostname) and review
@@ -326,9 +330,9 @@ handling; see [reverse proxy error pages](reverse-proxy.md).
 | --- | --- |
 | Startup rejects root | Existing real directory, no symlinked ancestors, service-account access and config-relative base; Windows trusted ACL policy |
 | 404 for directory | Index filenames/order; listing disabled; route strip/rewrite; Host selection |
-| 500 for directory | Count hidden and skipped entries too; check directory changes and read permissions, or publish an index file |
+| 500 for directory | Count hidden and skipped entries too; check directory changes, or publish an index file |
 | 502 for a missing file | Root/static-plus-proxy fallback may be trying an origin; use an explicit static-only vhost if that is not intended |
-| 403 for a file | Dotfile/path policy or access policy; do not disable path checks to expose private files |
+| 403 for a file or directory | Check the service account's read and directory traversal permissions, symlink loops, dotfile rules and access policy. Do not disable path checks to expose private files |
 | 413 for download | Selected body exceeds 64 MiB; not the request upload setting |
 | Broken relative links | Check that the public route matches the slash-terminated path and all child URLs, including encoded names |
 | Download instead of browser rendering | Extension falls back to octet-stream; use a narrow response-header override |

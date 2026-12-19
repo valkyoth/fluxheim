@@ -1,5 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
 
 use fluxheim_web::SafeRelativePath;
 use percent_encoding::percent_decode_str;
@@ -11,6 +13,24 @@ fn is_missing_path(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
     )
+}
+
+// Access failures must not fall through to a front controller as path misses.
+fn access_failure<T>(error: io::Error) -> io::Result<NativeStaticResolve<T>> {
+    // ErrorKind::FilesystemLoop is not stable on the supported toolchain.
+    #[cfg(unix)]
+    let link_loop = rustix::io::Errno::from_io_error(&error) == Some(rustix::io::Errno::LOOP);
+    #[cfg(windows)]
+    let link_loop = error.raw_os_error()
+        == Some(windows_sys::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME as i32);
+    if error.kind() != io::ErrorKind::PermissionDenied && !link_loop {
+        return Err(error);
+    }
+    static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
+    if crate::native_http1::warning_due(&LAST_WARNING, Instant::now()) {
+        log::warn!(target: "fluxheim::native_http1", "static web access denied: {}", error.kind());
+    }
+    Ok(NativeStaticResolve::Forbidden)
 }
 
 // PHP-FPM needs a checked script path, not read access to the script contents.
@@ -30,11 +50,7 @@ impl NativeHttp1StaticWeb {
                 {
                     return Ok(NativeStaticResolve::Forbidden);
                 }
-                let opened = self.open_static(file)?;
-                if self.publication.restricted() && !opened.single_link()? {
-                    return Ok(NativeStaticResolve::Forbidden);
-                }
-                NativeStaticResolve::Found(opened)
+                return self.open_public_file(file).or_else(access_failure);
             }
             NativeStaticResolve::DirectoryListing(listing) => {
                 NativeStaticResolve::DirectoryListing(listing)
@@ -42,6 +58,14 @@ impl NativeHttp1StaticWeb {
             NativeStaticResolve::Forbidden => NativeStaticResolve::Forbidden,
             NativeStaticResolve::NotFound => NativeStaticResolve::NotFound,
         })
+    }
+
+    fn open_public_file(&self, file: StaticPath) -> io::Result<NativeStaticResolve> {
+        let opened = self.open_static(file)?;
+        if self.publication.restricted() && !opened.single_link()? {
+            return Ok(NativeStaticResolve::Forbidden);
+        }
+        Ok(NativeStaticResolve::Found(opened))
     }
 
     pub(super) fn resolve_path(
@@ -52,6 +76,7 @@ impl NativeHttp1StaticWeb {
             return Ok(NativeStaticResolve::Forbidden);
         };
         self.resolve_relative_candidate(&relative_path)
+            .or_else(access_failure)
     }
 
     fn relative_request_path(&self, request_path: &str) -> io::Result<Option<SafeRelativePath>> {

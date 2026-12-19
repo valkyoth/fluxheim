@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fluxheim_protocol::{
     Http1BodyFraming, Http1ConnectionDirective, Http1HeadLimits, Http1ParseError,
@@ -15,6 +15,18 @@ use crate::DownstreamHttp2Policy;
 use crate::{DownstreamHttp1Policy, ProxyProtocolPolicy};
 
 const READ_CHUNK_BYTES: usize = 8192;
+
+pub(crate) fn warning_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut last) = last.try_lock() else {
+        return false;
+    };
+    if last.is_some_and(|previous| now.saturating_duration_since(previous) < Duration::from_secs(1))
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 
 mod body;
 mod connection_tasks;

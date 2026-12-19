@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::client_capacity::{Capacity, CapacityRejection};
 use tokio::net::TcpListener;
@@ -30,20 +30,9 @@ use super::connection_tasks::NativeConnectionTasks;
 use super::{
     NativeHttp1Error, NativeHttp1Handler, NativeHttp1RequestContext,
     serve_native_http1_connection_with_context, serve_native_http1_proxy_protocol_connection,
+    warning_due,
 };
 use crate::{DownstreamHttp1Policy, ProxyProtocolPolicy};
-
-fn warning_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
-    let Ok(mut last) = last.try_lock() else {
-        return false;
-    };
-    if last.is_some_and(|previous| now.saturating_duration_since(previous) < Duration::from_secs(1))
-    {
-        return false;
-    }
-    *last = Some(now);
-    true
-}
 
 fn record_rejection(last: &Mutex<Option<Instant>>, message: std::fmt::Arguments<'_>) {
     use fluxheim_observability::operational::metrics::{Measurement, record};
@@ -263,6 +252,7 @@ where
 
 #[test]
 fn rejection_warning_has_a_non_extending_monotonic_cooldown() {
+    use std::time::Duration;
     let last = Mutex::new(None);
     let start = Instant::now();
     assert!(warning_due(&last, start));

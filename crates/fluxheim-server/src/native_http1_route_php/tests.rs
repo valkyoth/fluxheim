@@ -35,7 +35,7 @@ async fn php_fallback_handle_uses_pre_resolved_script_result() {
 
 #[cfg(unix)]
 #[test]
-fn php_fallback_defers_non_php_resolution_errors_to_static() {
+fn php_fallback_forbids_locked_assets_and_defers_readable_assets_to_static() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::TempDir::new().expect("create php root");
@@ -46,15 +46,24 @@ fn php_fallback_defers_non_php_resolution_errors_to_static() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock dir");
     let php = test_php_route(root.path());
 
+    let denied = locked.join("asset.txt").canonicalize().is_err();
     let resolved = php.resolve_for_fallback("/locked/asset.txt");
 
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock dir");
-    assert!(resolved.is_none());
+    if denied {
+        assert!(matches!(
+            resolved,
+            Some(Ok(NativePhpScriptResolve::Forbidden))
+        ));
+    } else {
+        assert!(resolved.is_none());
+    }
+    assert!(php.resolve_for_fallback("/locked/asset.txt").is_none());
 }
 
 #[cfg(unix)]
 #[test]
-fn php_fallback_routes_explicit_php_resolution_errors_fail_closed() {
+fn php_fallback_forbids_locked_scripts_and_resolves_unlocked_scripts() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::TempDir::new().expect("create php root");
@@ -64,10 +73,25 @@ fn php_fallback_routes_explicit_php_resolution_errors_fail_closed() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock dir");
     let php = test_php_route(root.path());
 
+    let denied = locked.join("secret.php").canonicalize().is_err();
     let resolved = php.resolve_for_fallback("/locked/secret.php");
 
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock dir");
-    assert!(matches!(resolved, Some(Err(_))));
+    if denied {
+        assert!(matches!(
+            resolved,
+            Some(Ok(NativePhpScriptResolve::Forbidden))
+        ));
+    } else {
+        assert!(matches!(
+            resolved,
+            Some(Ok(NativePhpScriptResolve::Execute(_)))
+        ));
+    }
+    assert!(matches!(
+        php.resolve_for_fallback("/locked/secret.php"),
+        Some(Ok(NativePhpScriptResolve::Execute(_)))
+    ));
 }
 
 pub(super) fn test_php_route(root: &Path) -> NativePhpFpmRoute {

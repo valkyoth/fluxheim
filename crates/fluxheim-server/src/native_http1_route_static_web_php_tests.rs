@@ -46,6 +46,21 @@ fn native_static_web_resolves_explicit_php_script_for_native_adapter() {
     root.close().unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn php_denied_path_does_not_fall_through_to_front_controller() {
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("index.php"), b"fixture").unwrap();
+    std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
+    let web = native_static_web(root.path());
+    for path in ["/loop", "/loop/test.php"] {
+        assert_eq!(
+            web.resolve_php_script(&php_config(), path, false).unwrap(),
+            NativePhpScriptResolve::Forbidden
+        );
+    }
+}
+
 #[test]
 fn php_unresolvable_components_follow_the_configured_missing_path_policy() {
     let root = TempDir::new().unwrap();
