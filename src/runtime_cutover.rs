@@ -125,7 +125,7 @@ pub(super) fn validate_native_http1_router_factory(
         )
     {
         log::warn!(
-            "without PROXY protocol, clients behind a trusted proxy share its socket limit (server.limits.max_connections_per_client = {}); size it for aggregate connections or use trusted PROXY protocol",
+            "without PROXY protocol, clients behind a trusted proxy share its socket limit (server.limits.max_connections_per_client = {}); set server.limits.max_connections_per_trusted_proxy for aggregate connections or use trusted PROXY protocol",
             server_plan.downstream_http1().max_connections_per_client()
         );
     }

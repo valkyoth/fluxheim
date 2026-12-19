@@ -108,13 +108,13 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = capacity.pending(peer_addr.ip()) else {
+                let Some(permit) = capacity.admit_socket(peer_addr.ip(), &proxy_protocol) else {
                     fluxheim_observability::operational::metrics::record(
                         fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
                     );
                     log::warn!(
                         target: "fluxheim::native_http1",
-                        "HTTP/1 PROXY-protocol connection rejected: listener at capacity; peer={peer_addr}; limit={}",
+                        "HTTP/1 connection rejected: listener at capacity; peer={peer_addr}; limit={}",
                         policy.max_connections());
                     continue;
                 };
@@ -134,7 +134,7 @@ where
                     if let Err(error) = result {
                         log::debug!(
                             target: "fluxheim::native_http1",
-                            "HTTP/1 PROXY-protocol connection failed; peer={peer_addr}; error={error}"
+                            "HTTP/1 connection failed; peer={peer_addr}; error={error}"
                         );
                     }
                 });

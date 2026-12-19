@@ -165,10 +165,30 @@ impl ServerConfig {
             });
         }
 
+        self.validate_trusted_proxy_connection_limit()?;
         self.limits.validate()?;
         self.process
             .validate_with_runtime_path_validation(validate_runtime_paths)?;
         self.https_redirect.validate()?;
+        Ok(())
+    }
+
+    /// Also used by native launch plans constructed without the file loader.
+    pub fn validate_trusted_proxy_connection_limit(&self) -> Result<(), ConfigError> {
+        if let Some(limit) = self.limits.max_connections_per_trusted_proxy {
+            if !(1..=1024).contains(&limit) {
+                return Err(ConfigError::InvalidServerProxyProtocolPolicy {
+                    reason: "server.limits.max_connections_per_trusted_proxy must be between 1 and 1024",
+                });
+            }
+            if self.trusted_proxies.is_empty()
+                || self.proxy_protocol != DownstreamProxyProtocol::Off
+            {
+                return Err(ConfigError::InvalidServerProxyProtocolPolicy {
+                    reason: "server.limits.max_connections_per_trusted_proxy requires server.trusted_proxies and server.proxy_protocol = off",
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -435,6 +455,8 @@ pub struct ServerLimitsConfig {
     pub handler_timeout_secs: Option<u64>,
     #[serde(default = "default_client_connections")]
     pub max_connections_per_client: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections_per_trusted_proxy: Option<usize>,
     #[serde(default = "default_max_request_header_bytes")]
     pub max_request_header_bytes: ByteSize,
     #[serde(default = "default_max_uri_bytes")]
@@ -472,6 +494,7 @@ impl Default for ServerLimitsConfig {
             upstream_buffer_per_client_bytes: default_upstream_buffer_per_client(),
             handler_timeout_secs: None,
             max_connections_per_client: default_client_connections(),
+            max_connections_per_trusted_proxy: None,
             max_request_header_bytes: default_max_request_header_bytes(),
             max_uri_bytes: default_max_uri_bytes(),
             max_request_headers: default_max_request_headers(),
@@ -609,6 +632,44 @@ fn upstream_buffer_limits_validate_capacity_and_alignment() {
         };
         assert!(limits.validate().is_err());
     }
+}
+
+#[test]
+fn trusted_proxy_connection_limit_requires_header_only_trust_and_restart() {
+    let mut old = crate::Config::default();
+    old.server.trusted_proxies = vec!["192.0.2.1".into()];
+    let mut new = old.clone();
+    for (limit, valid) in [(0, false), (1, true), (1024, true), (1025, false)] {
+        new.server.limits =
+            toml::from_str(&format!("max_connections_per_trusted_proxy = {limit}")).unwrap();
+        assert_eq!(
+            new.server
+                .validate_with_runtime_path_validation(false, true)
+                .is_ok(),
+            valid
+        );
+    }
+    new.server.limits.max_connections_per_trusted_proxy = Some(512);
+    assert!(
+        crate::reload::classify_reload(&old, &new)
+            .reasons()
+            .contains(&crate::reload::ReloadReason::ListenerSecurityChanged)
+    );
+    for mode in [DownstreamProxyProtocol::V1, DownstreamProxyProtocol::V2] {
+        new.server.proxy_protocol = mode;
+        assert!(
+            new.server
+                .validate_with_runtime_path_validation(false, true)
+                .is_err()
+        );
+    }
+    new.server.proxy_protocol = DownstreamProxyProtocol::Off;
+    new.server.trusted_proxies.clear();
+    assert!(
+        new.server
+            .validate_with_runtime_path_validation(false, true)
+            .is_err()
+    );
 }
 
 #[test]

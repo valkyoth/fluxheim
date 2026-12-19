@@ -232,7 +232,7 @@ fn push_launch_service_policy_row(report: &mut String, kind: &str, field: &str, 
 
 fn proxy_protocol_label(proxy_protocol: &ProxyProtocolPolicy) -> &'static str {
     match proxy_protocol {
-        ProxyProtocolPolicy::Off => "off",
+        ProxyProtocolPolicy::Off | ProxyProtocolPolicy::HeaderOnly { .. } => "off",
         ProxyProtocolPolicy::V1 { .. } => "v1",
         ProxyProtocolPolicy::V2 { .. } => "v2",
     }

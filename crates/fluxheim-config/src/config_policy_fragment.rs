@@ -69,6 +69,7 @@ policy_fragment!(LimitsFragment => ServerLimitsConfig {
     }
     optional {
         handler_timeout_secs: u64,
+        max_connections_per_trusted_proxy: usize,
     }
 });
 

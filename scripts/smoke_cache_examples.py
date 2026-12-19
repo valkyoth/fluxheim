@@ -235,10 +235,11 @@ def running(config, port, *, expected_warnings=None):
 
 def run_header_warnings(parent):
     with origin_server() as (origin, count), private_fixture(parent) as root:
-        for field, expected in [
-            ("X_Edge_Id", ("BYPASS", "BYPASS")),
-            ("X-Edge-Id", ("MISS", "HIT")),
-            ("authorizer", ("BYPASS", "BYPASS")),
+        for field, proxy_limit, expected in [
+            ("X_Edge_Id", None, ("BYPASS", "BYPASS")),
+            ("X-Edge-Id", None, ("MISS", "HIT")),
+            ("X-Edge-Id", 512, ("MISS", "HIT")),
+            ("authorizer", None, ("BYPASS", "BYPASS")),
         ]:
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
@@ -248,6 +249,8 @@ def run_header_warnings(parent):
             if field == "X-Edge-Id":
                 source = replace_once(source, "trusted_proxies = []",
                                       'trusted_proxies = ["127.0.0.1"]')
+                if proxy_limit is not None:
+                    source += f'\n[server.limits]\nmax_connections_per_trusted_proxy = {proxy_limit}\n'
             if field == "authorizer":
                 source = replace_once(source, "[cache]",
                                       '[cache]\nvary_request_headers = ["X_User_Id"]')
@@ -261,11 +264,11 @@ def run_header_warnings(parent):
             config.write_text(source, encoding="utf-8")
             warnings = {
                 b"underscore-header": int(field != "X-Edge-Id"),
-                b"max_connections_per_client = 128": int(field == "X-Edge-Id"),
+                b"max_connections_per_client = 128": int(field == "X-Edge-Id" and proxy_limit is None),
             }
             with running(config, public, expected_warnings=warnings):
                 assert (request(public), request(public)) == expected
-        assert count("/asset.css") == 5
+        assert count("/asset.css") == 6
         assert count("/authorize") == 2
 
 

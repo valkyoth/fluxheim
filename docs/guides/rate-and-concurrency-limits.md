@@ -242,10 +242,19 @@ The total limit applies throughout. HTTP forwarding headers arrive too late
 to change connection admission. Without PROXY protocol, clients behind the
 same reverse proxy or NAT share the direct peer's allowance.
 
-Prefer PROXY protocol for connection limits by original client. With an
-`X-Forwarded-For`-only load balancer, size `max_connections_per_client` for
-the balancer's aggregate concurrent sockets, not one visitor. For example,
-the 256 above allows a balancer using 200 simultaneous sockets some headroom.
+Prefer PROXY protocol for connection limits by original client. For a
+[header-only balancer](proxy-protocol.md#header-only-load-balancers), set
+`server.limits.max_connections_per_trusted_proxy` to its aggregate concurrent
+socket budget (1 to 1,024). It requires a nonempty `server.trusted_proxies`
+list and `server.proxy_protocol = "off"`. Omit it to keep the ordinary
+per-client limit for every peer. Changes require a process restart or upgrade.
+
+Fluxheim checks the direct peer against the trust list before counting
+connections by IPv4 address or IPv6 /64. Trusted and direct peers have
+separate counters even within the same /64. Each HTTP or HTTPS listener
+still has a total limit of 1,024. The proxy allowance is a ceiling, not
+reserved capacity or a fairness guarantee for visitors behind the proxy.
+
 Restrict `server.trusted_proxies` to the actual balancers, have them replace
 untrusted forwarding headers, and apply a vhost or route rate limit to
 the verified request identity. A single HTTP/2 connection may carry many

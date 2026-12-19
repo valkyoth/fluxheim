@@ -7,13 +7,21 @@ use fluxheim_config::{DownstreamProxyProtocol, StaticCertificateConfig, TlsAlpnP
 async fn https_proxy_protocol_preserves_client_identity_for_h1_and_h2() {
     #[cfg(feature = "tls-rustls-backend")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    for mode in [DownstreamProxyProtocol::V1, DownstreamProxyProtocol::V2] {
+    for mode in [
+        DownstreamProxyProtocol::Off,
+        DownstreamProxyProtocol::V1,
+        DownstreamProxyProtocol::V2,
+    ] {
         for alpn in [TlsAlpnPolicy::Http1, TlsAlpnPolicy::Http1AndHttp2] {
             tokio::time::timeout(Duration::from_secs(10), async {
                 let certificate = temporary_localhost_certificate();
                 let upstream =
                     crate::native_runtime_http1_proxy_tests::upstream_assert_client_identity(
-                        "203.0.113.10",
+                        if mode == DownstreamProxyProtocol::Off {
+                            "127.0.0.1"
+                        } else {
+                            "203.0.113.10"
+                        },
                     )
                     .await;
                 let mut config = fluxheim_config::Config::default();
@@ -21,6 +29,10 @@ async fn https_proxy_protocol_preserves_client_identity_for_h1_and_h2() {
                 config.server.tls_listen = vec!["127.0.0.1:0".into()];
                 config.server.proxy_protocol = mode;
                 config.server.trusted_proxies = vec!["127.0.0.1".into()];
+                if mode == DownstreamProxyProtocol::Off {
+                    config.server.limits.max_connections_per_client = 1;
+                    config.server.limits.max_connections_per_trusted_proxy = Some(2);
+                }
                 config.proxy.upstream = Some(upstream.to_string());
                 config.tls = TlsConfig {
                     enabled: true,
@@ -53,10 +65,19 @@ async fn https_proxy_protocol_preserves_client_identity_for_h1_and_h2() {
                 let handle = runtime.start(&supervisor);
                 certificates.reload().unwrap();
                 let source = Some("203.0.113.10:43210".parse().unwrap());
-                let prefix = if mode == DownstreamProxyProtocol::V1 {
-                    fluxheim_protocol::proxy_protocol_v1_header(source, Some(address))
-                } else {
-                    fluxheim_protocol::proxy_protocol_v2_header(source, Some(address))
+                let mut held = None;
+                let prefix = match mode {
+                    DownstreamProxyProtocol::Off => {
+                        // Keep the first socket in TLS setup while the second completes.
+                        held = Some(tokio::net::TcpStream::connect(address).await.unwrap());
+                        Vec::new()
+                    }
+                    DownstreamProxyProtocol::V1 => {
+                        fluxheim_protocol::proxy_protocol_v1_header(source, Some(address))
+                    }
+                    DownstreamProxyProtocol::V2 => {
+                        fluxheim_protocol::proxy_protocol_v2_header(source, Some(address))
+                    }
                 };
                 if alpn == TlsAlpnPolicy::Http1 {
                     let response =
@@ -70,6 +91,7 @@ async fn https_proxy_protocol_preserves_client_identity_for_h1_and_h2() {
                             .await;
                     assert_eq!(body, "proxy-ok");
                 }
+                drop(held);
                 assert!(supervisor.shutdown());
                 for result in handle.join().await {
                     result.unwrap();

@@ -17,7 +17,7 @@ where
     S: AsyncRead + Unpin,
 {
     let trusted_sources = match proxy_protocol {
-        ProxyProtocolPolicy::Off => return Ok(None),
+        ProxyProtocolPolicy::Off | ProxyProtocolPolicy::HeaderOnly { .. } => return Ok(None),
         ProxyProtocolPolicy::V1 { trusted_sources }
         | ProxyProtocolPolicy::V2 { trusted_sources } => trusted_sources,
     };
@@ -31,7 +31,7 @@ where
         )));
     }
     match proxy_protocol {
-        ProxyProtocolPolicy::Off => Ok(None),
+        ProxyProtocolPolicy::Off | ProxyProtocolPolicy::HeaderOnly { .. } => Ok(None),
         ProxyProtocolPolicy::V1 { .. } => read_proxy_protocol_v1_source(stream).await,
         ProxyProtocolPolicy::V2 { .. } => read_proxy_protocol_v2_source(stream).await,
     }

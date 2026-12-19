@@ -42,13 +42,32 @@ listener and health probe before enabling it. Direct TLS without a preamble
 now fails, even from a trusted address. Leave the setting `off` if clients
 connect directly or the load balancer cannot supply the preamble.
 
-With only `X-Forwarded-For`, all visitors behind one balancer share its
-socket allowance (128 connections by default). HTTP headers arrive too late
-to change that limit. Size `server.limits.max_connections_per_client` for
-the balancer's aggregate connections and keep the global cap and per-client
-request limits. Fluxheim warns at startup when trusted proxies are configured
-without PROXY protocol. This warning does not change connection admission.
-See [connection sizing](rate-and-concurrency-limits.md).
+## Header-Only Load Balancers
+
+If the balancer sends only `X-Forwarded-For` or reuses one backend connection
+for multiple visitors, leave PROXY protocol off. Give the balancer its own
+aggregate allowance without raising the limit for direct visitors:
+
+```toml
+[server]
+proxy_protocol = "off"
+trusted_proxies = ["192.0.2.10"]
+
+[server.limits]
+max_connections_per_client = 128
+max_connections_per_trusted_proxy = 512
+```
+
+Only the **direct TCP peer** can qualify for the second limit. HTTP headers
+arrive too late to change socket admission. The example allows 512 concurrent
+sockets from the balancer, not 512 per visitor. All sockets still count against
+the listener total. Without the second setting the balancer shares the normal
+per-client allowance across its visitors and Fluxheim warns at startup.
+
+Use the [PROXY v2 example above](#https-behind-a-load-balancer) or `"v1"` for
+connection accounting by original client. Remove
+`max_connections_per_trusted_proxy` when switching to either preamble mode.
+See [connection sizing](rate-and-concurrency-limits.md) for request limits.
 
 ## Local End-To-End Recipe
 

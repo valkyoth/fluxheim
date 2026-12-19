@@ -68,6 +68,7 @@ struct Active {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Bucket {
     Pending(IpAddr),
+    TrustedProxy(IpAddr),
     Client(Option<IpAddr>),
 }
 
@@ -87,20 +88,43 @@ impl Capacity {
     }
 
     pub(crate) fn acquire(&self, ip: Option<IpAddr>) -> Option<Slot> {
-        self.acquire_bucket(Bucket::Client(ip.map(client_network)))
+        self.acquire_bucket(Bucket::Client(ip.map(client_network)), self.per_client)
+    }
+
+    pub(crate) fn admit_socket(
+        &self,
+        peer: IpAddr,
+        policy: &crate::ProxyProtocolPolicy,
+    ) -> Option<Slot> {
+        use crate::ProxyProtocolPolicy;
+        match policy {
+            ProxyProtocolPolicy::V1 { .. } | ProxyProtocolPolicy::V2 { .. } => self.pending(peer),
+            ProxyProtocolPolicy::HeaderOnly {
+                trusted_sources,
+                max_connections_per_trusted_proxy,
+            } if trusted_sources.iter().any(|source| source.contains(peer)) => {
+                // Match the exact peer before grouping by network. A direct peer in
+                // the same IPv6 /64 must never share the proxy's allowance.
+                self.acquire_bucket(
+                    Bucket::TrustedProxy(client_network(peer)),
+                    *max_connections_per_trusted_proxy,
+                )
+            }
+            _ => self.acquire(Some(peer)),
+        }
     }
 
     pub(crate) fn pending(&self, peer: IpAddr) -> Option<Slot> {
-        self.acquire_bucket(Bucket::Pending(client_network(peer)))
+        self.acquire_bucket(Bucket::Pending(client_network(peer)), self.per_client)
     }
 
-    fn acquire_bucket(&self, client: Bucket) -> Option<Slot> {
+    fn acquire_bucket(&self, client: Bucket, limit: usize) -> Option<Slot> {
         let mut active = self.state.lock().ok()?;
         if active.total >= self.total {
             return None;
         }
         let count = active.clients.get(&client).copied().unwrap_or_default();
-        if count >= self.per_client {
+        if count >= limit {
             return None;
         }
         if count == 0 {
@@ -155,6 +179,29 @@ impl Drop for Slot {
             active.total = active.total.saturating_sub(1);
         }
     }
+}
+
+#[test]
+fn header_only_proxy_budgets_are_scoped_by_peer_and_share_the_listener_cap() {
+    let mut config = fluxheim_config::Config::default();
+    config.server.trusted_proxies = vec!["192.0.2.0/24".into(), "2001:db8::1".into()];
+    config.server.limits.max_connections_per_trusted_proxy = Some(2);
+    let policy = crate::proxy_protocol::proxy_protocol_policy_from_config(&config).unwrap();
+    assert!(!policy.enabled());
+    let capacity = Capacity::new(4, 1);
+    let admit = |ip: &str| capacity.admit_socket(ip.parse().unwrap(), &policy);
+    let a = admit("192.0.2.1").unwrap();
+    let b = admit("::ffff:192.0.2.1").unwrap();
+    assert!(admit("192.0.2.1").is_none());
+    let c = admit("192.0.2.2").unwrap();
+    let d = admit("2001:db8::2").unwrap();
+    assert!(admit("2001:db8::1").is_none());
+    drop((a, b));
+    assert!(admit("2001:db8::3").is_none());
+    let e = admit("2001:db8::1").unwrap();
+    let f = admit("2001:db8::1").unwrap();
+    drop((c, d, e, f));
+    assert!(capacity.state.lock().unwrap().clients.is_empty());
 }
 
 #[test]

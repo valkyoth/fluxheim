@@ -427,7 +427,7 @@ where
     H: NativeHttp1Handler,
 {
     let source = proxy_source_with_timeout(&mut stream, &proxy_protocol, peer_addr, policy).await?;
-    if !permit.verify(source) {
+    if proxy_protocol.enabled() && !permit.verify(source) {
         fluxheim_observability::operational::metrics::record(
             fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
         );

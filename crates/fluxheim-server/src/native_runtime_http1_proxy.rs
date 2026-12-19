@@ -358,7 +358,13 @@ impl NativeHttp1ProxyRuntime {
             let openssl_acceptor = self.openssl_acceptor.clone();
             let handle = tokio::spawn(async move {
                 let result = match listener.protocol {
-                    ListenerProtocol::Http if listener.proxy_protocol_enabled => {
+                    ListenerProtocol::Http
+                        if listener.proxy_protocol_enabled
+                            || matches!(
+                                proxy_protocol,
+                                crate::ProxyProtocolPolicy::HeaderOnly { .. }
+                            ) =>
+                    {
                         serve_native_http1_listener_with_proxy_protocol(
                             listener.listener,
                             policy,

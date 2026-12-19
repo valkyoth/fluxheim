@@ -118,6 +118,39 @@ async fn downstream_proxy_v2_get(
 }
 
 #[tokio::test]
+async fn header_only_proxy_accepts_two_sockets_without_a_preamble_and_rejects_a_third() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut config = fluxheim_config::Config::default();
+        config.server.listen = vec!["127.0.0.1:0".into()];
+        config.server.trusted_proxies = vec!["127.0.0.1".into()];
+        config.server.limits.max_connections_per_client = 1;
+        config.server.limits.max_connections_per_trusted_proxy = Some(2);
+        config.proxy.upstream = Some(upstream_assert_client_identity("203.0.113.10").await.to_string());
+        let plan = ServerPlan::from_config(&config).unwrap();
+        let runtime = NativeHttp1ProxyRuntime::bind_from_config(&config, &plan).await.unwrap();
+        let address = runtime.local_addrs()[0];
+        let supervisor = NativeBackgroundSupervisor::new();
+        let handle = runtime.start(&supervisor);
+        let first = TcpStream::connect(address).await.unwrap();
+        let mut second = TcpStream::connect(address).await.unwrap();
+        let mut third = TcpStream::connect(address).await.unwrap();
+        match third.read(&mut [0]).await {
+            Ok(n) => assert_eq!(n, 0),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+        }
+        second.write_all(b"GET / HTTP/1.1\r\nHost: native.test\r\nX-Forwarded-For: 203.0.113.10\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        second.read_to_string(&mut response).await.unwrap();
+        assert!(response.ends_with("proxy-ok"));
+        drop(first);
+        assert!(supervisor.shutdown());
+        for result in handle.join().await {
+            result.unwrap();
+        }
+    }).await.expect("bounded header-only proxy exchange");
+}
+
+#[tokio::test]
 async fn native_http1_proxy_runtime_binds_launch_plan_and_serves_proxy_listener() {
     let upstream = upstream_response("runtime-ok").await;
     let mut config = fluxheim_config::Config::default();

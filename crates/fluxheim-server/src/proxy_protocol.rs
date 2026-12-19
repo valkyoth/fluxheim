@@ -7,6 +7,11 @@ pub use fluxheim_protocol::ProxyProtocolTrustedSource;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProxyProtocolPolicy {
     Off,
+    /// No wire preamble. Only the direct peer can qualify for this socket allowance.
+    HeaderOnly {
+        trusted_sources: std::sync::Arc<[ProxyProtocolTrustedSource]>,
+        max_connections_per_trusted_proxy: usize,
+    },
     V1 {
         trusted_sources: Vec<ProxyProtocolTrustedSource>,
     },
@@ -17,13 +22,19 @@ pub enum ProxyProtocolPolicy {
 
 impl ProxyProtocolPolicy {
     pub const fn enabled(&self) -> bool {
-        !matches!(self, Self::Off)
+        matches!(self, Self::V1 { .. } | Self::V2 { .. })
     }
 }
 
 pub(crate) fn proxy_protocol_policy_from_config(
     config: &Config,
 ) -> Result<ProxyProtocolPolicy, ServerPlanError> {
+    config
+        .server
+        .validate_trusted_proxy_connection_limit()
+        .map_err(|error| ServerPlanError::UnsupportedProcessSetting {
+            reason: error.to_string(),
+        })?;
     let trusted_sources = config
         .server
         .trusted_proxies
@@ -32,7 +43,15 @@ pub(crate) fn proxy_protocol_policy_from_config(
         .collect::<Result<Vec<_>, _>>()?;
 
     match config.server.proxy_protocol {
-        DownstreamProxyProtocol::Off => Ok(ProxyProtocolPolicy::Off),
+        DownstreamProxyProtocol::Off => {
+            match config.server.limits.max_connections_per_trusted_proxy {
+                Some(limit) => Ok(ProxyProtocolPolicy::HeaderOnly {
+                    trusted_sources: trusted_sources.into(),
+                    max_connections_per_trusted_proxy: limit,
+                }),
+                None => Ok(ProxyProtocolPolicy::Off),
+            }
+        }
         DownstreamProxyProtocol::V1 => Ok(ProxyProtocolPolicy::V1 { trusted_sources }),
         DownstreamProxyProtocol::V2 => Ok(ProxyProtocolPolicy::V2 { trusted_sources }),
     }
@@ -52,6 +71,20 @@ fn parse_proxy_protocol_trusted_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_rejects_misconfigured_header_only_allowances() {
+        let mut config = Config::default();
+        config.server.limits.max_connections_per_trusted_proxy = Some(512);
+        assert!(crate::ServerPlan::from_config(&config).is_err());
+        config.server.trusted_proxies = vec!["127.0.0.1".into()];
+        assert!(crate::ServerPlan::from_config(&config).is_ok());
+        config.server.proxy_protocol = DownstreamProxyProtocol::V2;
+        assert!(crate::ServerPlan::from_config(&config).is_err());
+        config.server.proxy_protocol = DownstreamProxyProtocol::Off;
+        config.server.limits.max_connections_per_trusted_proxy = Some(1025);
+        assert!(crate::ServerPlan::from_config(&config).is_err());
+    }
 
     #[test]
     fn trusted_source_contains_exact_and_cidr_matches() {
