@@ -233,6 +233,9 @@ or running certificate-only reload refreshes it. Existing authenticated sessions
 need a deliberate drain/isolation policy during an incident. The rustls
 certificate resolver reloads server identities, not the client verifier.
 Backend-specific reload details are not a portable CRL refresh contract.
+Alert on `fluxheim_acme_events_total{event="reload_failed"}` increasing and
+on served-certificate expiry; a previously loaded managed certificate whose
+files disappear deliberately blocks certificate-only reload until repaired.
 
 ## Replace Server Certificates Safely
 

@@ -405,8 +405,16 @@ mod tests {
         );
         let name = ServerName::try_from("localhost").unwrap().to_owned();
         let mut first_client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
-        let mut first_server = ServerConnection::new(server_before).unwrap();
+        let mut first_server = ServerConnection::new(server_before.clone()).unwrap();
         assert!(handshake(&mut first_client, &mut first_server));
+
+        let mut repeat_client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
+        let mut repeat_server = ServerConnection::new(server_before).unwrap();
+        assert!(handshake(&mut repeat_client, &mut repeat_server));
+        assert_eq!(
+            repeat_server.handshake_kind(),
+            Some(rustls::HandshakeKind::Full)
+        );
 
         std::fs::write(&crl_path, client.crl_pem).unwrap();
         config.tls.client_auth.crl_path = Some(crl_path);
