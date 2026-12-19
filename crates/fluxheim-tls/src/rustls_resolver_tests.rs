@@ -46,6 +46,23 @@ fn managed_certificate_is_pending_when_either_file_is_missing()
 }
 
 #[test]
+fn missing_managed_key_does_not_replace_loaded_certificate() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let selector = crate::listener::managed_test_selector(StaticCertificateConfig {
+        cert_path: fixture.cert_path,
+        key_path: fixture.key_path.clone(),
+    });
+    let resolver = RustlsDownstreamCertificateResolver::new(&selector).unwrap();
+    assert_eq!(resolver.loaded_certificate_count(), 1);
+    std::fs::remove_file(&fixture.key_path).unwrap();
+    assert!(matches!(
+        resolver.reload(),
+        Err(RustlsDownstreamCertificateError::PendingManagedCertificateDuringReload { index: 0 })
+    ));
+    assert_eq!(resolver.loaded_certificate_count(), 1);
+}
+
+#[test]
 fn certificate_chain_count_is_bounded() {
     let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("chain.pem");

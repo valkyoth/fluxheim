@@ -82,6 +82,12 @@ pub enum RustlsDownstreamCertificateError {
     DuplicateTlsAlpnSni { sni: String },
     #[error("TLS-ALPN challenge certificate count exceeds {maximum}")]
     TooManyTlsAlpnCertificates { maximum: usize },
+    #[error(
+        "managed certificate at slot {index} is missing during reload; previous generation retained"
+    )]
+    PendingManagedCertificateDuringReload { index: usize },
+    #[error("certificate reload lock is poisoned")]
+    ReloadStatePoisoned,
 }
 
 #[derive(Debug, Default)]
@@ -100,6 +106,7 @@ mod challenge_store;
 pub struct RustlsDownstreamCertificateResolver {
     selector: DownstreamCertificateSelector,
     certificates: arc_swap::ArcSwap<Vec<Option<Arc<CertifiedKey>>>>,
+    reload_operation: std::sync::Mutex<()>,
     tls_alpn_challenge: Option<RustlsTlsAlpnChallenge>,
 }
 
@@ -155,12 +162,28 @@ impl RustlsDownstreamCertificateResolver {
         Ok(Self {
             selector: selector.clone(),
             certificates: arc_swap::ArcSwap::from_pointee(certificates),
+            reload_operation: std::sync::Mutex::new(()),
             tls_alpn_challenge,
         })
     }
 
     pub fn reload(&self) -> Result<(), RustlsDownstreamCertificateError> {
+        let _operation = self
+            .reload_operation
+            .lock()
+            .map_err(|_| RustlsDownstreamCertificateError::ReloadStatePoisoned)?;
         let certificates = load_rustls_certified_keys(&self.selector)?;
+        if let Some((index, _)) = certificates
+            .iter()
+            .enumerate()
+            .find(|(index, certificate)| {
+                self.selector.certificate_is_managed_acme(*index) && certificate.is_none()
+            })
+        {
+            return Err(
+                RustlsDownstreamCertificateError::PendingManagedCertificateDuringReload { index },
+            );
+        }
         self.certificates.store(Arc::new(certificates));
         Ok(())
     }

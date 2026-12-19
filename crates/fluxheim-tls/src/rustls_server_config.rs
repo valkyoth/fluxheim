@@ -110,8 +110,8 @@ pub fn build_rustls_downstream_server_config(
     };
     let mut config = builder.with_cert_resolver(cert_resolver);
     config.alpn_protocols = rustls_alpn_protocols(tls, acme_tls_alpn_protocol);
-    if acme_tls_alpn_protocol.is_some() {
-        // A resumed session must never outlive a challenge lease.
+    if acme_tls_alpn_protocol.is_some() || tls.client_auth.mode != TlsClientAuthMode::Off {
+        // Challenge leases and client-auth policy must be checked on every connection.
         config.send_tls13_tickets = 0;
         config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     }
@@ -293,6 +293,34 @@ mod tests {
             Err(RustlsDownstreamServerConfigError::TooManyClientAuthCa { path, .. })
                 if path == ca_path
         ));
+    }
+
+    #[test]
+    fn client_auth_disables_resumption_for_both_optional_and_required_modes() {
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
+        let ca_path = directory.path().join("client-ca.pem");
+        std::fs::copy("../../tests/fixtures/tls/localhost-cert.pem", &ca_path).unwrap();
+        let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+        let certificate = StaticCertificateConfig {
+            cert_path: fixture.cert_path,
+            key_path: fixture.key_path,
+        };
+        let mut config = Config::default();
+        config.tls.enabled = true;
+        config.tls.certificates = vec![certificate];
+        let selector = DownstreamCertificateSelector::from_config(&config).unwrap();
+        let resolver = Arc::new(RustlsDownstreamCertificateResolver::new(&selector).unwrap());
+        for mode in [TlsClientAuthMode::Optional, TlsClientAuthMode::Required] {
+            config.tls.client_auth = TlsClientAuthConfig {
+                mode,
+                ca_path: Some(ca_path.clone()),
+                crl_path: None,
+            };
+            let server =
+                build_rustls_downstream_server_config(&config.tls, resolver.clone(), None).unwrap();
+            assert_eq!(server.send_tls13_tickets, 0);
+            assert!(!server.session_storage.can_cache());
+        }
     }
 
     #[test]

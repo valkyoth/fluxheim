@@ -61,6 +61,32 @@ fn bounded_reload_retry_completes_after_drained_generation_is_released() {
 }
 
 #[test]
+fn reload_waits_across_multiple_poll_slices_until_original_deadline() {
+    let (config, selector, certificate, _fixture) = openssl_sni_test_config();
+    let store =
+        Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &config.tls, None).unwrap());
+    let acceptor = build_openssl_downstream_acceptor(&config.tls, &certificate).unwrap();
+    let mut retained_ssl = Ssl::new(acceptor.context()).unwrap();
+    store
+        .apply_certificate_for_sni(None, &mut retained_ssl)
+        .unwrap();
+    store.reload().unwrap();
+
+    let (started, ready) = std::sync::mpsc::channel();
+    let reload = thread::spawn(move || {
+        started.send(()).unwrap();
+        store.reload_after_generation_drain(std::time::Duration::from_secs(3))
+    });
+    ready
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap();
+    thread::sleep(std::time::Duration::from_millis(250));
+    assert!(poll_connection_drain_once(&retained_ssl).is_ready());
+    drop(retained_ssl);
+    reload.join().unwrap().unwrap();
+}
+
+#[test]
 fn bounded_reload_wakes_every_connection_in_drained_generation() {
     let (config, selector, certificate, _fixture) = openssl_sni_test_config();
     let store =

@@ -38,6 +38,127 @@ fn tls12_only_allowlist_disables_tls13_defaults() {
 }
 
 #[test]
+fn client_auth_disables_session_cache_and_tickets() {
+    let directory = crate::test_certificates::tls_test_directory().unwrap();
+    let ca_path = directory.path().join("ca.pem");
+    std::fs::copy("../../tests/fixtures/tls/localhost-cert.pem", &ca_path).unwrap();
+    for mode in [TlsClientAuthMode::Optional, TlsClientAuthMode::Required] {
+        let tls = TlsConfig {
+            client_auth: TlsClientAuthConfig {
+                mode,
+                ca_path: Some(ca_path.clone()),
+                crl_path: None,
+            },
+            ..TlsConfig::default()
+        };
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        let auth = OpenSslClientAuthPolicy::load(&tls).unwrap();
+        apply_tls_policy(&mut builder, &tls, &auth, 16).unwrap();
+        assert_eq!(
+            builder.set_session_cache_mode(SslSessionCacheMode::SERVER),
+            SslSessionCacheMode::OFF
+        );
+        assert!(builder.options().contains(SslOptions::NO_TICKET));
+        assert!(builder.options().contains(SslOptions::NO_RENEGOTIATION));
+        assert_eq!(builder.build().into_context().num_tickets(), 0);
+    }
+}
+
+#[test]
+fn ordinary_openssl_listener_disables_stateless_tickets() {
+    let tls = TlsConfig::default();
+    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    let auth = OpenSslClientAuthPolicy::load(&tls).unwrap();
+    apply_tls_policy(&mut builder, &tls, &auth, 16).unwrap();
+    assert!(builder.options().contains(SslOptions::NO_TICKET));
+}
+
+#[cfg(not(feature = "tls-openssl-fips"))]
+#[test]
+fn required_compliance_is_rejected_before_certificate_io() {
+    let mut tls = TlsConfig::default();
+    tls.fips.required = true;
+    let certificate = StaticCertificateConfig {
+        cert_path: PathBuf::from("does-not-exist.crt"),
+        key_path: PathBuf::from("does-not-exist.key"),
+    };
+    assert!(matches!(
+        build_openssl_downstream_acceptor(&tls, &certificate),
+        Err(OpenSslDownstreamAcceptorError::Compliance(_))
+    ));
+    let selector = crate::listener::managed_test_selector(certificate.clone());
+    assert!(matches!(
+        OpenSslDownstreamCertificateStore::new(&selector, &tls, None),
+        Err(OpenSslDownstreamCertificateStoreError::Certificate(
+            OpenSslDownstreamAcceptorError::Compliance(_)
+        ))
+    ));
+    let ordinary = TlsConfig::default();
+    let store =
+        Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &ordinary, None).unwrap());
+    assert!(matches!(
+        build_openssl_downstream_acceptor_with_sni_store(&tls, &certificate, store),
+        Err(OpenSslDownstreamAcceptorError::Compliance(_))
+    ));
+}
+
+#[test]
+fn unsupported_alpn_fails_the_handshake() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let certificate = StaticCertificateConfig {
+        cert_path: fixture.cert_path,
+        key_path: fixture.key_path,
+    };
+    let acceptor = build_openssl_downstream_acceptor(&TlsConfig::default(), &certificate).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        assert!(acceptor.accept(stream).is_err());
+    });
+    let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    connector.set_verify(SslVerifyMode::NONE);
+    connector.set_alpn_protos(b"\x04smtp").unwrap();
+    let stream = TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    assert!(connector.build().connect("localhost", stream).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn encrypted_private_key_is_rejected_without_prompt() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let private = PKey::private_key_from_pem(&std::fs::read(&fixture.key_path).unwrap()).unwrap();
+    let encrypted = private
+        .private_key_to_pem_pkcs8_passphrase(
+            openssl::symm::Cipher::aes_256_cbc(),
+            &std::process::id().to_be_bytes(),
+        )
+        .unwrap();
+    let encrypted_path = fixture.key_path.with_extension("encrypted.pem");
+    crate::test_certificates::write_private_test_file(&encrypted_path, &encrypted).unwrap();
+    let certificate = StaticCertificateConfig {
+        cert_path: fixture.cert_path,
+        key_path: encrypted_path,
+    };
+    assert!(matches!(
+        load_private_key(&certificate),
+        Err(OpenSslDownstreamAcceptorError::ParsePrivateKey { .. })
+    ));
+}
+
+#[test]
 fn certificate_chain_count_is_bounded() {
     let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("chain.pem");
@@ -194,6 +315,32 @@ fn sni_store_reload_rejects_mismatched_certificate_key_without_replacing_context
         .public_key()
         .unwrap();
     assert!(active_public_key.public_eq(&original_public_key));
+}
+
+#[test]
+fn missing_managed_key_keeps_openssl_generation_and_startup_can_be_pending() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let certificate = StaticCertificateConfig {
+        cert_path: fixture.cert_path,
+        key_path: fixture.key_path.clone(),
+    };
+    let selector = crate::listener::managed_test_selector(certificate.clone());
+    let tls = TlsConfig::default();
+    let store = OpenSslDownstreamCertificateStore::new(&selector, &tls, None).unwrap();
+    assert_eq!(store.loaded_certificate_count(), 1);
+    std::fs::remove_file(&fixture.key_path).unwrap();
+    assert!(matches!(
+        store.reload(),
+        Err(
+            OpenSslDownstreamCertificateStoreError::PendingManagedCertificateDuringReload {
+                index: 0
+            }
+        )
+    ));
+    assert_eq!(store.loaded_certificate_count(), 1);
+    let pending = Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &tls, None).unwrap());
+    assert_eq!(pending.loaded_certificate_count(), 0);
+    build_openssl_downstream_acceptor_with_sni_store(&tls, &certificate, pending).unwrap();
 }
 
 #[test]

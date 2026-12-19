@@ -168,6 +168,20 @@ impl DownstreamCertificateSelector {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn managed_test_selector(
+    certificate: StaticCertificateConfig,
+) -> DownstreamCertificateSelector {
+    DownstreamCertificateSelector {
+        certificates: vec![certificate.clone()],
+        fallback_certificate: certificate,
+        managed_acme: vec![true],
+        default_index: 0,
+        exact_hosts: HashMap::new(),
+        wildcard_hosts: HashMap::new(),
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DownstreamCertificateSource {
     pub certificate: StaticCertificateConfig,

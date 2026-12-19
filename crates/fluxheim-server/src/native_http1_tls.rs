@@ -398,7 +398,9 @@ fn configure_openssl_client_cert(
     };
     let key_contents = read_upstream_tls_secret_file(key_path)?;
     let key = key_contents
-        .with_secret(PKey::private_key_from_pem)
+        .with_secret(|pem| {
+            PKey::private_key_from_pem_callback(pem, |_| Err(openssl::error::ErrorStack::get()))
+        })
         .map_err(|error| {
             NativeHttp1Error::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -487,5 +489,34 @@ mod tests {
             OPENSSL_UPSTREAM_TLS13_CIPHERS,
             "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encrypted_upstream_client_key_fails_without_prompt() {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let cert_path = directory.path().join("client.crt");
+        let key_path = directory.path().join("client.key");
+        let fixture = std::fs::read("../../tests/fixtures/tls/localhost-key.pem").unwrap();
+        let key = PKey::private_key_from_pem(&fixture).unwrap();
+        let encrypted = key
+            .private_key_to_pem_pkcs8_passphrase(
+                openssl::symm::Cipher::aes_256_cbc(),
+                &std::process::id().to_be_bytes(),
+            )
+            .unwrap();
+        std::fs::copy("../../tests/fixtures/tls/localhost-cert.pem", &cert_path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_path)
+            .unwrap();
+        file.write_all(&encrypted).unwrap();
+        let mut builder = openssl::ssl::SslConnector::builder(SslMethod::tls_client()).unwrap();
+        assert!(configure_openssl_client_cert(&mut builder, &cert_path, &key_path).is_err());
     }
 }

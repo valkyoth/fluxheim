@@ -33,6 +33,19 @@ impl OpenSslDownstreamCertificateStore {
             self.session_cache_entries_per_context,
             self.pending_managed_certificate_recorder,
         )?;
+        if let Some((index, _)) = certificates
+            .iter()
+            .enumerate()
+            .find(|(index, certificate)| {
+                self.selector.certificate_is_managed_acme(*index) && certificate.is_none()
+            })
+        {
+            return Err(
+                OpenSslDownstreamCertificateStoreError::PendingManagedCertificateDuringReload {
+                    index,
+                },
+            );
+        }
         let lease = self.reload_generations.new_lease();
         let generation = Arc::new(OpenSslCertificateGeneration {
             certificates,
@@ -63,13 +76,13 @@ impl OpenSslDownstreamCertificateStore {
                     },
                 ) => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero()
-                        || !self
-                            .reload_generations
-                            .wait_for_capacity(OPENSSL_RELOAD_POLICY_GENERATIONS, remaining)?
-                    {
+                    if remaining.is_zero() {
                         return Err(error);
                     }
+                    self.reload_generations.wait_for_capacity(
+                        OPENSSL_RELOAD_POLICY_GENERATIONS,
+                        remaining.min(Duration::from_millis(100)),
+                    )?;
                 }
                 Err(error) => return Err(error),
             }

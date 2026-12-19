@@ -215,6 +215,12 @@ Rustls rejects unknown revocation status and expired lists; OpenSSL uses full
 chain CRL checks. Empty/malformed/oversized bundles fail construction. Without
 this field, CA trust validation does not perform CRL revocation checking.
 
+Both downstream TLS backends disable session resumption whenever client
+authentication is optional or required. Each new connection performs a full
+client-certificate check; existing open connections are not retroactively
+revoked. OpenSSL also disables stateless session tickets for non-mTLS listeners
+so their keys cannot remain valid indefinitely across certificate reloads.
+
 Client CA/CRL policy is constructed for the listener. Use a controlled process
 replacement to refresh trust/revocation policy; do not assume changing a file
 or running certificate-only reload refreshes it. Existing authenticated sessions

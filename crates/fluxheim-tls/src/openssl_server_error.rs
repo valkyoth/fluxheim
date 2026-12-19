@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum OpenSslDownstreamAcceptorError {
+    #[error("OpenSSL downstream compliance policy failed: {0}")]
+    Compliance(String),
     #[error("failed to build OpenSSL downstream TLS acceptor: {0}")]
     BuildAcceptor(#[source] openssl::error::ErrorStack),
     #[error("failed to read TLS certificate chain {path}: {source}")]
@@ -135,6 +137,10 @@ pub enum OpenSslDownstreamAcceptorError {
 pub enum OpenSslDownstreamCertificateStoreError {
     #[error(transparent)]
     Certificate(#[from] OpenSslDownstreamAcceptorError),
+    #[error(
+        "managed certificate at slot {index} is missing during reload; previous generation retained"
+    )]
+    PendingManagedCertificateDuringReload { index: usize },
     #[error(
         "failed to inspect managed certificate paths; cert={cert_path} key={key_path}: {source}"
     )]

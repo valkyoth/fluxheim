@@ -2,9 +2,14 @@ use std::fs;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use fluxheim_config::{StaticCertificateConfig, TlsAlpnPolicy, TlsConfig, TlsProtocolVersion};
+use fluxheim_config::{
+    StaticCertificateConfig, TlsAlpnPolicy, TlsClientAuthMode, TlsConfig, TlsProtocolVersion,
+};
 use openssl::pkey::{PKey, Private};
-use openssl::ssl::{AlpnError, NameType, SniError, SslAcceptor, SslContext, SslMethod, SslVersion};
+use openssl::ssl::{
+    AlpnError, NameType, SniError, SslAcceptor, SslContext, SslMethod, SslOptions,
+    SslSessionCacheMode, SslVersion,
+};
 use openssl::x509::X509;
 #[path = "openssl_client_auth.rs"]
 mod client_auth;
@@ -31,6 +36,24 @@ const MAX_PROJECTED_OPENSSL_SNI_POLICY_BYTES: usize = 128 * 1024 * 1024;
 const OPENSSL_SESSION_CACHE_BUDGET: usize = 4096;
 const OPENSSL_RELOAD_POLICY_GENERATIONS: usize = 2;
 
+fn enforce_openssl_compliance(tls: &TlsConfig) -> Result<(), OpenSslDownstreamAcceptorError> {
+    if !tls.compliance_mode().required() {
+        return Ok(());
+    }
+    #[cfg(feature = "tls-openssl-fips")]
+    {
+        crate::provider::activate_openssl_fips_provider()
+            .map(|_| ())
+            .map_err(OpenSslDownstreamAcceptorError::Compliance)
+    }
+    #[cfg(not(feature = "tls-openssl-fips"))]
+    {
+        Err(OpenSslDownstreamAcceptorError::Compliance(
+            "required FIPS mode needs the tls-openssl-fips feature".to_owned(),
+        ))
+    }
+}
+
 pub struct OpenSslDownstreamCertificateStore {
     selector: DownstreamCertificateSelector,
     tls: TlsConfig,
@@ -52,6 +75,7 @@ impl OpenSslDownstreamCertificateStore {
         tls: &TlsConfig,
         pending_managed_certificate_recorder: Option<fn()>,
     ) -> Result<Self, OpenSslDownstreamCertificateStoreError> {
+        enforce_openssl_compliance(tls)?;
         let client_auth = OpenSslClientAuthPolicy::load(tls)?;
         let session_cache_entries_per_context = validate_openssl_sni_context_budget(
             selector.certificates().len(),
@@ -160,6 +184,7 @@ pub fn build_openssl_downstream_acceptor(
     tls: &TlsConfig,
     certificate: &StaticCertificateConfig,
 ) -> Result<SslAcceptor, OpenSslDownstreamAcceptorError> {
+    enforce_openssl_compliance(tls)?;
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())
         .map_err(OpenSslDownstreamAcceptorError::BuildAcceptor)?;
     apply_certificate(&mut builder, certificate)?;
@@ -178,9 +203,20 @@ pub fn build_openssl_downstream_acceptor_with_sni_store(
     certificate: &StaticCertificateConfig,
     store: Arc<OpenSslDownstreamCertificateStore>,
 ) -> Result<SslAcceptor, OpenSslDownstreamAcceptorError> {
+    enforce_openssl_compliance(tls)?;
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())
         .map_err(OpenSslDownstreamAcceptorError::BuildAcceptor)?;
-    apply_certificate(&mut builder, certificate)?;
+    let default_index = store.selector.default_certificate_index();
+    let pending_default = store.selector.certificate_is_managed_acme(default_index)
+        && store
+            .generation
+            .load()
+            .certificates
+            .get(default_index)
+            .is_some_and(Option::is_none);
+    if !pending_default {
+        apply_certificate(&mut builder, certificate)?;
+    }
     let store_for_callback = store.clone();
     builder.set_servername_callback(move |ssl, _alert| {
         let sni = ssl.servername(NameType::HOST_NAME).map(str::to_owned);
@@ -284,7 +320,9 @@ fn load_private_key(
             }
         })?;
     bytes
-        .with_secret(PKey::private_key_from_pem)
+        .with_secret(|pem| {
+            PKey::private_key_from_pem_callback(pem, |_| Err(openssl::error::ErrorStack::get()))
+        })
         .map_err(|source| OpenSslDownstreamAcceptorError::ParsePrivateKey {
             path: certificate.key_path.clone(),
             source,
@@ -389,9 +427,19 @@ fn apply_tls_policy(
     session_cache_entries: i32,
 ) -> Result<(), OpenSslDownstreamAcceptorError> {
     builder.set_session_cache_size(session_cache_entries);
+    builder.set_options(SslOptions::NO_TICKET | SslOptions::NO_RENEGOTIATION);
+    builder
+        .set_session_id_context(b"fluxheim-downstream")
+        .map_err(OpenSslDownstreamAcceptorError::ApplyProtocol)?;
+    if tls.client_auth.mode != TlsClientAuthMode::Off {
+        builder.set_session_cache_mode(SslSessionCacheMode::OFF);
+        builder
+            .set_num_tickets(0)
+            .map_err(OpenSslDownstreamAcceptorError::ApplyProtocol)?;
+    }
     let alpn = openssl_alpn_wire(tls.effective_alpn());
     builder.set_alpn_select_callback(move |_ssl, client| {
-        openssl::ssl::select_next_proto(alpn, client).ok_or(AlpnError::NOACK)
+        openssl::ssl::select_next_proto(alpn, client).ok_or(AlpnError::ALERT_FATAL)
     });
     builder
         .set_groups_list(&openssl_curve_list(&tls.effective_curve_preferences()))
