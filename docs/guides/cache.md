@@ -233,6 +233,16 @@ must use the matching header value. Never use this to share authenticated data.
 
 ## Freshness And Origin Failures
 
+Requests with a body, trailers, a client certificate or a method override
+(`X-HTTP-Method-Override`, `X-HTTP-Method` or `X-Method-Override`) bypass
+shared proxy lookup and storage, including slices. These inputs are absent
+from the shared key. Ordinary HTTPS without a client certificate is unaffected.
+
+**Upgrading:** if your origin used any of these inputs to choose a response,
+purge the affected entries or rotate `key_namespace` before serving traffic
+from an existing cache. Older entries do not record which inputs produced
+them. Apply the change to every peer that can supply a fill.
+
 For a cacheable, bodyless GET, Fluxheim evaluates the visitor's conditions on
 the selected response, including after a shared fill or eligible stale fallback.
 A conditional miss still uses fill locking and origin admission. An
@@ -241,7 +251,10 @@ stored object's validators, not the visitor's. A weak and strong ETag with
 the same opaque value can match. A conflicting or repeated ETag cannot refresh
 the cached body. If a 304 cannot refresh the object, the foreground request
 can make one unconditional GET on the selected backend, without another retry
-sequence.
+sequence. Budget for two origin requests in this case, for example when a
+304 changes freshness to `max-age=0`. Full-object revalidation and refetch
+omit both `Range` and `If-Range`: a resumed download may receive a complete
+200 response instead of bytes from a different version.
 
 The memory tier tracks expiry and insertion order. If the purge index fills,
 one admission can reclaim up to 64 rows, expired first and then oldest. A
@@ -284,12 +297,15 @@ information; classification does not search error-message text.
 | `connect` | Remaining connection-setup failures, including refusal |
 | `read` | Remaining transport failures while receiving the origin response |
 | `write` | Remaining transport failures while sending the origin request |
-| `http-status` | Eligible upstream 5xx responses, additionally filtered by `stale_if_error_statuses` |
+| `http-status` | Eligible upstream 5xx responses and local upstream buffer exhaustion (503), filtered by `stale_if_error_statuses` |
 | `other` | Unclassified failures; permission errors outside TLS remain here |
 
 The table is ordered by precedence for overlapping transport errors. For
 example, a read timeout requires `timeout`, not `read`; a broken pipe while
 writing requires `connection-closed`, not `write`.
+If the full GET after a 304 fails, the same categories and stored stale
+window apply. To exclude local buffer pressure, omit 503 from a nonempty
+status allowlist or disable the `http-status` category.
 
 For public content where an origin outage may be covered by a previously
 cached response, merge these settings into the applicable cache table:

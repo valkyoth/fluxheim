@@ -58,6 +58,9 @@ impl Display for ConfigError {
                 )
             }
             Self::EmptyProcessPath { field } => write!(formatter, "{field} cannot be empty"),
+            Self::InvalidUpstreamBufferLimits => formatter.write_str(
+                "server.limits upstream buffers require whole KiB: upstream_buffer_total_bytes must be 1 MiB to 64 GiB and upstream_buffer_per_client_bytes must be positive and at most half the total"
+            ),
             Self::InvalidLimit { field } => write!(formatter, "{field} must be greater than zero"),
             Self::InvalidLimitRelationship {
                 field,

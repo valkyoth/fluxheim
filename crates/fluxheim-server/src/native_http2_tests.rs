@@ -42,6 +42,34 @@ async fn production_connection_expires_before_first_stream_and_at_max_age() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn max_age_preserves_the_active_stream_deadlines() {
+    let (client_io, server_io) = tokio::io::duplex(8192);
+    let long = Duration::from_secs(120);
+    let policy = DownstreamHttp2Policy::default()
+        .with_connection_timeouts(long, long, Duration::from_secs(1))
+        .with_handler_timeout(long);
+    let server = tokio::spawn(serve_native_http2_connection(
+        server_io,
+        policy,
+        Arc::new(|_: NativeHttp2Request| async {
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            NativeHttp2Response::no_content()
+        }),
+    ));
+    let (mut client, conn) = h2::client::handshake(client_io).await.unwrap();
+    let driver = tokio::spawn(conn);
+    let (response, _) = client.send_request(http::Request::new(()), true).unwrap();
+    assert_eq!(response.await.unwrap().status(), 204);
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    drop(client);
+    let _ = driver.await.unwrap();
+}
+
 #[tokio::test]
 async fn idle_and_max_age_drain_queued_data() {
     let short = Duration::from_millis(100);

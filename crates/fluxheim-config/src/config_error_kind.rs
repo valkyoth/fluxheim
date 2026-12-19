@@ -42,6 +42,7 @@ pub enum ConfigError {
     EmptyProcessPath {
         field: &'static str,
     },
+    InvalidUpstreamBufferLimits,
     InvalidLimit {
         field: &'static str,
     },

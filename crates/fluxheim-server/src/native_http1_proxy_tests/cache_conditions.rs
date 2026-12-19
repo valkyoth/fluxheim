@@ -66,6 +66,7 @@ async fn origin(listener: TcpListener, responses: Vec<String>) {
             head.push(stream.read_u8().await.unwrap());
         }
         let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        assert!(!head.lines().any(|line| line.starts_with("range:")));
         let validators: Vec<_> = head
             .lines()
             .filter(|line| line.starts_with("if-"))
@@ -76,6 +77,114 @@ async fn origin(listener: TcpListener, responses: Vec<String>) {
             assert!(validators.is_empty());
         }
         stream.write_all(response.as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn shared_cache_declines_unkeyed_inputs_on_lookup_and_store() {
+    use crate::native_http1_proxy_memory_cache::NativeProxyCacheLookup;
+    let proxy = cached_proxy("127.0.0.1:8080".parse().unwrap(), false);
+    let cache = proxy.cache.as_ref().unwrap();
+    let mut ordinary = native_proxy_test_request_for("/asset.png");
+    ordinary.downstream_tls = true;
+    ordinary.tls_identity = Some(crate::NativeHttp1TlsClientIdentity {
+        version: Some("TLSv1.3".into()),
+        ..Default::default()
+    });
+    let NativeProxyCacheLookup::Miss { key, .. } =
+        cache.lookup_with_key_components(&ordinary, &[]).await
+    else {
+        panic!("expected cold cache")
+    };
+    let response = crate::NativeHttp1Response::new(200, "OK", b"shared")
+        .with_header("content-type", "image/png")
+        .with_header("cache-control", "max-age=60");
+    cache.store(&key, &ordinary, &response).await.unwrap();
+    let mut body = ordinary.metadata_snapshot();
+    body.body = crate::NativeHttp1RequestBody::from_vec(b"input".to_vec());
+    let mut trailers = ordinary.metadata_snapshot();
+    trailers.trailers.push(("test".into(), "value".into()));
+    let mut identity = ordinary.metadata_snapshot();
+    identity.tls_identity.as_mut().unwrap().cert_sha256 = Some("test".into());
+    let mut method = ordinary.metadata_snapshot();
+    method
+        .headers
+        .push(("X-Http-Method-Override".into(), "PUT".into()));
+    for request in [body.metadata_snapshot(), body, trailers, identity, method] {
+        assert!(matches!(
+            cache.lookup_with_key_components(&request, &[]).await,
+            NativeProxyCacheLookup::Bypass(_)
+        ));
+        assert!(cache.store(&key, &request, &response).await.is_err());
+    }
+    assert!(matches!(
+        cache.lookup_with_key_components(&ordinary, &[]).await,
+        NativeProxyCacheLookup::Hit { .. }
+    ));
+}
+
+#[tokio::test]
+async fn refresh_never_forwards_a_range_without_its_validator() {
+    for balanced in [false, true] {
+        if balanced && !cfg!(feature = "load-balancer") {
+            continue;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = cached_proxy(listener.local_addr().unwrap(), balanced);
+        let server = tokio::spawn(origin(
+            listener,
+            vec![
+                FULL.into(),
+                "HTTP/1.1 304 Not Modified\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                    .into(),
+                UPDATED.into(),
+            ],
+        ));
+        assert_eq!(get(&proxy, &[]).await.body(), b"one");
+        expire(&proxy);
+        let response = get(&proxy, &[("Range", "bytes=1-2"), ("If-Range", "\"v1\"")]).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.body(), b"two");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn eligible_stale_survives_refetch_failure_and_local_overload() {
+    use crate::response_retention::{RESPONSE_CLIENT, UpstreamBudget};
+    for balanced in [false, true] {
+        if balanced && !cfg!(feature = "load-balancer") {
+            continue;
+        }
+        for overload in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = cached_proxy(listener.local_addr().unwrap(), balanced);
+            let second = if overload {
+                FULL
+            } else {
+                "HTTP/1.1 304 Not Modified\r\nCache-Control: max-age=0\r\nConnection: close\r\n\r\n"
+            };
+            let server = tokio::spawn(origin(listener, vec![FULL.into(), second.into()]));
+            assert_eq!(get(&proxy, &[]).await.body(), b"one");
+            expire(&proxy);
+            let mut request = native_proxy_test_request_for("/asset.png");
+            let client = "192.0.2.198:4000".parse::<std::net::SocketAddr>().unwrap();
+            request.peer_addr = Some(client);
+            let mut budget = RESPONSE_CLIENT
+                .scope(Some(client.ip()), async { UpstreamBudget::new() })
+                .await;
+            if overload {
+                budget.charge(64 * 1024 * 1024).await.unwrap();
+            }
+            let response = proxy.handle(request).await;
+            server.await.unwrap();
+            assert_eq!(
+                response.status(),
+                200,
+                "balanced={balanced}, overload={overload}"
+            );
+            assert_eq!(response.body(), b"one");
+        }
     }
 }
 

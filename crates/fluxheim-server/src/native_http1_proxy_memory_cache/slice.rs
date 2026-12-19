@@ -39,6 +39,7 @@ impl NativeProxyMemoryCache {
     ) -> Result<Option<NativeCacheSliceResponse>, &'static str> {
         if !self.config.range.enabled
             || !self.config.range.slice.enabled
+            || crate::native_http1_proxy_cache_headers::unkeyed_request_input(request).is_some()
             || self
                 .config
                 .hide_response_headers

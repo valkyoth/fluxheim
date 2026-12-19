@@ -31,6 +31,11 @@ impl NativeProxyMemoryCache {
         request: &NativeHttp1Request,
         key_components: &[NativeProxyCacheKeyComponent],
     ) -> NativeProxyCacheLookup {
+        if let Some(reason) =
+            crate::native_http1_proxy_cache_headers::unkeyed_request_input(request)
+        {
+            return NativeProxyCacheLookup::Bypass(reason);
+        }
         if cache_method_temporarily_bypassed(request.method()) {
             return NativeProxyCacheLookup::Bypass("method-head");
         }
@@ -95,10 +100,7 @@ impl NativeProxyMemoryCache {
             }
         }
         // Only a bodyless GET can be rebuilt as a cache-owned origin probe.
-        if (request.method != "GET"
-            || !request.body.is_empty()
-            || request.body.grpc.is_some()
-            || !request.trailers.is_empty())
+        if request.method != "GET"
             && request.headers.iter().any(|(name, _)| {
                 crate::native_http1_proxy_cache_headers::is_cache_precondition(name)
             })

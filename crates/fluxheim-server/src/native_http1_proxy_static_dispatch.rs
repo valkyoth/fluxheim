@@ -440,7 +440,10 @@ impl NativeHttp1Proxy {
                                 .await
                             {
                                 Ok(entry) => entry,
-                                Err(error) => return self.response_headers.rejection(*error),
+                                Err(error) => {
+                                    last_error = Some(error);
+                                    break;
+                                }
                             }
                         } else {
                             None
@@ -593,18 +596,11 @@ impl NativeHttp1Proxy {
                         )
                         .await;
                 }
-                Err(error) if error.is_local_overload() => {
-                    return self.response_headers.rejection(
-                        NativeHttp1Response::new(
-                            503,
-                            "Service Unavailable",
-                            b"response capacity unavailable\n",
-                        )
-                        .with_retry_after_secs(1)
-                        .close_connection(),
-                    );
-                }
-                Err(error) if retry_allowed && unique_attempts < self.upstreams.len() => {
+                Err(error)
+                    if !error.is_local_overload()
+                        && retry_allowed
+                        && unique_attempts < self.upstreams.len() =>
+                {
                     log::debug!(
                         target: "fluxheim::native_http1",
                         "native HTTP/1 upstream attempt failed before retry: {error:?}"
@@ -654,6 +650,20 @@ impl NativeHttp1Proxy {
                     compression_request,
                 )
                 .await;
+        }
+        if last_error
+            .as_ref()
+            .is_some_and(crate::NativeHttp1Error::is_local_overload)
+        {
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(
+                    503,
+                    "Service Unavailable",
+                    b"response capacity unavailable\n",
+                )
+                .with_retry_after_secs(1)
+                .close_connection(),
+            );
         }
         let mut error_response = native_error_page_response(
             &self.error_pages,

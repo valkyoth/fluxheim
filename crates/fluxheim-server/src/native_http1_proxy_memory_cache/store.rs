@@ -253,6 +253,11 @@ impl NativeProxyMemoryCache {
         mode: NativeCacheStoreMode,
         metadata: NativeProxyCacheStoreMetadata,
     ) -> Result<(), &'static str> {
+        if let Some(reason) =
+            crate::native_http1_proxy_cache_headers::unkeyed_request_input(request)
+        {
+            return Err(reason);
+        }
         if request
             .headers
             .iter()

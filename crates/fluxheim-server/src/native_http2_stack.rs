@@ -233,7 +233,11 @@ where
                 }
                 connection.graceful_shutdown();
                 draining = true;
-                age.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(30));
+                // Age limits admission, not the remaining lifetime of a stream.
+                let drain = policy.request_body_timeout()
+                    .saturating_add(policy.handler_timeout())
+                    .saturating_add(policy.response_write_lifetime());
+                age.set(tokio::time::sleep(drain));
             }
             () = tokio::time::sleep(idle_timeout), if !draining && streams.is_empty() => {
                 // Completed handlers can still have DATA queued in h2.

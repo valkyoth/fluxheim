@@ -14,6 +14,31 @@ pub(crate) fn native_cache_entry_revalidatable(
             || native_entry_first_header(entry, "last-modified").is_some())
 }
 
+// These inputs are absent from the shared representation key. Check before
+// any lookup (including slices), and again before publishing a response.
+pub(crate) fn unkeyed_request_input(request: &NativeHttp1Request) -> Option<&'static str> {
+    if request.body.has_payload() || !request.trailers.is_empty() {
+        return Some("request-body");
+    }
+    if request.tls_identity.as_ref().is_some_and(|tls| {
+        tls.cert_sha256.is_some() || tls.serial_number.is_some() || tls.organization.is_some()
+    }) {
+        return Some("client-certificate");
+    }
+    if request.headers.iter().any(|(name, _)| {
+        [
+            "x-http-method-override",
+            "x-http-method",
+            "x-method-override",
+        ]
+        .iter()
+        .any(|field| name.eq_ignore_ascii_case(field))
+    }) {
+        return Some("method-override");
+    }
+    None
+}
+
 pub(crate) fn is_cache_precondition(name: &str) -> bool {
     [
         "if-none-match",
@@ -32,11 +57,7 @@ pub(crate) fn cache_origin_request(
     request: &NativeHttp1Request,
     stale: Option<&NativeMemoryCacheEntry>,
 ) -> Option<NativeHttp1Request> {
-    if request.method != "GET"
-        || !request.body.is_empty()
-        || request.body.grpc.is_some()
-        || !request.trailers.is_empty()
-    {
+    if request.method != "GET" || unkeyed_request_input(request).is_some() {
         return None;
     }
     if let Some(entry) = stale {
@@ -69,10 +90,12 @@ impl crate::native_http1_proxy_memory_cache::NativeProxyMemoryCache {
         stale: Option<&NativeMemoryCacheEntry>,
         response: &mut NativeHttp1Response,
         transport: impl FnOnce() -> Option<crate::NativeHttp1Upstream>,
-    ) -> Result<Option<NativeMemoryCacheEntry>, Box<NativeHttp1Response>> {
+    ) -> Result<Option<NativeMemoryCacheEntry>, crate::NativeHttp1Error> {
         let invalid = || {
-            NativeHttp1Response::new(502, "Bad Gateway", b"invalid cache revalidation\n")
-                .close_connection()
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid cache revalidation",
+            )
         };
         let entry = stale.ok_or_else(invalid)?;
         if let Ok(refreshed) = self
@@ -82,31 +105,16 @@ impl crate::native_http1_proxy_memory_cache::NativeProxyMemoryCache {
             return Ok(Some(refreshed));
         }
         let mut full = request.metadata_snapshot();
-        full.headers
-            .retain(|(name, _)| !is_cache_precondition(name));
+        full.headers.retain(|(name, _)| {
+            !is_cache_precondition(name) && !name.eq_ignore_ascii_case("range")
+        });
         *response = transport()
             .ok_or_else(invalid)?
             .without_transport_replay()
             .send(&mut full)
-            .await
-            .map_err(|error| {
-                if error.is_local_overload() {
-                    NativeHttp1Response::new(
-                        503,
-                        "Service Unavailable",
-                        b"response capacity unavailable\n",
-                    )
-                    .with_retry_after_secs(1)
-                    .close_connection()
-                } else if crate::native_http1_proxy_request::native_proxy_error_is_timeout(&error) {
-                    NativeHttp1Response::new(504, "Gateway Timeout", b"cache refresh timed out\n")
-                        .close_connection()
-                } else {
-                    invalid()
-                }
-            })?;
+            .await?;
         if response.status() == 304 {
-            return Err(Box::new(invalid()));
+            return Err(invalid().into());
         }
         Ok(None)
     }
@@ -118,7 +126,7 @@ pub(crate) fn native_cache_revalidation_request(
 ) -> NativeHttp1Request {
     request
         .headers
-        .retain(|(name, _)| !is_cache_precondition(name));
+        .retain(|(name, _)| !is_cache_precondition(name) && !name.eq_ignore_ascii_case("range"));
     if let Some(etag) = native_entry_first_header(entry, "etag") {
         request.headers.push(("if-none-match".to_owned(), etag));
         return request;

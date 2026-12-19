@@ -254,7 +254,9 @@ impl NativeHttp1ProxyRuntime {
             });
         }
         let listeners = native_proxy_runtime_listeners(launch_plan, inherited_listeners).await?;
-        if !crate::client_capacity::configure(&config.server.process) {
+        if !crate::client_capacity::configure(&config.server.process)
+            || !crate::response_retention::configure(&config.server.limits)
+        {
             return Err(NativeHttp1ProxyRuntimeError::ProcessAdmission);
         }
         Ok(Self {

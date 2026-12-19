@@ -63,6 +63,10 @@ pub(crate) fn native_cache_entry_serve_stale_while_revalidate(
 pub(crate) fn native_cache_stale_event_for_error(
     error: &crate::NativeHttp1Error,
 ) -> CacheStaleEvent {
+    if error.is_local_overload() {
+        // Respect the operator's 503 allowlist without blaming a backend.
+        return CacheStaleEvent::UpstreamHttpStatus(503);
+    }
     CacheStaleEvent::UpstreamError(native_cache_stale_error_kind(error))
 }
 
@@ -223,6 +227,31 @@ mod tests {
             panic!("wrong variant")
         };
         assert_eq!(io.kind(), ErrorKind::Other);
+    }
+
+    #[test]
+    fn local_buffer_pressure_requires_stale_503_permission() {
+        use fluxheim_cache::{StoredCachePolicy, cache_should_serve_stale};
+        let event = native_cache_stale_event_for_error(&crate::NativeHttp1Error::local_overload());
+        let mut cache = fluxheim_config::CacheConfig {
+            stale_if_error_secs: Some(60),
+            stale_if_error_on: vec![CacheStaleErrorKind::HttpStatus],
+            stale_if_error_statuses: vec![502, 504],
+            ..Default::default()
+        };
+        let eligible = StoredCachePolicy::default();
+        assert!(!cache_should_serve_stale(&cache, event, eligible));
+        cache.stale_if_error_statuses.push(503);
+        assert!(cache_should_serve_stale(&cache, event, eligible));
+        assert!(!cache_should_serve_stale(
+            &cache,
+            event,
+            StoredCachePolicy {
+                stale_reuse_forbidden: true
+            }
+        ));
+        cache.stale_if_error_on.clear();
+        assert!(!cache_should_serve_stale(&cache, event, eligible));
     }
 
     #[test]

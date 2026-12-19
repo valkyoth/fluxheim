@@ -409,7 +409,7 @@ impl NativeHttp1Proxy {
         } else {
             None
         };
-        let last_error = {
+        let last_error = 'dispatch: {
             let Some(selected) = load_balancer.select_or_wait(&request, client_ip).await else {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AdmissionRejected,
@@ -499,7 +499,7 @@ impl NativeHttp1Proxy {
                                 .await
                             {
                                 Ok(entry) => entry,
-                                Err(error) => return self.response_headers.rejection(*error),
+                                Err(error) => break 'dispatch Some(error),
                             }
                         } else {
                             None
@@ -657,17 +657,6 @@ impl NativeHttp1Proxy {
                         )
                         .await;
                 }
-                Err(error) if error.is_local_overload() => {
-                    return self.response_headers.rejection(
-                        NativeHttp1Response::new(
-                            503,
-                            "Service Unavailable",
-                            b"response capacity unavailable\n",
-                        )
-                        .with_retry_after_secs(1)
-                        .close_connection(),
-                    );
-                }
                 Err(error) => {
                     log::debug!(
                         target: "fluxheim::native_http1",
@@ -710,6 +699,20 @@ impl NativeHttp1Proxy {
                     compression_request,
                 )
                 .await;
+        }
+        if last_error
+            .as_ref()
+            .is_some_and(crate::NativeHttp1Error::is_local_overload)
+        {
+            return self.response_headers.rejection(
+                NativeHttp1Response::new(
+                    503,
+                    "Service Unavailable",
+                    b"response capacity unavailable\n",
+                )
+                .with_retry_after_secs(1)
+                .close_connection(),
+            );
         }
         let mut error_response = native_error_page_response(
             &self.error_pages,

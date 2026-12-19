@@ -423,6 +423,10 @@ impl ServerProcessConfig {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerLimitsConfig {
+    #[serde(default = "default_upstream_buffer_total")]
+    pub upstream_buffer_total_bytes: ByteSize,
+    #[serde(default = "default_upstream_buffer_per_client")]
+    pub upstream_buffer_per_client_bytes: ByteSize,
     #[serde(default)]
     pub handler_timeout_secs: Option<u64>,
     #[serde(default = "default_client_connections")]
@@ -439,6 +443,14 @@ pub struct ServerLimitsConfig {
     pub max_buffered_request_body_bytes: ByteSize,
 }
 
+fn default_upstream_buffer_total() -> ByteSize {
+    ByteSize::from_bytes(512 * 1024 * 1024)
+}
+
+fn default_upstream_buffer_per_client() -> ByteSize {
+    ByteSize::from_bytes(64 * 1024 * 1024)
+}
+
 fn default_client_connections() -> usize {
     128
 }
@@ -446,6 +458,8 @@ fn default_client_connections() -> usize {
 impl Default for ServerLimitsConfig {
     fn default() -> Self {
         Self {
+            upstream_buffer_total_bytes: default_upstream_buffer_total(),
+            upstream_buffer_per_client_bytes: default_upstream_buffer_per_client(),
             handler_timeout_secs: None,
             max_connections_per_client: default_client_connections(),
             max_request_header_bytes: default_max_request_header_bytes(),
@@ -458,6 +472,27 @@ impl Default for ServerLimitsConfig {
 }
 
 impl ServerLimitsConfig {
+    /// Validate before converting to the KiB permit counts used by the process.
+    pub fn upstream_buffer_kib(&self) -> Result<(usize, usize), ConfigError> {
+        let total = self.upstream_buffer_total_bytes.as_u64();
+        let client = self.upstream_buffer_per_client_bytes.as_u64();
+        if !(1024 * 1024..=64 * 1024 * 1024 * 1024).contains(&total)
+            || !total.is_multiple_of(1024)
+            || !client.is_multiple_of(1024)
+            || client == 0
+            || client > total / 2
+        {
+            return Err(ConfigError::InvalidUpstreamBufferLimits);
+        }
+        if client < self.max_request_body_bytes.as_u64() {
+            return Err(ConfigError::InvalidLimitRelationship {
+                field: "server.limits.upstream_buffer_per_client_bytes",
+                minimum_field: "server.limits.max_request_body_bytes",
+            });
+        }
+        Ok(((total / 1024) as usize, (client / 1024) as usize))
+    }
+
     fn validate(&self) -> Result<(), ConfigError> {
         if self
             .handler_timeout_secs
@@ -498,8 +533,49 @@ impl ServerLimitsConfig {
                 minimum_field: "server.limits.max_request_body_bytes",
             });
         }
+        self.upstream_buffer_kib()?;
 
         Ok(())
+    }
+}
+
+#[test]
+fn upstream_buffer_limits_validate_capacity_and_alignment() {
+    let defaults = ServerLimitsConfig::default();
+    assert_eq!(
+        defaults.upstream_buffer_kib().unwrap(),
+        (512 * 1024, 64 * 1024)
+    );
+    let valid: ServerLimitsConfig = toml::from_str(
+        r#"
+        upstream_buffer_total_bytes = "1GiB"
+        upstream_buffer_per_client_bytes = "128MiB"
+        max_request_body_bytes = "128MiB"
+        max_buffered_request_body_bytes = "256MiB"
+    "#,
+    )
+    .unwrap();
+    valid.validate().unwrap();
+    assert_eq!(
+        valid.upstream_buffer_kib().unwrap(),
+        (1024 * 1024, 128 * 1024)
+    );
+    let mib = 1024 * 1024;
+    for (total, client) in [
+        (0, 0),
+        (512 * mib, 0),
+        (512 * mib, 127 * mib),
+        (512 * mib, 257 * mib),
+        (512 * mib + 1, 128 * mib),
+        (512 * mib, 128 * mib + 1),
+        (65 * 1024 * mib, 128 * mib),
+    ] {
+        let limits = ServerLimitsConfig {
+            upstream_buffer_total_bytes: ByteSize::from_bytes(total),
+            upstream_buffer_per_client_bytes: ByteSize::from_bytes(client),
+            ..valid
+        };
+        assert!(limits.validate().is_err());
     }
 }
 

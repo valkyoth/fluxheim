@@ -88,7 +88,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 fluxheim-cache = { path = "../fluxheim-cache", features = ["test-support"] }
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "test-util"] }
 fluxheim-observability = { path = "../fluxheim-observability", features = ["test-support"] }
 flate2 = "1.1.10"
 fluxheim-common = { path = "../fluxheim-common", features = ["test-support"] }

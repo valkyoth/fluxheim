@@ -242,6 +242,15 @@ The total limit applies throughout. HTTP forwarding headers arrive too late
 to change connection admission. Without PROXY protocol, clients behind the
 same reverse proxy or NAT share the direct peer's allowance.
 
+Prefer PROXY protocol for connection limits by original client. With an
+`X-Forwarded-For`-only load balancer, size `max_connections_per_client` for
+the balancer's aggregate concurrent sockets, not one visitor. For example,
+the 256 above allows a balancer using 200 simultaneous sockets some headroom.
+Restrict `server.trusted_proxies` to the actual balancers, have them replace
+untrusted forwarding headers, and apply a vhost or route rate limit to
+the verified request identity. A single HTTP/2 connection may carry many
+such identities. In privacy mode enforce those visitor limits at the balancer.
+
 HTTP requests and WebSocket upgrades check access first, then acquire vhost concurrency,
 check/wait for vhost rate, acquire route concurrency and check/wait for route
 rate before executing the selected action. Both vhost and route limits apply;

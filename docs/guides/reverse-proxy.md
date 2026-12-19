@@ -125,15 +125,37 @@ including when a proxy or PHP edit changes the inferred deadline. Pin an
 explicit deadline to keep it stable across otherwise reloadable edits.
 Downstream HTTP/2 defaults to 10 seconds for the protocol handshake and
 60 seconds idle with no active streams, including before the first request.
-At idle expiry or one hour of connection age, Fluxheim starts graceful
-shutdown and allows up to 30 seconds for queued data and streams to drain.
+At idle expiry, queued data has up to 30 seconds to drain. At one hour of
+connection age, Fluxheim stops taking new streams and allows existing streams
+the sum of the request-body, handler and response-write deadlines to drain.
+Each phase still enforces its own timeout.
 
 Buffered HTTP/1 and HTTP/2 upstream bodies share a 512 MiB process budget
 charged in KiB, with up to 64 MiB per client IPv4 address or IPv6 /64.
-Each reservation waits at most 250 ms. Local exhaustion returns 503 without
-retrying or marking a backend unhealthy. This is a body budget, not an
-overall process memory limit.
+Each IPv6 /48 shares the larger of one client allowance and a quarter of the
+process budget. Responses over 64 KiB collectively use at most 15/16 of the
+budget, leaving room for small responses. Each reservation waits at most
+250 ms. Exhaustion returns 503 unless an [eligible stale copy](cache.md)
+can be served. It does not trigger a retry or mark a backend unhealthy.
+This is a body budget, not an overall process memory limit.
 Static requests wait at most 250 ms for a static worker slot.
+
+For example, to buffer two concurrent 96 MiB downloads for one client,
+merge these fields into the existing limits table and restart:
+
+```toml
+[server.limits]
+max_request_body_bytes = "96MiB"
+max_buffered_request_body_bytes = "256MiB"
+upstream_buffer_total_bytes = "1GiB"
+upstream_buffer_per_client_bytes = "256MiB"
+```
+
+The two upstream budgets must be whole KiB. The total must be between
+1 MiB and 64 GiB. Set the client share at least as high as
+`max_request_body_bytes` and at most half the total. The body size limit
+also affects incoming requests; raising the buffer budget alone does not
+raise the individual body limit. Allow for both processes during handoff.
 
 | Setting | Current native meaning |
 | --- | --- |
