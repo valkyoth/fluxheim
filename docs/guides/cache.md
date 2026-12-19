@@ -238,10 +238,11 @@ Requests with a body, trailers, a client certificate or a method override
 shared proxy lookup and storage, including slices. These inputs are absent
 from the shared key. Ordinary HTTPS without a client certificate is unaffected.
 
-**Upgrading:** if your origin used any of these inputs to choose a response,
-purge the affected entries or rotate `key_namespace` before serving traffic
-from an existing cache. Older entries do not record which inputs produced
-them. Apply the change to every peer that can supply a fill.
+**Upgrading:** Before serving traffic, purge all legacy shared proxy cache
+entries or rotate `key_namespace` and retire the old namespace. Do this even
+if you do not expect your origin to use these inputs: older entries do not
+record which inputs produced them. Upgrade every peer and clear or rotate
+its cache before enabling peer fills again.
 
 For a cacheable, bodyless GET, Fluxheim evaluates the visitor's conditions on
 the selected response, including after a shared fill or eligible stale fallback.

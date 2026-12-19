@@ -66,6 +66,7 @@ pub(super) fn owned_request_from_head(
     head: &fluxheim_protocol::ValidatedHttp1RequestHead<'_>,
     peer_addr: Option<SocketAddr>,
     request_context: &NativeHttp1RequestContext,
+    allow_underscore_headers: bool,
 ) -> NativeHttp1Request {
     NativeHttp1Request {
         method: head.method().to_owned(),
@@ -77,7 +78,11 @@ pub(super) fn owned_request_from_head(
         geo_context: request_context.geo_context.clone(),
         target: head.target().to_owned(),
         version: head.version(),
-        headers: owned_headers(head.headers(), head.effective_authority()),
+        headers: owned_headers(
+            head.headers(),
+            head.effective_authority(),
+            allow_underscore_headers,
+        ),
         body: NativeHttp1RequestBody::empty(),
         trailers: Vec::new(),
     }
@@ -86,9 +91,11 @@ pub(super) fn owned_request_from_head(
 fn owned_headers(
     headers: &[Http1Header<'_>],
     effective_authority: Option<&str>,
+    allow_underscore_headers: bool,
 ) -> Vec<(String, String)> {
     let mut owned = headers
         .iter()
+        .filter(|header| allow_underscore_headers || !header.name().contains('_'))
         .filter(|header| !header.name().eq_ignore_ascii_case("host"))
         .map(|header| (header.name().to_owned(), header.value().to_owned()))
         .collect::<Vec<_>>();

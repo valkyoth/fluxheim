@@ -56,6 +56,8 @@ macro_rules! policy_fragment {
 
 policy_fragment!(LimitsFragment => ServerLimitsConfig {
     values {
+        allow_underscore_headers: bool,
+        max_upstream_response_bytes: ByteSize,
         upstream_buffer_total_bytes: ByteSize,
         upstream_buffer_per_client_bytes: ByteSize,
         max_request_header_bytes: ByteSize,

@@ -8,6 +8,33 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::native_http1_test_utils::read_request_head;
 use crate::{NativeHttp1Error, NativeHttp1Request, NativeHttp1Upstream};
 
+#[test]
+fn mixed_upstream_slice_limit_only_tightens_response_budget() {
+    let proxy = fluxheim_config::ProxyConfig {
+        upstream_http_version: fluxheim_config::UpstreamHttpVersion::Http1AndHttp2,
+        upstream_h2c_upgrade: true,
+        ..Default::default()
+    };
+    let policy =
+        crate::DownstreamHttp1Policy::from_server_limits(fluxheim_config::ServerLimitsConfig {
+            max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(4096),
+            max_upstream_response_bytes: fluxheim_config::ByteSize::from_bytes(1024),
+            ..Default::default()
+        });
+    let upstream = crate::native_http1_proxy_config::native_upstream_from_proxy_config(
+        "origin.test",
+        &proxy,
+        policy,
+        0,
+    )
+    .unwrap();
+    for (slice, expected) in [(512, 512), (2048, 1024)] {
+        let limits = upstream.clone().with_slice_body_limit(slice).http2_policy();
+        assert_eq!(limits.max_body_bytes(), 4096);
+        assert_eq!(limits.max_upstream_response_bytes(), expected);
+    }
+}
+
 pub(crate) async fn upstream<F, Fut>(handler: F) -> std::net::SocketAddr
 where
     F: Fn(Vec<u8>, TcpStream) -> Fut + Send + Sync + 'static,

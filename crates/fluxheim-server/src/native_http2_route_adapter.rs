@@ -14,6 +14,7 @@ pub struct NativeHttp2RouteAdapter<H> {
     handler: Arc<H>,
     peer_addr: Option<SocketAddr>,
     context: NativeHttp1RequestContext,
+    allow_underscore_headers: bool,
 }
 
 impl<H> NativeHttp2RouteAdapter<H> {
@@ -26,7 +27,13 @@ impl<H> NativeHttp2RouteAdapter<H> {
             handler,
             peer_addr,
             context,
+            allow_underscore_headers: false,
         }
+    }
+
+    pub const fn with_underscore_headers(mut self, allow: bool) -> Self {
+        self.allow_underscore_headers = allow;
+        self
     }
 }
 
@@ -49,6 +56,7 @@ impl<H: NativeHttp1Handler> NativeHttp2RouteAdapter<H> {
             },
             self.peer_addr,
             &self.context,
+            self.allow_underscore_headers,
         )?;
         Some((handler, head))
     }
@@ -58,6 +66,7 @@ impl<H: NativeHttp1Handler> NativeHttp2RouteAdapter<H> {
 pub struct NativeHttp2PhpRoute {
     handler: Arc<dyn NativeHttp1Handler>,
     head: NativeHttp1Request,
+    allow_underscore_headers: bool,
 }
 
 #[cfg(feature = "php-fpm")]
@@ -71,7 +80,9 @@ impl NativeHttp2PhpRoute {
         body: crate::NativeHttp1RequestBody,
         trailers: Option<http::HeaderMap>,
     ) -> NativeHttp2Response {
-        let Some(trailers) = native_http2_headers_to_native(trailers.as_ref()) else {
+        let Some(trailers) =
+            native_http2_headers_to_native(trailers.as_ref(), self.allow_underscore_headers)
+        else {
             return native_http1_response_to_http2(NativeHttp1Response::new(
                 400,
                 "Bad Request",
@@ -113,7 +124,14 @@ where
         }
         let (handler, head) = self.pinned_head(request)?;
         let plan = handler.php_upload_plan(&head)?;
-        Some((plan, NativeHttp2PhpRoute { handler, head }))
+        Some((
+            plan,
+            NativeHttp2PhpRoute {
+                handler,
+                head,
+                allow_underscore_headers: self.allow_underscore_headers,
+            },
+        ))
     }
 
     fn streaming_route(
@@ -147,9 +165,12 @@ where
             let request_handler = pinned_handler
                 .as_deref()
                 .unwrap_or_else(|| self.handler.as_ref());
-            let Some(request) =
-                native_http2_request_to_http1(request, self.peer_addr, &self.context)
-            else {
+            let Some(request) = native_http2_request_to_http1(
+                request,
+                self.peer_addr,
+                &self.context,
+                self.allow_underscore_headers,
+            ) else {
                 return native_http1_response_to_http2(NativeHttp1Response::new(
                     400,
                     "Bad Request",
@@ -165,6 +186,7 @@ fn native_http2_request_to_http1(
     request: NativeHttp2Request,
     peer_addr: Option<SocketAddr>,
     context: &NativeHttp1RequestContext,
+    allow_underscore_headers: bool,
 ) -> Option<NativeHttp1Request> {
     let NativeHttp2Request {
         method,
@@ -178,7 +200,8 @@ fn native_http2_request_to_http1(
     crate::native_http2_stack::validate_request_fields(Some(&uri), &headers).ok()?;
     let mut owned_headers = Vec::with_capacity(headers.len().saturating_add(1));
     for (name, value) in &headers {
-        if name == http::header::HOST {
+        if name == http::header::HOST || (!allow_underscore_headers && name.as_str().contains('_'))
+        {
             continue;
         }
         let value = value.to_str().ok()?.to_owned();
@@ -201,12 +224,13 @@ fn native_http2_request_to_http1(
         version: fluxheim_protocol::Http1Version::Http11,
         headers: owned_headers,
         body,
-        trailers: native_http2_headers_to_native(trailers.as_ref())?,
+        trailers: native_http2_headers_to_native(trailers.as_ref(), allow_underscore_headers)?,
     })
 }
 
 fn native_http2_headers_to_native(
     headers: Option<&http::HeaderMap>,
+    allow_underscore_headers: bool,
 ) -> Option<Vec<(String, String)>> {
     let Some(headers) = headers else {
         return Some(Vec::new());
@@ -214,6 +238,9 @@ fn native_http2_headers_to_native(
     let mut owned = Vec::with_capacity(headers.len());
     crate::native_http2_stack::validate_request_fields(None, headers).ok()?;
     for (name, value) in headers {
+        if !allow_underscore_headers && name.as_str().contains('_') {
+            continue;
+        }
         owned.push((name.as_str().to_owned(), value.to_str().ok()?.to_owned()));
     }
     Some(owned)
@@ -281,6 +308,33 @@ mod tests {
     }
 
     #[test]
+    fn underscore_policy_applies_to_h2_headers_and_trailers() {
+        for allow in [false, true] {
+            let mut fields = http::HeaderMap::new();
+            fields.insert("x-test", HeaderValue::from_static("dash"));
+            fields.insert("x_test", HeaderValue::from_static("underscore"));
+            let request = NativeHttp2Request {
+                method: http::Method::POST,
+                uri: "https://native.test/".parse().unwrap(),
+                headers: fields.clone(),
+                body: crate::NativeHttp1RequestBody::empty(),
+                trailers: Some(fields),
+            };
+            let converted = native_http2_request_to_http1(
+                request,
+                None,
+                &NativeHttp1RequestContext::default(),
+                allow,
+            )
+            .unwrap();
+            for fields in [&converted.headers, &converted.trailers] {
+                assert!(fields.iter().any(|(n, v)| n == "x-test" && v == "dash"));
+                assert_eq!(fields.iter().any(|(n, _)| n == "x_test"), allow);
+            }
+        }
+    }
+
+    #[test]
     fn h2_adapter_maps_request_authority_and_duplicate_response_headers() {
         let mut headers = http::HeaderMap::new();
         headers.insert("x-test", http::HeaderValue::from_static("1"));
@@ -303,6 +357,7 @@ mod tests {
                 downstream_tls: true,
                 ..NativeHttp1RequestContext::default()
             },
+            false,
         )
         .unwrap();
 
@@ -352,9 +407,13 @@ mod tests {
             trailers: None,
         };
 
-        let converted =
-            native_http2_request_to_http1(request, None, &NativeHttp1RequestContext::default())
-                .unwrap();
+        let converted = native_http2_request_to_http1(
+            request,
+            None,
+            &NativeHttp1RequestContext::default(),
+            false,
+        )
+        .unwrap();
         let hosts = converted
             .headers
             .iter()
@@ -389,8 +448,13 @@ mod tests {
                 trailers: late.then_some(fields),
             };
             assert!(
-                native_http2_request_to_http1(request, None, &NativeHttp1RequestContext::default())
-                    .is_none()
+                native_http2_request_to_http1(
+                    request,
+                    None,
+                    &NativeHttp1RequestContext::default(),
+                    false
+                )
+                .is_none()
             );
         }
     }
@@ -426,7 +490,8 @@ mod tests {
                     native_http2_request_to_http1(
                         request,
                         None,
-                        &NativeHttp1RequestContext::default()
+                        &NativeHttp1RequestContext::default(),
+                        false
                     )
                     .is_some(),
                     accepted,
@@ -447,8 +512,13 @@ mod tests {
         };
 
         assert!(
-            native_http2_request_to_http1(request, None, &NativeHttp1RequestContext::default(),)
-                .is_none()
+            native_http2_request_to_http1(
+                request,
+                None,
+                &NativeHttp1RequestContext::default(),
+                false
+            )
+            .is_none()
         );
     }
 }

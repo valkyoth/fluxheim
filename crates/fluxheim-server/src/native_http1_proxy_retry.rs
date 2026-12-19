@@ -102,7 +102,7 @@ impl NativeHttp1Proxy {
             .or_else(|| self.dynamic_upstream_for_authority(&authority))?
             .without_transport_replay();
         if let Some(limit) = max_body_bytes {
-            upstream = upstream.with_max_body_bytes(limit);
+            upstream = upstream.with_slice_body_limit(limit);
         }
         Some(upstream)
     }

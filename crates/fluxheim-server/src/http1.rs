@@ -14,6 +14,8 @@ pub struct DownstreamHttp1Policy {
     handler_timeout: Duration,
     max_connections_per_client: usize,
     max_body_bytes: usize,
+    max_upstream_response_bytes: usize,
+    allow_underscore_headers: bool,
     max_connections: usize,
     max_head_bytes: usize,
     max_header_count: usize,
@@ -30,6 +32,8 @@ impl Default for DownstreamHttp1Policy {
             handler_timeout: Duration::from_secs(30),
             max_connections_per_client: 128,
             max_body_bytes: DEFAULT_HTTP1_MAX_BODY_BYTES,
+            max_upstream_response_bytes: 64 * 1024 * 1024,
+            allow_underscore_headers: false,
             max_connections: DEFAULT_HTTP1_MAX_CONNECTIONS,
             max_head_bytes: DEFAULT_HTTP1_MAX_HEAD_BYTES,
             max_header_count: DEFAULT_HTTP1_MAX_HEADER_COUNT,
@@ -52,6 +56,11 @@ impl DownstreamHttp1Policy {
             .unwrap_or(DEFAULT_HTTP1_MAX_BODY_BYTES);
         Self {
             max_body_bytes,
+            max_upstream_response_bytes: usize::try_from(
+                limits.max_upstream_response_bytes.as_u64(),
+            )
+            .unwrap_or(usize::MAX),
+            allow_underscore_headers: limits.allow_underscore_headers,
             max_connections_per_client: limits.max_connections_per_client,
             handler_timeout: Duration::from_secs(limits.handler_timeout_secs.unwrap_or(30)),
             max_connections: DEFAULT_HTTP1_MAX_CONNECTIONS,
@@ -129,6 +138,14 @@ impl DownstreamHttp1Policy {
     pub const fn with_tls_handshake_timeout(mut self, timeout: Duration) -> Self {
         self.tls_handshake_timeout = timeout;
         self
+    }
+
+    pub const fn allow_underscore_headers(self) -> bool {
+        self.allow_underscore_headers
+    }
+
+    pub const fn max_upstream_response_bytes(self) -> usize {
+        self.max_upstream_response_bytes
     }
 
     pub const fn max_body_bytes(self) -> usize {

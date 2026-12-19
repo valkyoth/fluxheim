@@ -172,6 +172,41 @@ async fn native_http1_serves_keep_alive_requests() {
 }
 
 #[tokio::test]
+async fn underscore_headers_are_opt_in_before_http1_dispatch() {
+    for allow in [false, true] {
+        let limits = fluxheim_config::ServerLimitsConfig {
+            allow_underscore_headers: allow,
+            ..Default::default()
+        };
+        let addr = spawn_server_with_policy(
+            DownstreamHttp1Policy::from_server_limits(limits),
+            move |request| {
+                assert!(
+                    request
+                        .headers
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case("x-test"))
+                );
+                for name in ["x_test", "x_forwarded_for", "x_auth_request_user"] {
+                    assert_eq!(
+                        request
+                            .headers
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case(name)),
+                        allow
+                    );
+                }
+                NativeHttp1Response::new(200, "OK", "checked")
+            },
+        )
+        .await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nX-Test: a\r\nX_Test: b\r\nX_Forwarded_For: c\r\nX_Auth_Request_User: d\r\nConnection: close\r\n\r\n").await.unwrap();
+        assert!(read_response(&mut stream).await.ends_with("checked"));
+    }
+}
+
+#[tokio::test]
 async fn native_http1_plain_listener_request_context_defaults_to_none() {
     let addr = spawn_server(|request| {
         assert!(!request.downstream_tls);

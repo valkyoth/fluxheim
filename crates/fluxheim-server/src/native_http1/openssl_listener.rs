@@ -124,7 +124,7 @@ where
                                         handler,
                                         Some(peer_addr),
                                         request_context,
-                                    ));
+                                    ).with_underscore_headers(http1_policy.allow_underscore_headers()));
                                     if let Err(error) = crate::serve_native_http2_connection(
                                         stream,
                                         h2_dispatch.policy,

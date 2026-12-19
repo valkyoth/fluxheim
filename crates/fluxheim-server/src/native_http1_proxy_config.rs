@@ -39,7 +39,7 @@ pub(crate) fn native_upstream_from_proxy_config(
         fluxheim_config::UpstreamHttpVersion::Http2
             | fluxheim_config::UpstreamHttpVersion::Http1AndHttp2
     ) {
-        let http2_policy = native_http2_policy_from_config(proxy)?;
+        let http2_policy = native_http2_policy_from_config(proxy)?.with_upstream_limits(policy);
         native_upstream =
             if proxy.upstream_http_version == fluxheim_config::UpstreamHttpVersion::Http2 {
                 native_upstream.with_http2_policy(http2_policy)

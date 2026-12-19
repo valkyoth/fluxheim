@@ -424,7 +424,11 @@ async fn validate_inbound_response(
     let mut budget = crate::response_retention::UpstreamBudget::new();
     let (body, trailers) = tokio::time::timeout(
         policy.response_body_timeout(),
-        drain_response_body(&mut budget, response.into_body(), policy.max_body_bytes()),
+        drain_response_body(
+            &mut budget,
+            response.into_body(),
+            policy.max_upstream_response_bytes(),
+        ),
     )
     .await
     .map_err(|_| NativeHttp2StackError::BodyReadTimeout)??;

@@ -223,26 +223,33 @@ where
     let mut streams = JoinSet::new();
     let age = tokio::time::sleep(policy.max_connection_age());
     tokio::pin!(age);
-    let mut draining = false;
+    #[derive(PartialEq)]
+    enum Drain {
+        Open,
+        Idle,
+        Active,
+    }
+    let mut drain = Drain::Open;
+    let stream_lifetime = policy
+        .request_body_timeout()
+        .saturating_add(policy.handler_timeout())
+        .saturating_add(policy.response_write_lifetime());
     loop {
         tokio::select! {
             () = &mut age => {
-                if draining {
+                if drain != Drain::Open {
                     // Drop the JoinSet too: a non-reading peer must not extend drain.
                     return Ok(());
                 }
                 connection.graceful_shutdown();
-                draining = true;
+                drain = Drain::Active;
                 // Age limits admission, not the remaining lifetime of a stream.
-                let drain = policy.request_body_timeout()
-                    .saturating_add(policy.handler_timeout())
-                    .saturating_add(policy.response_write_lifetime());
-                age.set(tokio::time::sleep(drain));
+                age.set(tokio::time::sleep(stream_lifetime));
             }
-            () = tokio::time::sleep(idle_timeout), if !draining && streams.is_empty() => {
+            () = tokio::time::sleep(idle_timeout), if drain == Drain::Open && streams.is_empty() => {
                 // Completed handlers can still have DATA queued in h2.
                 connection.graceful_shutdown();
-                draining = true;
+                drain = Drain::Idle;
                 age.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(30));
             }
             completed = streams.join_next(), if !streams.is_empty() => {
@@ -256,12 +263,18 @@ where
                 };
                 // A client may close after the first GOAWAY, before h2
                 // writes its final acknowledgement. Only tolerate this on drain.
-                if draining && let Err(error) = &stream
+                if drain != Drain::Open && let Err(error) = &stream
                     && error.get_io().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
                 {
                     break;
                 }
                 spawn_native_http2_stream(stream, policy, handler.clone(), &mut streams)?;
+                // A request sent before the peer saw GOAWAY may still arrive.
+                // Give it the normal stream budget without extending drain again.
+                if drain == Drain::Idle {
+                    drain = Drain::Active;
+                    age.set(tokio::time::sleep(stream_lifetime));
+                }
             }
         }
     }
@@ -271,7 +284,7 @@ where
     drop(connection);
     while !streams.is_empty() {
         tokio::select! {
-            () = &mut age, if draining => break,
+            () = &mut age, if drain != Drain::Open => break,
             Some(completed) = streams.join_next() => handle_completed_native_http2_stream(completed)?,
         }
     }

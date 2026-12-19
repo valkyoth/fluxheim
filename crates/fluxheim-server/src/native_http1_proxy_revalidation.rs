@@ -107,7 +107,7 @@ impl NativeHttp1Proxy {
             attempted[index] = true;
             let upstream = self.upstreams[index]
                 .clone()
-                .with_max_body_bytes(capped_body_bytes);
+                .with_slice_body_limit(capped_body_bytes);
             match upstream.send(&mut request).await {
                 Ok(response) if response.body().len() as u64 <= max_body_bytes => {
                     return Some(response);

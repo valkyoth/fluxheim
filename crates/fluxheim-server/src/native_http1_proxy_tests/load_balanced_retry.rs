@@ -15,6 +15,50 @@ mod lifecycle_tests;
 mod slice_tests;
 
 #[tokio::test]
+async fn upstream_response_limit_is_independent_of_uploads_on_both_transports() {
+    for h2 in [false, true] {
+        for (upload, limit, expected) in [(1, 1, 502), (1, 2, 200), (4, 2, 200)] {
+            let origins = if h2 {
+                h2_origins(&[200, 200]).await
+            } else {
+                origins(&[reply(200, ""), reply(200, "")]).await
+            };
+            let mut cfg = config(&origins);
+            if h2 {
+                cfg.upstream_http_version = fluxheim_config::UpstreamHttpVersion::Http2;
+            }
+            let policy =
+                DownstreamHttp1Policy::from_server_limits(fluxheim_config::ServerLimitsConfig {
+                    max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(upload),
+                    max_upstream_response_bytes: fluxheim_config::ByteSize::from_bytes(limit),
+                    ..Default::default()
+                });
+            let proxy = NativeHttp1Proxy::from_proxy_config_with_native_load_balancer(
+                "test",
+                "proxy.test",
+                None,
+                &cfg,
+                policy,
+                0,
+            )
+            .unwrap()
+            .unwrap()
+            .0;
+            let mut request = native_proxy_test_request();
+            if upload == 4 {
+                request.method = "POST".to_owned();
+                request.body = crate::NativeHttp1RequestBody::from_vec(b"body".to_vec());
+            }
+            assert_eq!(
+                dispatch(&proxy, request).await.status(),
+                expected,
+                "h2={h2}, limit={limit}, upload={upload}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn local_buffer_pressure_does_not_retry_or_penalize_origins() {
     use crate::response_retention::{RESPONSE_CLIENT, UpstreamBudget};
     let client = "192.0.2.218:9012".parse::<std::net::SocketAddr>().unwrap();

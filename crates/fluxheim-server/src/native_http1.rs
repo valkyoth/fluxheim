@@ -227,7 +227,12 @@ where
         let head_len = head.head_len();
         let close_after_response = head.connection_directive() == Http1ConnectionDirective::Close;
         let body_framing = head.body_framing();
-        let request = owned_request_from_head(&head, peer_addr, &request_context);
+        let request = owned_request_from_head(
+            &head,
+            peer_addr,
+            &request_context,
+            policy.allow_underscore_headers(),
+        );
         drop(head);
         let pinned_handler = handler.pin_request_handler();
         let request_handler = pinned_handler

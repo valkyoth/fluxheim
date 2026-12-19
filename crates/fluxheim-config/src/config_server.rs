@@ -423,6 +423,10 @@ impl ServerProcessConfig {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerLimitsConfig {
+    #[serde(default)]
+    pub allow_underscore_headers: bool,
+    #[serde(default = "default_upstream_response_body")]
+    pub max_upstream_response_bytes: ByteSize,
     #[serde(default = "default_upstream_buffer_total")]
     pub upstream_buffer_total_bytes: ByteSize,
     #[serde(default = "default_upstream_buffer_per_client")]
@@ -451,6 +455,10 @@ fn default_upstream_buffer_per_client() -> ByteSize {
     ByteSize::from_bytes(64 * 1024 * 1024)
 }
 
+fn default_upstream_response_body() -> ByteSize {
+    ByteSize::from_bytes(64 * 1024 * 1024)
+}
+
 fn default_client_connections() -> usize {
     128
 }
@@ -458,6 +466,8 @@ fn default_client_connections() -> usize {
 impl Default for ServerLimitsConfig {
     fn default() -> Self {
         Self {
+            allow_underscore_headers: false,
+            max_upstream_response_bytes: default_upstream_response_body(),
             upstream_buffer_total_bytes: default_upstream_buffer_total(),
             upstream_buffer_per_client_bytes: default_upstream_buffer_per_client(),
             handler_timeout_secs: None,
@@ -484,10 +494,15 @@ impl ServerLimitsConfig {
         {
             return Err(ConfigError::InvalidUpstreamBufferLimits);
         }
-        if client < self.max_request_body_bytes.as_u64() {
+        if self.max_upstream_response_bytes.as_u64() == 0 {
+            return Err(ConfigError::InvalidLimit {
+                field: "server.limits.max_upstream_response_bytes",
+            });
+        }
+        if client < self.max_upstream_response_bytes.as_u64() {
             return Err(ConfigError::InvalidLimitRelationship {
                 field: "server.limits.upstream_buffer_per_client_bytes",
-                minimum_field: "server.limits.max_request_body_bytes",
+                minimum_field: "server.limits.max_upstream_response_bytes",
             });
         }
         Ok(((total / 1024) as usize, (client / 1024) as usize))
@@ -546,10 +561,27 @@ fn upstream_buffer_limits_validate_capacity_and_alignment() {
         defaults.upstream_buffer_kib().unwrap(),
         (512 * 1024, 64 * 1024)
     );
+    let upload: ServerLimitsConfig =
+        toml::from_str(r#"max_request_body_bytes = "100MiB""#).unwrap();
+    upload.validate().unwrap();
+    assert!(!upload.allow_underscore_headers);
+    assert_eq!(
+        upload.max_upstream_response_bytes.as_u64(),
+        64 * 1024 * 1024
+    );
+    assert!(
+        ServerLimitsConfig {
+            max_upstream_response_bytes: ByteSize::from_bytes(0),
+            ..upload
+        }
+        .validate()
+        .is_err()
+    );
     let valid: ServerLimitsConfig = toml::from_str(
         r#"
         upstream_buffer_total_bytes = "1GiB"
         upstream_buffer_per_client_bytes = "128MiB"
+        max_upstream_response_bytes = "128MiB"
         max_request_body_bytes = "128MiB"
         max_buffered_request_body_bytes = "256MiB"
     "#,

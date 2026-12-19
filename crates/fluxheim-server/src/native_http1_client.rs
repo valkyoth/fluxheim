@@ -217,7 +217,7 @@ impl NativeHttp1Upstream {
             protocol: NativeUpstreamHttpProtocol::Http1,
             h2c_upgrade: false,
             transport_replay: true,
-            http2_policy: DownstreamHttp2Policy::default(),
+            http2_policy: DownstreamHttp2Policy::default().with_upstream_limits(policy),
             total_connection_timeout: None,
             connect_timeout: Duration::from_secs(5),
             read_timeout: Duration::from_secs(30),
@@ -228,7 +228,7 @@ impl NativeHttp1Upstream {
             tcp_user_timeout: None,
             http2_keepalive_interval: None,
             max_head_bytes: policy.max_head_bytes(),
-            max_body_bytes: policy.max_body_bytes(),
+            max_body_bytes: policy.max_upstream_response_bytes(),
             proxy_protocol: UpstreamProxyProtocol::Off,
             #[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
             tls: None,
@@ -343,7 +343,13 @@ impl NativeHttp1Upstream {
 
     pub const fn with_max_body_bytes(mut self, max_body_bytes: usize) -> Self {
         self.max_body_bytes = max_body_bytes;
+        self.http2_policy = self.http2_policy.with_response_body_limit(max_body_bytes);
         self
+    }
+
+    pub(crate) fn with_slice_body_limit(self, bytes: usize) -> Self {
+        let limit = self.max_body_bytes.min(bytes);
+        self.with_max_body_bytes(limit)
     }
 
     pub const fn with_proxy_protocol(mut self, proxy_protocol: UpstreamProxyProtocol) -> Self {

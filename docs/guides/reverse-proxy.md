@@ -128,14 +128,17 @@ Downstream HTTP/2 defaults to 10 seconds for the protocol handshake and
 At idle expiry, queued data has up to 30 seconds to drain. At one hour of
 connection age, Fluxheim stops taking new streams and allows existing streams
 the sum of the request-body, handler and response-write deadlines to drain.
-Each phase still enforces its own timeout.
+If a stream arrives during idle shutdown before the client sees GOAWAY,
+the same stream budget applies once. Each phase still enforces its own timeout.
 
 Buffered HTTP/1 and HTTP/2 upstream bodies share a 512 MiB process budget
 charged in KiB, with up to 64 MiB per client IPv4 address or IPv6 /64.
 Each IPv6 /48 shares the larger of one client allowance and a quarter of the
 process budget. Responses over 64 KiB collectively use at most 15/16 of the
 budget, leaving room for small responses. Each reservation waits at most
-250 ms. Exhaustion returns 503 unless an [eligible stale copy](cache.md)
+250 ms. A waiting reservation does not hold a partial allocation, so
+smaller responses can use the remaining space. Already buffered chunks
+still count. Exhaustion returns 503 unless an [eligible stale copy](cache.md)
 can be served. It does not trigger a retry or mark a backend unhealthy.
 This is a body budget, not an overall process memory limit.
 Static requests wait at most 250 ms for a static worker slot.
@@ -145,17 +148,23 @@ merge these fields into the existing limits table and restart:
 
 ```toml
 [server.limits]
-max_request_body_bytes = "96MiB"
-max_buffered_request_body_bytes = "256MiB"
+max_upstream_response_bytes = "96MiB"
 upstream_buffer_total_bytes = "1GiB"
 upstream_buffer_per_client_bytes = "256MiB"
 ```
 
 The two upstream budgets must be whole KiB. The total must be between
 1 MiB and 64 GiB. Set the client share at least as high as
-`max_request_body_bytes` and at most half the total. The body size limit
-also affects incoming requests; raising the buffer budget alone does not
-raise the individual body limit. Allow for both processes during handoff.
+`max_upstream_response_bytes` (one buffered origin response, default 64 MiB,
+must be positive) and at most half the total. Allow for both processes
+during handoff.
+
+**Upgrading:** Upload limits (`max_request_body_bytes` and
+`max_buffered_request_body_bytes`) no longer set the response limit.
+For example, a 100 MiB upload does not require a bigger response buffer.
+If you previously used a custom upload limit to restrict download sizes,
+set the response limit explicitly too. For a client share below 64 MiB,
+lower the response limit to fit that share.
 
 | Setting | Current native meaning |
 | --- | --- |

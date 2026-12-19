@@ -8,6 +8,24 @@ the values a client supplied. Response policy and [CORS](cors.md) are separate.
 The `[headers]` policy groups the `request`, `response` and `cors` subtables.
 This guide describes `[headers.request]`; use the linked guides for the other two.
 
+By default, Fluxheim drops incoming field names containing an underscore
+before routing or forwarding, including on HTTP/1 upgrades and in HTTP/2
+trailers. For example, an application that maps both `X-User` and `X_User`
+to `HTTP_X_USER` cannot tell which spelling supplied the value. The filter
+does not change underscores in field **values**.
+
+For a legacy application that requires underscores, the opt-in is server-wide:
+
+```toml
+[server.limits]
+allow_underscore_headers = true
+```
+
+Only enable this if every downstream application and intermediary keeps
+underscores distinct from hyphens. Otherwise keep the default and migrate
+the application to hyphenated names. The built-in PHP handler retains its
+own field restrictions.
+
 Use the [complete local recipe](../../examples/headers/request.toml) for direct
 clients. It keeps trusted proxies empty, replaces client-IP fields and removes
 one example application identity field. It also demonstrates a regex route

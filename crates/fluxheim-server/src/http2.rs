@@ -9,6 +9,7 @@ pub struct DownstreamHttp2Policy {
     max_header_count: usize,
     max_uri_bytes: usize,
     max_body_bytes: usize,
+    max_upstream_response_bytes: usize,
     request_body_timeout: Duration,
     response_body_timeout: Duration,
     handler_timeout: Duration,
@@ -30,6 +31,7 @@ impl Default for DownstreamHttp2Policy {
             max_header_count: 100,
             max_uri_bytes: 8 * 1024,
             max_body_bytes: 16 * 1024 * 1024,
+            max_upstream_response_bytes: 64 * 1024 * 1024,
             request_body_timeout: Duration::from_secs(30),
             response_body_timeout: Duration::from_secs(30),
             handler_timeout: Duration::from_secs(30),
@@ -79,6 +81,10 @@ impl DownstreamHttp2Policy {
                 .max_request_body_bytes
                 .as_u64()
                 .min(usize::MAX as u64) as usize,
+            max_upstream_response_bytes: limits
+                .max_upstream_response_bytes
+                .as_u64()
+                .min(usize::MAX as u64) as usize,
             ..Default::default()
         }
     }
@@ -109,6 +115,24 @@ impl DownstreamHttp2Policy {
 
     pub const fn max_uri_bytes(&self) -> usize {
         self.max_uri_bytes
+    }
+
+    pub(crate) const fn with_upstream_limits(
+        mut self,
+        policy: crate::DownstreamHttp1Policy,
+    ) -> Self {
+        self.max_body_bytes = policy.max_body_bytes();
+        self.max_upstream_response_bytes = policy.max_upstream_response_bytes();
+        self
+    }
+
+    pub(crate) const fn with_response_body_limit(mut self, bytes: usize) -> Self {
+        self.max_upstream_response_bytes = bytes;
+        self
+    }
+
+    pub const fn max_upstream_response_bytes(&self) -> usize {
+        self.max_upstream_response_bytes
     }
 
     pub const fn max_body_bytes(&self) -> usize {

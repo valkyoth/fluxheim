@@ -43,6 +43,54 @@ async fn production_connection_expires_before_first_stream_and_at_max_age() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stream_arriving_during_idle_shutdown_keeps_its_handler_deadline() {
+    let (client_io, forward) = tokio::io::duplex(8192);
+    let (reverse, server_io) = tokio::io::duplex(8192);
+    let (mut client_read, mut client_write) = tokio::io::split(forward);
+    let (mut server_read, mut server_write) = tokio::io::split(reverse);
+    let inbound =
+        tokio::spawn(async move { tokio::io::copy(&mut client_read, &mut server_write).await });
+    let long = Duration::from_secs(120);
+    let policy = DownstreamHttp2Policy::default()
+        .with_connection_timeouts(long, Duration::from_secs(5), long)
+        .with_handler_timeout(long);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let started = entered.clone();
+    let server = tokio::spawn(serve_native_http2_connection(
+        server_io,
+        policy,
+        Arc::new(move |_: NativeHttp2Request| {
+            started.notify_one();
+            async {
+                tokio::time::sleep(Duration::from_secs(35)).await;
+                NativeHttp2Response::no_content()
+            }
+        }),
+    ));
+    let (mut client, conn) = h2::client::handshake(client_io).await.unwrap();
+    let driver = tokio::spawn(conn);
+    // Hold the server-to-client direction until after the idle GOAWAY.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let (response, _) = client.send_request(http::Request::new(()), true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), entered.notified())
+        .await
+        .unwrap();
+    let outbound =
+        tokio::spawn(async move { tokio::io::copy(&mut server_read, &mut client_write).await });
+    assert_eq!(response.await.unwrap().status(), 204);
+    // A connection that didn't start draining would wait another five seconds.
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    drop(client);
+    inbound.abort();
+    outbound.abort();
+    driver.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn max_age_preserves_the_active_stream_deadlines() {
     let (client_io, server_io) = tokio::io::duplex(8192);
     let long = Duration::from_secs(120);

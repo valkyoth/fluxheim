@@ -104,8 +104,7 @@ async fn native_http2_upstream_rejects_oversized_response_body() {
         max_request_header_bytes: fluxheim_config::ByteSize::from_bytes(4096),
         max_uri_bytes: fluxheim_config::ByteSize::from_bytes(1024),
         max_request_headers: 16,
-        max_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
-        max_buffered_request_body_bytes: fluxheim_config::ByteSize::from_bytes(1),
+        max_upstream_response_bytes: fluxheim_config::ByteSize::from_bytes(1),
         ..Default::default()
     });
 

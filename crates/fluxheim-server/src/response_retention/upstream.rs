@@ -141,40 +141,21 @@ impl UpstreamBudget {
             return Ok(());
         }
 
-        // Acquire narrowest quotas first under one deadline. Cancellation or
-        // timeout drops all partial reservations. Crossing the small threshold
-        // charges the entire response against bulk, including earlier chunks.
+        // Tokio's FIFO acquire_many can reserve free space for a large
+        // waiter. Try the entire increment atomically from the caller's
+        // perspective, dropping partial charges before any bounded backoff.
+        let mut delay = Duration::from_millis(2);
         let extra = tokio::time::timeout(Duration::from_millis(250), async {
-            let count = u32::try_from(units - held).ok()?;
-            let client = self
-                .client
-                .pool
-                .clone()
-                .acquire_many_owned(count)
-                .await
-                .ok()?;
-            let prefix = if let Some(prefix) = &self.prefix {
-                Some(prefix.pool.clone().acquire_many_owned(count).await.ok()?)
-            } else {
-                None
-            };
-            let bulk = if units > SMALL_KIB {
-                let charge = if held <= SMALL_KIB {
-                    u32::try_from(units).ok()?
-                } else {
-                    count
-                };
-                Some(self.bulk.clone().acquire_many_owned(charge).await.ok()?)
-            } else {
-                None
-            };
-            let total = self.total.clone().acquire_many_owned(count).await.ok()?;
-            Some([Some(total), Some(client), prefix, bulk])
+            loop {
+                if let Some(extra) = self.try_increment(units, held) {
+                    return extra;
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_millis(16));
+            }
         })
         .await
-        .ok()
-        .flatten()
-        .ok_or_else(NativeHttp1Error::local_overload)?;
+        .map_err(|_| NativeHttp1Error::local_overload())?;
         for (slot, permit) in self.held.iter_mut().zip(extra) {
             if let Some(permit) = permit {
                 match slot {
@@ -184,6 +165,38 @@ impl UpstreamBudget {
             }
         }
         Ok(())
+    }
+
+    fn try_increment(
+        &self,
+        units: usize,
+        held: usize,
+    ) -> Option<[Option<OwnedSemaphorePermit>; 4]> {
+        let count = u32::try_from(units - held).ok()?;
+        let client = self
+            .client
+            .pool
+            .clone()
+            .try_acquire_many_owned(count)
+            .ok()?;
+        let prefix = if let Some(prefix) = &self.prefix {
+            Some(prefix.pool.clone().try_acquire_many_owned(count).ok()?)
+        } else {
+            None
+        };
+        let bulk = if units > SMALL_KIB {
+            // Crossing the threshold charges earlier chunks to bulk too.
+            let charge = if held <= SMALL_KIB {
+                u32::try_from(units).ok()?
+            } else {
+                count
+            };
+            Some(self.bulk.clone().try_acquire_many_owned(charge).ok()?)
+        } else {
+            None
+        };
+        let total = self.total.clone().try_acquire_many_owned(count).ok()?;
+        Some([Some(total), Some(client), prefix, bulk])
     }
 
     pub(crate) fn finish(self) -> Option<NativeResponseRetention> {
@@ -269,6 +282,49 @@ async fn ipv6_prefix_shares_capacity_across_client_networks() {
     drop((two, three, other));
     assert!(pools.networks.lock().unwrap().is_empty());
     assert_eq!(pools.total.available_permits(), 1024);
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_waiters_leave_free_bulk_capacity_for_medium_responses() {
+    const MIB: usize = 1024 * 1024;
+    let pools = Pools::new((512 * 1024, 64 * 1024));
+    let make = |id| UpstreamBudget::from_pools(&pools, Some(IpAddr::from([192, 0, 2, id])));
+    let mut held = Vec::new();
+    for id in 1..=7 {
+        let mut budget = make(id);
+        budget.charge(64 * MIB).await.unwrap();
+        held.push(budget);
+    }
+    let mut waiters = Vec::new();
+    for id in 8..=11 {
+        let mut budget = make(id);
+        waiters.push(tokio::spawn(async move {
+            budget.charge(40 * MIB).await?;
+            Ok::<_, NativeHttp1Error>(budget)
+        }));
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(pools.bulk.available_permits(), 32 * 1024);
+    let start = tokio::time::Instant::now();
+    for id in 12..=31 {
+        let mut budget = make(id);
+        budget.charge(100 * 1024).await.unwrap();
+        held.push(budget);
+    }
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    // Releasing one large response lets exactly two waiters finish.
+    held.remove(0);
+    let mut admitted = Vec::new();
+    for waiter in waiters {
+        match waiter.await.unwrap() {
+            Ok(budget) => admitted.push(budget),
+            Err(error) => assert!(error.is_local_overload()),
+        }
+    }
+    assert_eq!(admitted.len(), 2);
+    drop((held, admitted));
+    assert_eq!(pools.total.available_permits(), 512 * 1024);
+    assert_eq!(pools.bulk.available_permits(), 480 * 1024);
 }
 
 #[tokio::test(start_paused = true)]

@@ -153,6 +153,28 @@ async fn native_http1_preserves_pipelined_request_after_content_length_body() {
 }
 
 #[tokio::test]
+async fn http1_underscore_opt_in_does_not_enable_request_trailers() {
+    for allow in [false, true] {
+        let (mut client, server) = tokio::io::duplex(1024);
+        client.write_all(
+            b"POST / HTTP/1.1\r\nHost: local.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\nX_Test: value\r\n\r\n",
+        ).await.unwrap();
+        let policy =
+            crate::DownstreamHttp1Policy::from_server_limits(fluxheim_config::ServerLimitsConfig {
+                allow_underscore_headers: allow,
+                ..Default::default()
+            });
+        let handler = Arc::new(|_| async { NativeHttp1Response::new(200, "OK", b"unexpected") });
+        assert!(matches!(
+            serve_native_http1_connection(server, None, policy, handler).await,
+            Err(NativeHttp1Error::Parse(
+                fluxheim_protocol::Http1ParseError::InvalidChunk
+            ))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn native_http1_rejects_overflow_sized_chunk_header() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
