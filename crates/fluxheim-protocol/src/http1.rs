@@ -417,6 +417,18 @@ pub fn http1_request_body_framing(
     version: Http1Version,
     headers: &[Http1Header<'_>],
 ) -> Result<Http1BodyFraming, Http1ParseError> {
+    match declared_body_framing(version, headers)? {
+        Http1BodyFraming::ContentLength(0) => Ok(Http1BodyFraming::NoBody),
+        framing => Ok(framing),
+    }
+}
+
+// For responses a missing length can mean close-delimited, unlike an
+// explicit zero. Preserve that distinction until the caller knows the method.
+pub(super) fn declared_body_framing(
+    version: Http1Version,
+    headers: &[Http1Header<'_>],
+) -> Result<Http1BodyFraming, Http1ParseError> {
     let mut content_length = None;
     let mut transfer_encoding = None;
 
@@ -441,7 +453,7 @@ pub fn http1_request_body_framing(
     match (transfer_encoding, content_length) {
         (Some(_), Some(_)) => Err(Http1ParseError::ConflictingBodyFraming),
         (Some(framing), None) => Ok(framing),
-        (None, Some(0)) | (None, None) => Ok(Http1BodyFraming::NoBody),
+        (None, None) => Ok(Http1BodyFraming::NoBody),
         (None, Some(length)) => Ok(Http1BodyFraming::ContentLength(length)),
     }
 }

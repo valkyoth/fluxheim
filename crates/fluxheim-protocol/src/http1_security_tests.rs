@@ -164,8 +164,28 @@ fn origin_and_absolute_paths_share_policy_validation_without_decoding_queries() 
         }
     }
     let path = crate::http_path_for_policy("/%61dmin/users").unwrap();
-    assert!(crate::route_prefix_matches_path("/admin", &path));
+    assert_eq!(path, "/admin/users");
     assert!(http1_request_target("GET", "/caf%C3%A9/v1.0?next=//a/../b%2f%00").is_ok());
+}
+
+#[test]
+fn protected_prefix_checks_each_path_interpretation() {
+    let path = "/%61dmin%3Bx/users;y";
+    for prefix in ["/%61dmin%3Bx", "/admin;x", "/admin", "/admin/users"] {
+        assert_eq!(crate::route_prefix_matches_path(prefix, path), Ok(true));
+    }
+    assert_eq!(crate::http_path_for_policy(path).unwrap(), "/admin/users");
+    assert_eq!(crate::http_path_for_policy("/admin;x/").unwrap(), "/admin/");
+    assert_eq!(
+        crate::route_prefix_matches_path("/admin", "/administrator;x"),
+        Ok(false)
+    );
+    for bad in ["/admin/;x/users", "/%3bx", "/..;x", "/%2f"] {
+        assert_eq!(
+            crate::route_prefix_matches_path("/admin", bad),
+            Err(Http1ParseError::InvalidRequestTarget)
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use crate::http1::{
-    Http1HeadLimits, Http1Header, Http1ParseError, Http1Version, complete_head_len,
-    parse_header_line,
+    Http1BodyFraming, Http1HeadLimits, Http1Header, Http1ParseError, Http1Version,
+    complete_head_len, declared_body_framing, parse_header_line,
 };
 
 #[derive(Clone, Eq, PartialEq)]
@@ -9,6 +9,9 @@ pub struct Http1ResponseHead<'a> {
     pub status: u16,
     pub reason: &'a str,
     pub headers: Vec<Http1Header<'a>>,
+    /// Validated declarations, before applying status and HEAD semantics.
+    pub content_length: Option<u64>,
+    pub chunked: bool,
     pub head_len: usize,
 }
 
@@ -55,11 +58,17 @@ pub fn parse_http1_response_head(
     }
 
     crate::http1_connection_options(&headers)?;
+    let framing = declared_body_framing(version, &headers)?;
     Ok(Some(Http1ResponseHead {
         version,
         status,
         reason,
         headers,
+        content_length: match framing {
+            Http1BodyFraming::ContentLength(length) => Some(length),
+            _ => None,
+        },
+        chunked: framing == Http1BodyFraming::Chunked,
         head_len,
     }))
 }

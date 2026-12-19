@@ -308,7 +308,7 @@ async fn native_upstream_decodes_chunked_response_and_strips_hop_by_hop_headers(
     let addr = upstream(|_, mut stream| async move {
         stream
             .write_all(
-                b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\ncontent-length: 999\r\nconnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
             )
             .await
             .unwrap();

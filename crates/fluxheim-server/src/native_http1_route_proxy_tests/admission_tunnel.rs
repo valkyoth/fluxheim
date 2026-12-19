@@ -53,6 +53,45 @@ async fn scopes(router: &NativeHttp1RouteProxy, held: bool) {
 }
 
 #[tokio::test]
+async fn parameter_views_share_admission_and_enforce_the_stripped_upgrade_route() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut router = router(&origin, Duration::from_secs(3));
+    let views = router
+        .select_policy_routes("GET", "/ws/%6Fther%3Bx")
+        .unwrap();
+    assert!(views.iter().all(Option::is_some));
+    let mut permits = Vec::new();
+    assert!(
+        router
+            .admit_routes(&views, None, &mut permits)
+            .await
+            .is_ok()
+    );
+    assert_eq!(permits.len(), 1);
+    drop(permits);
+
+    router.routes[1].rate_limit = NativeRateLimit::from_config(&fluxheim_config::RateLimitConfig {
+        enabled: true,
+        reject_indeterminate: true,
+        requests_per_second: 1,
+        ..Default::default()
+    });
+    let mut request = upgrade();
+    request.target = "/ws/%65cho%3Bx".into();
+    let (mut client, gateway) = tokio::io::duplex(8192);
+    tokio::select! {
+        _ = origin.accept() => panic!("a denied upgrade reached the origin"),
+        result = router.handle_connection_takeover(request, vec![], Box::new(gateway)) => result.unwrap(),
+    }
+    assert!(
+        read_request_head(&mut client)
+            .await
+            .starts_with(b"HTTP/1.1 429 ")
+    );
+    scopes(&router, false).await;
+}
+
+#[tokio::test]
 async fn takeover_checks_rate_for_both_selected_and_decoded_routes() {
     for index in 0..2 {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -244,8 +283,7 @@ async fn cancelling_queue_and_delay_returns_admission_but_preserves_reserved_rat
         router.admit_vhost(None, &mut permits).await?;
         router
             .admit_routes(
-                router.routes.get(1),
-                router.routes.first(),
+                &[router.routes.get(1), router.routes.first()],
                 None,
                 &mut permits,
             )

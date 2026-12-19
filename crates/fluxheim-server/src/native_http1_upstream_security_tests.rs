@@ -3,7 +3,98 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::native_http1_client_tests::{request, upstream};
+use crate::native_http1_upstream_response::read_upstream_response_for_pool;
 use crate::{NativeHttp1Error, NativeHttp1Upstream};
+
+#[tokio::test]
+async fn native_upstream_refuses_conflicting_or_signed_lengths_before_reuse() {
+    use fluxheim_protocol::Http1ParseError;
+    for (fields, expected) in [
+        (
+            "transfer-encoding: chunked\r\ncontent-length: 999",
+            Http1ParseError::ConflictingBodyFraming,
+        ),
+        ("content-length: +5", Http1ParseError::InvalidContentLength),
+    ] {
+        for method in ["GET", "HEAD"] {
+            let wire = format!("HTTP/1.1 200 OK\r\n{fields}\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+            let result = read_upstream_response_for_pool(
+                &mut wire.as_bytes(),
+                Duration::from_secs(2),
+                4096,
+                1024,
+                method,
+            )
+            .await;
+            assert!(matches!(result, Err(NativeHttp1Error::Parse(error)) if error == expected));
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_upstream_preserves_explicit_zero_and_metadata_lengths() {
+    for (method, status, length) in [("GET", 200, 0), ("HEAD", 200, 123), ("GET", 304, 123)] {
+        let wire = format!("HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\n\r\n");
+        let (response, reusable) = read_upstream_response_for_pool(
+            &mut wire.as_bytes(),
+            Duration::from_secs(2),
+            4096,
+            1,
+            method,
+        )
+        .await
+        .unwrap();
+        assert!(reusable);
+        assert_eq!(response.content_length(), Some(length));
+        assert!(response.body().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn native_upstream_guarded_buffers_handle_growth_and_exact_limits() {
+    let payload = "private-body".repeat(2048);
+    for (fields, encoded, reusable) in [
+        (
+            format!("Content-Length: {}\r\n", payload.len()),
+            payload.clone(),
+            true,
+        ),
+        (
+            "Transfer-Encoding: chunked\r\n".to_owned(),
+            format!("{:x}\r\n{payload}\r\n0\r\n\r\n", payload.len()),
+            false,
+        ),
+        (String::new(), payload.clone(), false),
+    ] {
+        let wire = format!("HTTP/1.1 200 OK\r\n{fields}\r\n{encoded}");
+        let (response, can_reuse) = read_upstream_response_for_pool(
+            &mut wire.as_bytes(),
+            Duration::from_secs(2),
+            4096,
+            payload.len(),
+            "GET",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body(), payload.as_bytes());
+        assert_eq!(can_reuse, reusable);
+        assert!(!format!("{response:?}").contains("112, 114, 105, 118"));
+        let result = read_upstream_response_for_pool(
+            &mut wire.as_bytes(),
+            Duration::from_secs(2),
+            4096,
+            payload.len() - 1,
+            "GET",
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NativeHttp1Error::Parse(
+                fluxheim_protocol::Http1ParseError::BodyTooLarge
+            ))
+        ));
+    }
+}
 
 #[tokio::test]
 async fn native_upstream_strips_connection_nominated_and_proxy_connection_headers() {

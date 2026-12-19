@@ -196,15 +196,58 @@ async fn native_route_proxy_route_access_checks_decoded_policy_path() {
         compression: None,
         headers: Default::default(),
     };
+    let prefix = fluxheim_config::RouteConfig {
+        path_exact: None,
+        path_prefix: Some("/admin".to_owned()),
+        ..protected.clone()
+    };
+    let literal = fluxheim_config::RouteConfig {
+        path_exact: Some("/staff;x".to_owned()),
+        ..protected.clone()
+    };
     let protected = NativeHttp1RouteProxyRoute::from_config(&protected, None).unwrap();
     let fallback = NativeHttp1RouteProxyRoute::from_config(&fallback, None).unwrap();
+    let router = std::sync::Arc::new(NativeHttp1RouteProxy::new(
+        vec![
+            NativeHttp1RouteProxyRoute::from_config(&prefix, None).unwrap(),
+            NativeHttp1RouteProxyRoute::from_config(&literal, None).unwrap(),
+            fallback.clone(),
+        ],
+        None,
+    ));
+    for h2 in [false, true] {
+        for path in [
+            "/admin",
+            "/%61dmin",
+            "/admin;x",
+            "/admin;x/users",
+            "/admin%3bx/users",
+            "/%61dmin;x/users",
+            "/staff%3bx",
+        ] {
+            assert_eq!(
+                super::protocol_request::request(router.clone(), path, h2)
+                    .await
+                    .0,
+                403,
+                "{path} h2={h2}"
+            );
+        }
+        assert_eq!(
+            super::protocol_request::request(router.clone(), "/other;x", h2)
+                .await
+                .0,
+            302
+        );
+    }
     let proxy =
         route_proxy_listener(NativeHttp1RouteProxy::new(vec![protected, fallback], None)).await;
 
-    let response = downstream_get(proxy, "/%61dmin").await;
-
-    assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"));
-    assert!(response.ends_with("forbidden\n"));
+    for target in ["/%61dmin", "/admin;x", "/admin%3bx"] {
+        let response = downstream_get(proxy, target).await;
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        assert!(response.ends_with("forbidden\n"));
+    }
 }
 
 #[cfg(not(feature = "privacy-mode"))]

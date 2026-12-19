@@ -178,7 +178,7 @@ fn native_cache_preview_route<'a>(
             return Some(route);
         }
         if let Some(prefix) = route.path_prefix.as_deref()
-            && fluxheim_protocol::route_prefix_matches_path(prefix, path)
+            && fluxheim_protocol::dispatch_prefix_matches_path(prefix, path)
             && best_prefix
                 .map(|best: &crate::config::RouteConfig| {
                     route.path_prefix.as_ref().map_or(0, String::len)

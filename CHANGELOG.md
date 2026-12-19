@@ -11,6 +11,10 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Route access and admission checks now include paths without semicolon
+  parameters. Absolute request URLs without a path preserve their query.
+  HTTP/1 rejects upstream responses with conflicting framing headers or
+  signed lengths instead of guessing the body boundary.
 - HTTP/1 and HTTP/2 now reject [ambiguous paths](docs/guides/routing.md)
   before routing. Send single slashes between segments and put data that
   contains slashes in the query. [PROXY v1](docs/guides/tcp-streams.md)

@@ -114,9 +114,7 @@ pub(super) fn upstream_origin_target(
     match fluxheim_protocol::http1_request_target(&request.method, &request.target)? {
         fluxheim_protocol::Http1RequestTarget::Origin { .. } => Ok(request.target.clone()),
         fluxheim_protocol::Http1RequestTarget::AbsoluteUri { path, query, .. } => {
-            let Some(path) = path else {
-                return Ok("/".to_owned());
-            };
+            let path = path.unwrap_or("/");
             Ok(query
                 .map(|query| format!("{path}?{query}"))
                 .unwrap_or_else(|| path.to_owned()))

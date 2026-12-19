@@ -21,6 +21,40 @@ fn parses_bounded_http1_response_head() {
 }
 
 #[test]
+fn response_head_rejects_ambiguous_framing_before_status_handling() {
+    use Http1ParseError::*;
+    for (fields, error) in [
+        ("Content-Length: +5", InvalidContentLength),
+        ("Content-Length: 5, 5", InvalidContentLength),
+        (
+            "Content-Length: 5\r\ncontent-length: 5",
+            DuplicateContentLength,
+        ),
+        (
+            "Content-Length: 0\r\nTransfer-Encoding: chunked",
+            ConflictingBodyFraming,
+        ),
+        (
+            "Transfer-Encoding: chunked\r\nContent-Length: 5",
+            ConflictingBodyFraming,
+        ),
+        (
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+            UnsupportedTransferEncoding,
+        ),
+    ] {
+        for status in [101, 103, 200, 204, 304] {
+            let wire = format!("HTTP/1.1 {status} Test\r\n{fields}\r\n\r\n");
+            assert_eq!(
+                parse_http1_response_head(wire.as_bytes(), Default::default()).unwrap_err(),
+                error,
+                "{status} {fields}"
+            );
+        }
+    }
+}
+
+#[test]
 fn returns_none_for_incomplete_response_head() {
     assert_eq!(
         parse_http1_response_head(

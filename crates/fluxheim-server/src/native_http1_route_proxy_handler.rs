@@ -55,9 +55,10 @@ impl NativeHttp1RouteProxy {
             let preflight_method = self.local_preflight_method(&request, &path);
             let is_preflight = preflight_method.is_some();
             let route_method = preflight_method.unwrap_or(&request.method);
-            let selected_route = self.select_route(route_method, &path);
+            let Ok(routes @ [selected_route, decoded, stripped]) = self.select_policy_routes(route_method, &path) else {
+                return NativeHttp1Response::new(400, "Bad Request", b"bad request\n").close_connection();
+            };
             access_log::selection(&self.metrics_vhost, selected_route, &path);
-            let decoded_policy_route = self.select_decoded_policy_route(route_method, &path);
             let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
                 &route.response_headers
             });
@@ -87,7 +88,7 @@ impl NativeHttp1RouteProxy {
             client.bind(&mut request);
             let client_ip = client.ip();
             access_log::client(client_ip);
-            if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
+            if !self.access_allows(&request, client_ip, &routes) {
                 fluxheim_observability::operational::security(
                     fluxheim_observability::event::SecurityReason::AuthorizationRejected,
                 );
@@ -112,7 +113,7 @@ impl NativeHttp1RouteProxy {
                     NativeWasmRouteResolution::Continue => selected_route,
                     NativeWasmRouteResolution::Select(route) => {
                         access_log::selection(&self.metrics_vhost, Some(route), &path);
-                        if ![selected_route, decoded_policy_route]
+                        if !routes
                             .into_iter()
                             .flatten()
                             .any(|checked| std::ptr::eq(checked, route))
@@ -141,14 +142,14 @@ impl NativeHttp1RouteProxy {
                 &route.response_headers
             });
             if let Err(rejection) = self.admit_routes(
-                decoded_policy_route, selected_route, client_ip, &mut permits,
+                &[decoded, stripped, selected_route], client_ip, &mut permits,
             ).await {
                 return headers.rejection(rejection.response());
             }
             #[cfg(feature = "wasm")]
             if let Some(response) = wasm_access_rejection(
                 self,
-                &[dispatch_route, decoded_policy_route, selected_route],
+                &[dispatch_route, decoded, stripped, selected_route],
             )
             .await
             {
@@ -553,9 +554,19 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         };
-        let selected_route = self.select_route(&request.method, &path);
+        let Ok(routes @ [selected_route, decoded, stripped]) =
+            self.select_policy_routes(&request.method, &path)
+        else {
+            return write_takeover_rejection(
+                &Default::default(),
+                &mut stream,
+                400,
+                "Bad Request",
+                b"bad request\n",
+            )
+            .await;
+        };
         access_log::selection(&self.metrics_vhost, selected_route, &path);
-        let decoded_policy_route = self.select_decoded_policy_route(&request.method, &path);
         let headers = selected_route.map_or(&self.fallback_response_headers, |route| {
             &route.response_headers
         });
@@ -591,7 +602,7 @@ impl NativeHttp1RouteProxy {
         client.bind(&mut request);
         let client_ip = client.ip();
         access_log::client(client_ip);
-        if !self.access_allows(&request, client_ip, selected_route, decoded_policy_route) {
+        if !self.access_allows(&request, client_ip, &routes) {
             return write_takeover_rejection(
                 headers,
                 &mut stream,
@@ -602,7 +613,7 @@ impl NativeHttp1RouteProxy {
             .await;
         }
         #[cfg(feature = "wasm")]
-        if !wasm_upgrade_supported(self, &[selected_route, decoded_policy_route]) {
+        if !wasm_upgrade_supported(self, &routes) {
             return write_takeover_rejection(
                 headers,
                 &mut stream,
@@ -613,9 +624,7 @@ impl NativeHttp1RouteProxy {
             .await;
         }
         #[cfg(feature = "wasm")]
-        if let Some((status, reason)) =
-            wasm_access_rejection_status(self, &[selected_route, decoded_policy_route]).await
-        {
+        if let Some((status, reason)) = wasm_access_rejection_status(self, &routes).await {
             return write_takeover_rejection(
                 headers,
                 &mut stream,
@@ -631,8 +640,7 @@ impl NativeHttp1RouteProxy {
         let admission = async {
             self.admit_vhost(client_ip, &mut permits).await?;
             self.admit_routes(
-                decoded_policy_route,
-                selected_route,
+                &[decoded, stripped, selected_route],
                 client_ip,
                 &mut permits,
             )

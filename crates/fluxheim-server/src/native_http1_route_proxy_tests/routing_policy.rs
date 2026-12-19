@@ -13,6 +13,19 @@ use super::{
 };
 
 #[tokio::test]
+async fn absolute_uri_without_path_preserves_query_at_origin() {
+    let origin = upstream_expect_path("/?x=1&x=a%2Fb", "query preserved").await;
+    let router = std::sync::Arc::new(NativeHttp1RouteProxy::new(
+        Vec::new(),
+        Some(proxy_for(origin)),
+    ));
+    let (status, body) =
+        super::protocol_request::request(router, "http://route.test?x=1&x=a%2Fb", false).await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "query preserved");
+}
+
+#[tokio::test]
 async fn ambiguous_paths_are_rejected_before_plain_proxy_dispatch() {
     let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let router = std::sync::Arc::new(NativeHttp1RouteProxy::new(

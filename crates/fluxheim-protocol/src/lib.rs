@@ -39,7 +39,8 @@ pub use http1_connection::{
 };
 pub use http1_response::{Http1ResponseHead, parse_http1_response_head};
 pub use http1_target::{
-    Http1RequestTarget, http_path_for_policy, http1_request_target, validate_authority_host,
+    Http1RequestTarget, HttpPolicyPaths, http_path_for_policy, http1_request_target,
+    validate_authority_host,
 };
 pub use proxy_protocol::{
     DownstreamProxyProtocolParseError, IpMatcher, PROXY_PROTOCOL_V1_MAX_LINE,
@@ -56,9 +57,19 @@ pub fn route_method_matches(methods: &[String], method: &str) -> bool {
             .any(|configured| configured.eq_ignore_ascii_case(method))
 }
 
-/// Segment matcher, not a decoder. Apply policy to both the validated wire
-/// path and the result of [http_path_for_policy] when they differ.
-pub fn route_prefix_matches_path(prefix: &str, path: &str) -> bool {
+/// Check a protected prefix against all interpretations. Invalid paths are
+/// errors, not misses that can fall through to an unprotected route.
+pub fn route_prefix_matches_path(prefix: &str, path: &str) -> Result<bool, Http1ParseError> {
+    let paths = HttpPolicyPaths::parse(path)?;
+    let (wire, decoded, stripped) = paths.views();
+    Ok([Some(wire), decoded, stripped]
+        .into_iter()
+        .flatten()
+        .any(|view| dispatch_prefix_matches_path(prefix, view)))
+}
+
+/// Match one literal view for dispatch, without changing route precedence.
+pub fn dispatch_prefix_matches_path(prefix: &str, path: &str) -> bool {
     let Some(suffix) = path.strip_prefix(prefix) else {
         return false;
     };
@@ -170,10 +181,10 @@ mod tests {
 
     #[test]
     fn route_prefixes_require_path_segment_boundary() {
-        assert!(route_prefix_matches_path("/repo", "/repo"));
-        assert!(route_prefix_matches_path("/repo", "/repo/"));
-        assert!(route_prefix_matches_path("/repo", "/repo/file"));
-        assert!(!route_prefix_matches_path("/repo", "/repository"));
+        assert!(route_prefix_matches_path("/repo", "/repo").unwrap());
+        assert!(route_prefix_matches_path("/repo", "/repo/").unwrap());
+        assert!(route_prefix_matches_path("/repo", "/repo/file").unwrap());
+        assert!(!route_prefix_matches_path("/repo", "/repository").unwrap());
     }
 
     #[test]

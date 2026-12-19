@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::http1::Http1ParseError;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -116,9 +118,56 @@ fn split_query(value: &str) -> Result<(&str, Option<&str>), Http1ParseError> {
     Ok((path, Some(query)))
 }
 
-/// Validate only the path, never the query. Keep the wire spelling for
-/// dispatch and forwarding, but also enforce policy on this one decoded view.
-pub fn http_path_for_policy(value: &str) -> Result<std::borrow::Cow<'_, str>, Http1ParseError> {
+/// The wire spelling controls dispatch. A backend may also decode escapes
+/// and interpret semicolons as per-segment parameter delimiters.
+pub struct HttpPolicyPaths<'a> {
+    wire: &'a str,
+    decoded: Cow<'a, str>,
+    stripped: Option<String>,
+}
+
+impl<'a> HttpPolicyPaths<'a> {
+    pub fn parse(value: &'a str) -> Result<Self, Http1ParseError> {
+        let decoded = decoded_path(value)?;
+        let stripped = if decoded.contains(';') {
+            let mut stripped = String::with_capacity(decoded.len());
+            for segment in decoded[1..].split('/') {
+                let name = segment.split_once(';').map_or(segment, |(name, _)| name);
+                if name.is_empty() && !segment.is_empty() {
+                    return Err(Http1ParseError::InvalidRequestTarget);
+                }
+                stripped.push('/');
+                stripped.push_str(name);
+            }
+            Some(stripped)
+        } else {
+            None
+        };
+        Ok(Self {
+            wire: value,
+            decoded,
+            stripped,
+        })
+    }
+
+    /// Wire path followed by distinct alternative interpretations, if any.
+    pub fn views(&self) -> (&str, Option<&str>, Option<&str>) {
+        (
+            self.wire,
+            (self.decoded != self.wire).then_some(self.decoded.as_ref()),
+            self.stripped.as_deref(),
+        )
+    }
+}
+
+/// Validate only the path, never the query. For route checks, use
+/// [HttpPolicyPaths] to retain the original interpretations too.
+pub fn http_path_for_policy(value: &str) -> Result<Cow<'_, str>, Http1ParseError> {
+    let paths = HttpPolicyPaths::parse(value)?;
+    Ok(paths.stripped.map(Cow::Owned).unwrap_or(paths.decoded))
+}
+
+fn decoded_path(value: &str) -> Result<Cow<'_, str>, Http1ParseError> {
     if !value.starts_with('/') || value.contains("//") {
         return Err(Http1ParseError::InvalidRequestTarget);
     }

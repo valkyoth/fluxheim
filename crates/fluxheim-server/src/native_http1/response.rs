@@ -7,6 +7,33 @@ use crate::response_retention::NativeResponseRetention;
 mod write;
 pub(crate) use write::write_response;
 
+/// Keep response bytes under a wipe guard even on cancellation or replacement.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(crate) struct ResponseBuffer(pub(crate) Vec<u8>);
+
+impl Drop for ResponseBuffer {
+    fn drop(&mut self) {
+        sanitization::wipe::vec(&mut self.0);
+    }
+}
+
+impl std::ops::Deref for ResponseBuffer {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ResponseBuffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResponseBuffer")
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp1Response {
     pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
@@ -20,7 +47,7 @@ pub struct NativeHttp1Response {
     // Kept separate for H2 routes. The fixed-length HTTP/1 writer never promotes trailers.
     pub(crate) trailers: Option<Box<http::HeaderMap>>,
     content_length: Option<u64>,
-    body: Vec<u8>,
+    body: ResponseBuffer,
     body_sha256: Option<Arc<[u8; 32]>>,
     close: bool,
     cache_status: Option<NativeCacheStatus>,
@@ -60,7 +87,7 @@ impl NativeHttp1Response {
             grpc: None,
             local_rejection: false,
             content_length: None,
-            body: body.into(),
+            body: ResponseBuffer(body.into()),
             body_sha256: None,
             close: false,
             cache_status: None,
@@ -80,7 +107,7 @@ impl NativeHttp1Response {
     pub(crate) fn suppress_head_body(&mut self) {
         if !self.body.is_empty() {
             self.content_length.get_or_insert(self.body.len() as u64);
-            self.body.clear();
+            self.body = ResponseBuffer::default();
         }
         self.trailers = None;
     }
@@ -199,7 +226,7 @@ impl NativeHttp1Response {
         // Never expose the rejected payload, its validators, cookies or framing.
         self.status = 406;
         self.reason = "Not Acceptable".into();
-        self.body = Vec::new();
+        self.body = ResponseBuffer::default();
         self.body_sha256 = None;
         self.content_length = Some(0);
         self.trailers = None;
@@ -270,7 +297,7 @@ impl NativeHttp1Response {
         feature = "compression-zstd"
     ))]
     pub(crate) fn body_capacity(&self) -> usize {
-        self.body.capacity()
+        self.body.0.capacity()
     }
 
     pub fn body(&self) -> &[u8] {
@@ -296,7 +323,7 @@ impl NativeHttp1Response {
         feature = "compression-zstd"
     ))]
     pub(crate) fn replace_body(&mut self, body: impl Into<Vec<u8>>) {
-        self.body = body.into();
+        self.body = ResponseBuffer(body.into());
         self.body_sha256 = None;
         self.content_length = None;
     }

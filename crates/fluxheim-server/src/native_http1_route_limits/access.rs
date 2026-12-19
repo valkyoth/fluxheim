@@ -174,15 +174,6 @@ fn normalized_access_strings(values: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn decoded_route_policy_path(path: &str) -> Option<String> {
-    if !path.as_bytes().contains(&b'%') {
-        return None;
-    }
-    fluxheim_protocol::http_path_for_policy(path)
-        .ok()
-        .map(|p| p.into_owned())
-}
-
 fn parse_native_access_sources(
     values: &[String],
 ) -> Result<Vec<IpMatcher>, NativeHttp1RouteProxyConfigError> {

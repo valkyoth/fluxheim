@@ -41,8 +41,8 @@ pub use request::{
     NativeHttp1GeoContext, NativeHttp1Request, NativeHttp1RequestBody, NativeHttp1RequestContext,
     NativeHttp1TlsClientIdentity,
 };
-pub(crate) use response::write_response;
 pub use response::{NativeHttp1Response, NativeHttp1ResponseWritePolicy};
+pub(crate) use response::{ResponseBuffer, write_response};
 #[cfg(feature = "tls-rustls-backend")]
 pub use rustls_listener::{
     serve_native_http1_and_http2_rustls_listener, serve_native_http1_rustls_listener,

@@ -119,16 +119,19 @@ include repeated slashes, dot segments (including `..;param`), encoded slashes
 or backslashes, controls, invalid UTF-8 and escapes that would still decode a
 second time. Use `/items/42`, not `/items%2F42`. If a value contains a slash,
 pass it as query data instead: `/items?key=a%2Fb`. The path checks do not
-decode or normalize the query.
+decode or normalize the query. An absolute URL without a path keeps its
+query: `http://example.test?x=1` reaches the origin as `/?x=1`.
 
-Forwarding selection uses the incoming path spelling, while native ACL checks
-also enforce decoded-path policy. For example, `/%61dmin` must satisfy the
-access rules for `/admin` as well. Following the **Current limitation:** correction,
-Wasm access hooks cover both routes and any Wasm-selected route, with shared
-attachments executed once in configured priority order. A denial or fail-closed
-error on one route cannot be replaced by another route's allow. Older binaries
-do not have this correction. See the [Wasm policy guide](wasm-extensibility.md) and
-[the local follow-up](../roadmap/observability-commit-plan.md#post-documentation-corrections).
+Forwarding selection uses the incoming path spelling. Access checks also
+consider the decoded path and the path an origin would see if it ignored
+semicolon parameters on each segment. For example, `/%61dmin%3Bx/users`
+must satisfy the access rules for `/admin;x/users` and `/admin/users` too.
+Fluxheim rejects segments made entirely of parameters, such as `/a/;x/b`,
+with 400. A semicolon in the query has no effect on route selection.
+
+[Wasm access hooks](wasm-extensibility.md) cover these routes and any
+Wasm-selected route. Shared attachments run once in configured priority
+order. An allow on one route cannot override a denial on another.
 
 ## Limit Methods And Uploads
 

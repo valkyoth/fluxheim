@@ -45,8 +45,8 @@ the header or route transformations of an HTTP-only policy.
 ## Access Across Routes
 
 A request can match more than one policy. Fluxheim checks access for the
-vhost, the route matched by the original path, the route matched by the
-decoded path and any route selected by a Wasm routing decision. A shared
+vhost, routes matched by the original, decoded and parameter-free paths,
+and any route selected by a Wasm routing decision. A shared
 attachment runs once, in priority order. An allow never cancels a denial.
 
 For example, suppose `public` redirects an exact GET for `/route` and

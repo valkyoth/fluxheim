@@ -1,17 +1,26 @@
 use std::time::{Duration, Instant};
 
 use fluxheim_protocol::{
-    Http1ChunkLimits, Http1ChunkedDecoder, Http1ConnectionDirective, Http1ConnectionOptions,
-    Http1HeadLimits, Http1ParseError, Http1ResponseHead, http_token_valid,
-    http1_connection_directive, http1_connection_options, parse_http1_response_head,
+    Http1ChunkLimits, Http1ChunkedDecoder, Http1ConnectionDirective, Http1HeadLimits,
+    Http1ParseError, Http1ResponseHead, http1_connection_directive, http1_connection_options,
+    parse_http1_response_head,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::timeout;
 
+use crate::native_http1::ResponseBuffer;
 use crate::{NativeHttp1Error, NativeHttp1Response};
 
 const UPSTREAM_READ_CHUNK_BYTES: usize = 8192;
 const MAX_INFORMATIONAL_RESPONSES: usize = 8;
+
+struct Scratch([u8; UPSTREAM_READ_CHUNK_BYTES]);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        sanitization::wipe::bytes(&mut self.0);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ResponseBodyFraming {
@@ -105,11 +114,11 @@ where
 pub(crate) async fn read_final_response_head<S: AsyncRead + Unpin>(
     stream: &mut S,
     limits: Http1HeadLimits,
-) -> Result<Vec<u8>, NativeHttp1Error> {
-    let mut buffer = Vec::with_capacity(UPSTREAM_READ_CHUNK_BYTES);
+) -> Result<ResponseBuffer, NativeHttp1Error> {
+    let mut buffer = ResponseBuffer(Vec::with_capacity(UPSTREAM_READ_CHUNK_BYTES));
     let mut informational_responses = 0usize;
     loop {
-        fill_upstream_response_head(stream, &mut buffer, limits).await?;
+        fill_upstream_response_head(stream, &mut buffer.0, limits).await?;
         let (status, head_len) = {
             let head = parse_http1_response_head(&buffer, limits)?
                 .ok_or(Http1ParseError::InvalidResponseLine)?;
@@ -122,13 +131,13 @@ pub(crate) async fn read_final_response_head<S: AsyncRead + Unpin>(
         if informational_responses > MAX_INFORMATIONAL_RESPONSES {
             return Err(Http1ParseError::InvalidResponseLine.into());
         }
-        buffer.drain(..head_len);
+        buffer.0.drain(..head_len);
     }
 }
 
 pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
     stream: &mut S,
-    mut buffer: Vec<u8>,
+    mut buffer: ResponseBuffer,
     limits: Http1HeadLimits,
     max_body_bytes: usize,
     request_method: &str,
@@ -143,22 +152,28 @@ pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
     let head_len = head.head_len;
     let status = head.status;
     let reason = head.reason.to_owned();
-    let body_framing = response_body_framing(status, request_method, &head.headers)?;
+    let body_framing = response_body_framing(&head, request_method)?;
+    let content_length = head.content_length;
     let connection_options = http1_connection_options(&head.headers)?;
     let origin_closes =
         http1_connection_directive(head.version, &head.headers)? == Http1ConnectionDirective::Close;
     let headers = head
         .headers
         .iter()
-        .filter(|header| response_header_allowed(header.name(), body_framing, &connection_options))
+        .filter(|header| !connection_options.identifies_hop_by_hop_header(header.name()))
         .map(|header| (header.name().to_owned(), header.value().to_owned()))
         .collect::<Vec<_>>();
-    let body =
-        read_response_body(stream, &mut buffer, head_len, body_framing, max_body_bytes).await?;
+    let body = read_response_body(
+        stream,
+        &mut buffer.0,
+        head_len,
+        body_framing,
+        max_body_bytes,
+    )
+    .await?;
     let reusable = want_reusable
         && !origin_closes
         && response_body_reusable(&buffer, head_len, body_framing, body.len(), status);
-    let content_length = response_content_length(&headers);
     let mut response = NativeHttp1Response::new(status, reason, body);
     response.set_upstream_header_latency(header_latency);
     if let Some(content_length) = content_length {
@@ -173,12 +188,12 @@ pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
 pub(crate) async fn read_upstream_response_head<S>(
     stream: &mut S,
     limits: Http1HeadLimits,
-) -> Result<Vec<u8>, NativeHttp1Error>
+) -> Result<ResponseBuffer, NativeHttp1Error>
 where
     S: AsyncRead + Unpin,
 {
-    let mut buffer = Vec::with_capacity(UPSTREAM_READ_CHUNK_BYTES);
-    fill_upstream_response_head(stream, &mut buffer, limits).await?;
+    let mut buffer = ResponseBuffer(Vec::with_capacity(UPSTREAM_READ_CHUNK_BYTES));
+    fill_upstream_response_head(stream, &mut buffer.0, limits).await?;
     Ok(buffer)
 }
 
@@ -200,8 +215,8 @@ where
         if buffer.len() >= limits.max_head_bytes {
             return Err(Http1ParseError::HeadTooLarge.into());
         }
-        let mut chunk = [0u8; UPSTREAM_READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
+        let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
+        let read = stream.read(&mut chunk.0).await?;
         if read == 0 {
             if buffer.is_empty() {
                 return Err(NativeHttp1Error::Io(std::io::Error::new(
@@ -211,9 +226,8 @@ where
             }
             return Err(Http1ParseError::InvalidResponseLine.into());
         }
-        let appended = fluxheim_protocol::extend_sensitive_buffer(buffer, &chunk[..read]);
-        sanitization::wipe::bytes(&mut chunk[..read]);
-        appended.map_err(|_| Http1ParseError::HeadTooLarge)?;
+        fluxheim_protocol::extend_sensitive_buffer(buffer, &chunk.0[..read])
+            .map_err(|_| Http1ParseError::HeadTooLarge)?;
     }
     Ok(())
 }
@@ -228,45 +242,18 @@ pub(crate) fn parsed_upstream_response_head<'a>(
 }
 
 fn response_body_framing(
-    status: u16,
+    head: &Http1ResponseHead<'_>,
     request_method: &str,
-    headers: &[fluxheim_protocol::Http1Header<'_>],
 ) -> Result<ResponseBodyFraming, Http1ParseError> {
     if request_method.eq_ignore_ascii_case("HEAD")
-        || (100..200).contains(&status)
-        || matches!(status, 204 | 304)
+        || (100..200).contains(&head.status)
+        || matches!(head.status, 204 | 304)
     {
         return Ok(ResponseBodyFraming::NoBody);
     }
-    let mut content_length = None;
-    let mut transfer_coding = None;
-    for header in headers {
-        if header.name().eq_ignore_ascii_case("content-length") {
-            let parsed = header
-                .value()
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| Http1ParseError::InvalidContentLength)?;
-            if content_length.is_some() {
-                return Err(Http1ParseError::DuplicateContentLength);
-            }
-            content_length = Some(parsed);
-        } else if header.name().eq_ignore_ascii_case("transfer-encoding") {
-            for coding in header.value().split(',').map(str::trim) {
-                if coding.is_empty()
-                    || !http_token_valid(coding)
-                    || transfer_coding.replace(coding).is_some()
-                {
-                    return Err(Http1ParseError::UnsupportedTransferEncoding);
-                }
-            }
-        }
-    }
-    if transfer_coding.is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")) {
+    if head.chunked {
         Ok(ResponseBodyFraming::Chunked)
-    } else if transfer_coding.is_some() {
-        Err(Http1ParseError::UnsupportedTransferEncoding)
-    } else if let Some(length) = content_length {
+    } else if let Some(length) = head.content_length {
         Ok(ResponseBodyFraming::ContentLength(
             usize::try_from(length).map_err(|_| Http1ParseError::BodyTooLarge)?,
         ))
@@ -308,20 +295,22 @@ async fn read_close_delimited_body<S>(
 where
     S: AsyncRead + Unpin,
 {
-    let mut body = buffer[head_len..].to_vec();
-    if body.len() > max_body_bytes {
+    let prefix = &buffer[head_len..];
+    if prefix.len() > max_body_bytes {
         return Err(Http1ParseError::BodyTooLarge.into());
     }
+    let mut body = ResponseBuffer(prefix.to_vec());
+    let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
     loop {
-        let mut chunk = [0u8; UPSTREAM_READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk.0).await?;
         if read == 0 {
-            return Ok(body);
+            return Ok(std::mem::take(&mut body.0));
         }
-        body.extend_from_slice(&chunk[..read]);
-        if body.len() > max_body_bytes {
+        if read > max_body_bytes.saturating_sub(body.len()) {
             return Err(Http1ParseError::BodyTooLarge.into());
         }
+        fluxheim_protocol::extend_sensitive_buffer(&mut body.0, &chunk.0[..read])
+            .map_err(|_| Http1ParseError::BodyTooLarge)?;
     }
 }
 
@@ -341,13 +330,14 @@ where
     let required = head_len
         .checked_add(length)
         .ok_or(Http1ParseError::BodyTooLarge)?;
+    let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
     while buffer.len() < required {
-        let mut chunk = [0u8; UPSTREAM_READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk.0).await?;
         if read == 0 {
             return Err(Http1ParseError::InvalidContentLength.into());
         }
-        buffer.extend_from_slice(&chunk[..read]);
+        fluxheim_protocol::extend_sensitive_buffer(buffer, &chunk.0[..read])
+            .map_err(|_| Http1ParseError::BodyTooLarge)?;
     }
     Ok(buffer[head_len..required].to_vec())
 }
@@ -363,27 +353,20 @@ where
 {
     let limits = Http1ChunkLimits::default().with_max_body_bytes(max_body_bytes);
     let mut decoder = Http1ChunkedDecoder::new(limits);
-    let mut body = Vec::new();
-    if decoder.push(&buffer[head_len..], &mut body)?.is_some() {
-        return Ok(body);
+    let mut body = ResponseBuffer::default();
+    if decoder.push(&buffer[head_len..], &mut body.0)?.is_some() {
+        return Ok(std::mem::take(&mut body.0));
     }
+    let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
     loop {
-        let mut chunk = [0u8; UPSTREAM_READ_CHUNK_BYTES];
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk.0).await?;
         if read == 0 {
             return Err(Http1ParseError::InvalidChunk.into());
         }
-        if decoder.push(&chunk[..read], &mut body)?.is_some() {
-            return Ok(body);
+        if decoder.push(&chunk.0[..read], &mut body.0)?.is_some() {
+            return Ok(std::mem::take(&mut body.0));
         }
     }
-}
-
-fn response_content_length(headers: &[(String, String)]) -> Option<u64> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse().ok())
 }
 
 fn response_body_reusable(
@@ -403,16 +386,6 @@ fn response_body_reusable(
         }
         ResponseBodyFraming::Chunked | ResponseBodyFraming::CloseDelimited => false,
     }
-}
-
-fn response_header_allowed(
-    name: &str,
-    body_framing: ResponseBodyFraming,
-    connection_options: &Http1ConnectionOptions,
-) -> bool {
-    !(connection_options.identifies_hop_by_hop_header(name)
-        || matches!(body_framing, ResponseBodyFraming::Chunked)
-            && name.eq_ignore_ascii_case("content-length"))
 }
 
 fn timeout_error(message: &'static str) -> NativeHttp1Error {

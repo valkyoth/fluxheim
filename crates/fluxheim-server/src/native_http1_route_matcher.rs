@@ -69,7 +69,7 @@ impl NativeHttp1RouteMatcher {
         match self {
             Self::Regex(regex) => regex.is_match(path),
             Self::Exact(exact) => path == exact,
-            Self::Prefix(prefix) => fluxheim_protocol::route_prefix_matches_path(prefix, path),
+            Self::Prefix(prefix) => fluxheim_protocol::dispatch_prefix_matches_path(prefix, path),
             Self::Fallback => true,
         }
     }

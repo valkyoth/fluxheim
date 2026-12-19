@@ -122,8 +122,7 @@ async fn route_admission_keeps_retry_after_and_does_not_duplicate_headers() {
         assert!(
             router
                 .admit_routes(
-                    None,
-                    router.select_route("GET", "/route"),
+                    &[None, router.select_route("GET", "/route")],
                     None,
                     &mut permits
                 )

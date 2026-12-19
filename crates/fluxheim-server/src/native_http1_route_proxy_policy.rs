@@ -10,9 +10,7 @@ use fluxheim_protocol::route_method_matches;
     feature = "compression-zstd"
 ))]
 use crate::native_http1_route_compression::{Source, apply_native_response_compression};
-use crate::native_http1_route_limits::{
-    NativeConcurrencyPermit, NativeRateLimitDecision, decoded_route_policy_path,
-};
+use crate::native_http1_route_limits::{NativeConcurrencyPermit, NativeRateLimitDecision};
 use crate::native_http1_route_matcher::NativeHttp1RouteMatcher;
 use crate::native_http1_route_proxy::{NativeHttp1RouteProxy, NativeHttp1RouteProxyRoute};
 #[cfg(feature = "otel-tracing")]
@@ -43,12 +41,11 @@ impl NativeHttp1RouteProxy {
         &self,
         request: &NativeHttp1Request,
         ip: Option<IpAddr>,
-        selected: Option<&NativeHttp1RouteProxyRoute>,
-        decoded: Option<&NativeHttp1RouteProxyRoute>,
+        routes: &[Option<&NativeHttp1RouteProxyRoute>],
     ) -> bool {
         self.access
             .allows_scoped(&self.metrics_vhost, None, ip, request)
-            && unique_route_pair(selected, decoded).all(|route| {
+            && unique_routes(routes).all(|route| {
                 route
                     .access
                     .allows_scoped(&self.metrics_vhost, Some(&route.name), ip, request)
@@ -63,14 +60,19 @@ impl NativeHttp1RouteProxy {
         self.select_route_with_fallback(method, path, true)
     }
 
-    pub(crate) fn select_decoded_policy_route(
+    pub(crate) fn select_policy_routes(
         &self,
         method: &str,
         path: &str,
-    ) -> Option<&NativeHttp1RouteProxyRoute> {
-        decoded_route_policy_path(path)
-            .as_deref()
-            .and_then(|decoded_path| self.select_route_with_fallback(method, decoded_path, false))
+    ) -> Result<[Option<&NativeHttp1RouteProxyRoute>; 3], fluxheim_protocol::Http1ParseError> {
+        let paths = fluxheim_protocol::HttpPolicyPaths::parse(path)?;
+        let (wire, decoded, stripped) = paths.views();
+        let policy = |view| self.select_route_with_fallback(method, view, false);
+        Ok([
+            self.select_route(method, wire),
+            decoded.and_then(policy),
+            stripped.and_then(policy),
+        ])
     }
 
     #[cfg(feature = "wasm")]
@@ -192,12 +194,11 @@ impl NativeHttp1RouteProxy {
 
     pub(crate) async fn admit_routes(
         &self,
-        first: Option<&NativeHttp1RouteProxyRoute>,
-        second: Option<&NativeHttp1RouteProxyRoute>,
+        routes: &[Option<&NativeHttp1RouteProxyRoute>],
         ip: Option<IpAddr>,
         permits: &mut Vec<NativeConcurrencyPermit>,
     ) -> Result<(), AdmissionRejection> {
-        for route in unique_route_pair(first, second) {
+        for route in unique_routes(routes) {
             if let Some(permit) = route
                 .concurrency
                 .acquire_scoped(&self.metrics_vhost, Some(&route.name))
@@ -207,17 +208,16 @@ impl NativeHttp1RouteProxy {
                 permits.push(permit);
             }
         }
-        apply_rate(self.check_route_rate_limits(first, second, ip)).await
+        apply_rate(self.check_route_rate_limits(routes, ip)).await
     }
 
     fn check_route_rate_limits(
         &self,
-        first: Option<&NativeHttp1RouteProxyRoute>,
-        second: Option<&NativeHttp1RouteProxyRoute>,
+        routes: &[Option<&NativeHttp1RouteProxyRoute>],
         client_ip: Option<IpAddr>,
     ) -> NativeRateLimitDecision {
         let mut delay = None;
-        for route in unique_route_pair(first, second) {
+        for route in unique_routes(routes) {
             match route
                 .rate_limit
                 .check_scoped(&self.metrics_vhost, Some(&route.name), client_ip)
@@ -269,15 +269,21 @@ async fn apply_rate(decision: NativeRateLimitDecision) -> Result<(), AdmissionRe
     Ok(())
 }
 
-fn unique_route_pair<'a>(
-    first: Option<&'a NativeHttp1RouteProxyRoute>,
-    second: Option<&'a NativeHttp1RouteProxyRoute>,
+fn unique_routes<'a>(
+    routes: &'a [Option<&'a NativeHttp1RouteProxyRoute>],
 ) -> impl Iterator<Item = &'a NativeHttp1RouteProxyRoute> {
-    first.into_iter().chain(
-        second
-            .into_iter()
-            .filter(move |route| first.is_none_or(|first| !std::ptr::eq(first, *route))),
-    )
+    routes
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, route)| {
+            route.filter(|candidate| {
+                !routes[..index]
+                    .iter()
+                    .flatten()
+                    .any(|prior| std::ptr::eq(*candidate, *prior))
+            })
+        })
 }
 
 impl NativeHttp1RouteProxyRoute {
