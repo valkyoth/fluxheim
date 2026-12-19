@@ -182,6 +182,18 @@ pub(crate) fn managed_test_selector(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn managed_test_selector_with_pending(
+    certificate: StaticCertificateConfig,
+    pending: StaticCertificateConfig,
+) -> DownstreamCertificateSelector {
+    let mut selector = managed_test_selector(certificate);
+    selector.certificates.push(pending);
+    selector.managed_acme.push(true);
+    selector.exact_hosts.insert("pending.example".to_owned(), 1);
+    selector
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DownstreamCertificateSource {
     pub certificate: StaticCertificateConfig,

@@ -62,7 +62,7 @@ pub(crate) struct RevokedClientCertificateFixture {
     pub client_der: Vec<u8>,
     #[cfg(feature = "tls-openssl")]
     pub client_pem: String,
-    #[cfg(feature = "tls-openssl")]
+    #[cfg(any(feature = "tls-openssl", feature = "tls-rustls-backend"))]
     pub client_key_pem: String,
     pub crl_pem: String,
     pub expired_crl_pem: String,
@@ -140,7 +140,7 @@ pub(crate) fn revoked_client_certificate_fixture() -> RevokedClientCertificateFi
         client_der: client.der().to_vec(),
         #[cfg(feature = "tls-openssl")]
         client_pem: client.pem(),
-        #[cfg(feature = "tls-openssl")]
+        #[cfg(any(feature = "tls-openssl", feature = "tls-rustls-backend"))]
         client_key_pem: client_key.serialize_pem(),
         crl_pem: crl.pem().unwrap(),
         expired_crl_pem: expired_crl.pem().unwrap(),

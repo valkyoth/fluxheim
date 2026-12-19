@@ -98,7 +98,37 @@ fn required_compliance_is_rejected_before_certificate_io() {
         Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &ordinary, None).unwrap());
     assert!(matches!(
         build_openssl_downstream_acceptor_with_sni_store(&tls, &certificate, store),
-        Err(OpenSslDownstreamAcceptorError::Compliance(_))
+        Err(OpenSslDownstreamAcceptorError::SniStorePolicyMismatch)
+    ));
+}
+
+#[test]
+fn sni_builder_rejects_mismatched_policy_and_default_certificate() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let certificate = StaticCertificateConfig {
+        cert_path: fixture.cert_path,
+        key_path: fixture.key_path,
+    };
+    let selector = crate::listener::managed_test_selector(certificate.clone());
+    let tls = TlsConfig::default();
+    let store = Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &tls, None).unwrap());
+    let mut other_policy = tls.clone();
+    other_policy.client_auth.mode = TlsClientAuthMode::Required;
+    assert!(matches!(
+        build_openssl_downstream_acceptor_with_sni_store(
+            &other_policy,
+            &certificate,
+            store.clone()
+        ),
+        Err(OpenSslDownstreamAcceptorError::SniStorePolicyMismatch)
+    ));
+    let other_certificate = StaticCertificateConfig {
+        cert_path: certificate.cert_path.clone(),
+        key_path: certificate.key_path.with_file_name("other-key.pem"),
+    };
+    assert!(matches!(
+        build_openssl_downstream_acceptor_with_sni_store(&tls, &other_certificate, store),
+        Err(OpenSslDownstreamAcceptorError::SniStorePolicyMismatch)
     ));
 }
 
@@ -341,6 +371,48 @@ fn missing_managed_key_keeps_openssl_generation_and_startup_can_be_pending() {
     let pending = Arc::new(OpenSslDownstreamCertificateStore::new(&selector, &tls, None).unwrap());
     assert_eq!(pending.loaded_certificate_count(), 0);
     build_openssl_downstream_acceptor_with_sni_store(&tls, &certificate, pending).unwrap();
+}
+
+#[test]
+fn never_issued_site_does_not_block_another_openssl_certificate_reload() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let selector = crate::listener::managed_test_selector_with_pending(
+        StaticCertificateConfig {
+            cert_path: fixture.cert_path.clone(),
+            key_path: fixture.key_path.clone(),
+        },
+        StaticCertificateConfig {
+            cert_path: fixture.cert_path.with_file_name("pending-cert.pem"),
+            key_path: fixture.key_path.with_file_name("pending-key.pem"),
+        },
+    );
+    let tls = TlsConfig::default();
+    let store = OpenSslDownstreamCertificateStore::new(&selector, &tls, None).unwrap();
+    assert_eq!(store.loaded_certificate_count(), 1);
+    let previous = store.generation.load_full();
+    let renewed = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    std::fs::write(&fixture.cert_path, renewed.cert.pem()).unwrap();
+    std::fs::write(&fixture.key_path, renewed.signing_key.serialize_pem()).unwrap();
+    store.reload().unwrap();
+    let current = store.generation.load_full();
+    assert_eq!(store.loaded_certificate_count(), 1);
+    assert!(current.certificates[1].is_none());
+    let previous_leaf = previous.certificates[0]
+        .as_ref()
+        .unwrap()
+        .context
+        .certificate()
+        .unwrap();
+    let current_leaf = current.certificates[0]
+        .as_ref()
+        .unwrap()
+        .context
+        .certificate()
+        .unwrap();
+    assert_ne!(
+        previous_leaf.to_der().unwrap(),
+        current_leaf.to_der().unwrap()
+    );
 }
 
 #[test]

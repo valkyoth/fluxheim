@@ -173,11 +173,14 @@ impl RustlsDownstreamCertificateResolver {
             .lock()
             .map_err(|_| RustlsDownstreamCertificateError::ReloadStatePoisoned)?;
         let certificates = load_rustls_certified_keys(&self.selector)?;
+        let previous = self.certificates.load();
         if let Some((index, _)) = certificates
             .iter()
             .enumerate()
             .find(|(index, certificate)| {
-                self.selector.certificate_is_managed_acme(*index) && certificate.is_none()
+                self.selector.certificate_is_managed_acme(*index)
+                    && certificate.is_none()
+                    && previous.get(*index).is_some_and(Option::is_some)
             })
         {
             return Err(

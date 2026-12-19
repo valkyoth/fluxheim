@@ -120,11 +120,11 @@ impl crate::background::FluxBackgroundTask for ActivationMonitor {
                     crate::metrics::record_acme_event("reload_success");
                     log::info!("downstream TLS certificates reloaded after ACME renewal");
                 }
-                Err(_) => {
+                Err(error) => {
                     events::reload_outcome(false);
                     #[cfg(feature = "metrics")]
                     crate::metrics::record_acme_event("reload_failed");
-                    log::error!("ACME certificate activation failed; will retry");
+                    log::error!("ACME certificate activation failed; will retry: {error}");
                 }
             }
             tokio::select! {

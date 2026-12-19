@@ -63,6 +63,35 @@ fn missing_managed_key_does_not_replace_loaded_certificate() {
 }
 
 #[test]
+fn never_issued_site_does_not_block_another_managed_certificate_reload() {
+    let fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+    let selector = crate::listener::managed_test_selector_with_pending(
+        StaticCertificateConfig {
+            cert_path: fixture.cert_path.clone(),
+            key_path: fixture.key_path.clone(),
+        },
+        StaticCertificateConfig {
+            cert_path: fixture.cert_path.with_file_name("pending-cert.pem"),
+            key_path: fixture.key_path.with_file_name("pending-key.pem"),
+        },
+    );
+    let resolver = RustlsDownstreamCertificateResolver::new(&selector).unwrap();
+    let previous = resolver.certificates.load_full();
+    assert!(previous[0].is_some());
+    assert!(previous[1].is_none());
+    let renewed = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    std::fs::write(&fixture.cert_path, renewed.cert.pem()).unwrap();
+    std::fs::write(&fixture.key_path, renewed.signing_key.serialize_pem()).unwrap();
+    resolver.reload().unwrap();
+    let current = resolver.certificates.load_full();
+    assert_ne!(
+        current[0].as_ref().unwrap().cert[0],
+        previous[0].as_ref().unwrap().cert[0]
+    );
+    assert!(current[1].is_none());
+}
+
+#[test]
 fn certificate_chain_count_is_bounded() {
     let directory = crate::test_certificates::tls_test_directory().unwrap();
     let cert_path = directory.path().join("chain.pem");

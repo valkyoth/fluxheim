@@ -324,6 +324,100 @@ mod tests {
     }
 
     #[test]
+    fn revoked_client_cannot_reconnect_using_prior_session_state() {
+        use rustls::client::ClientConfig;
+        use rustls::pki_types::{PrivateKeyDer, ServerName};
+        use rustls::{ClientConnection, ServerConnection};
+
+        fn handshake(client: &mut ClientConnection, server: &mut ServerConnection) -> bool {
+            for _ in 0..20 {
+                if client.wants_write() {
+                    let mut wire = Vec::new();
+                    client.write_tls(&mut wire).unwrap();
+                    server.read_tls(&mut wire.as_slice()).unwrap();
+                    if let Err(error) = server.process_new_packets() {
+                        eprintln!("server handshake error: {error}");
+                        return false;
+                    }
+                }
+                if server.wants_write() {
+                    let mut wire = Vec::new();
+                    server.write_tls(&mut wire).unwrap();
+                    client.read_tls(&mut wire.as_slice()).unwrap();
+                    if let Err(error) = client.process_new_packets() {
+                        eprintln!("client handshake error: {error}");
+                        return false;
+                    }
+                }
+                if !client.is_handshaking() && !server.is_handshaking() && !server.wants_write() {
+                    return true;
+                }
+            }
+            eprintln!("handshake did not complete in 20 exchanges");
+            false
+        }
+
+        let directory = crate::test_certificates::tls_test_directory().unwrap();
+        let client = crate::test_certificates::revoked_client_certificate_fixture();
+        let ca_path = directory.path().join("client-ca.pem");
+        let crl_path = directory.path().join("client-crl.pem");
+        std::fs::write(&ca_path, client.ca_pem).unwrap();
+        let server_fixture = crate::test_certificates::static_certificate_file_fixture().unwrap();
+        let server_material =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        std::fs::write(&server_fixture.cert_path, server_material.cert.pem()).unwrap();
+        std::fs::write(
+            &server_fixture.key_path,
+            server_material.signing_key.serialize_pem(),
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.tls.enabled = true;
+        config.tls.certificates = vec![StaticCertificateConfig {
+            cert_path: server_fixture.cert_path.clone(),
+            key_path: server_fixture.key_path,
+        }];
+        config.tls.client_auth = TlsClientAuthConfig {
+            mode: TlsClientAuthMode::Required,
+            ca_path: Some(ca_path),
+            crl_path: None,
+        };
+        let selector = DownstreamCertificateSelector::from_config(&config).unwrap();
+        let resolver = Arc::new(RustlsDownstreamCertificateResolver::new(&selector).unwrap());
+        let server_before = Arc::new(
+            build_rustls_downstream_server_config(&config.tls, resolver.clone(), None).unwrap(),
+        );
+
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(server_material.cert.der().to_vec()))
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(client.client_key_pem.as_bytes()).unwrap();
+        let client_config = Arc::new(
+            ClientConfig::builder_with_provider(
+                Arc::new(crate::provider::rustls_crypto_provider()),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![CertificateDer::from(client.client_der)], key)
+            .unwrap(),
+        );
+        let name = ServerName::try_from("localhost").unwrap().to_owned();
+        let mut first_client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
+        let mut first_server = ServerConnection::new(server_before).unwrap();
+        assert!(handshake(&mut first_client, &mut first_server));
+
+        std::fs::write(&crl_path, client.crl_pem).unwrap();
+        config.tls.client_auth.crl_path = Some(crl_path);
+        let server_after =
+            Arc::new(build_rustls_downstream_server_config(&config.tls, resolver, None).unwrap());
+        let mut second_client = ClientConnection::new(client_config, name).unwrap();
+        let mut second_server = ServerConnection::new(server_after).unwrap();
+        assert!(!handshake(&mut second_client, &mut second_server));
+    }
+
+    #[test]
     fn client_auth_crl_rejects_revoked_certificate() {
         let directory = crate::test_certificates::tls_test_directory().unwrap();
         let fixture = crate::test_certificates::revoked_client_certificate_fixture();

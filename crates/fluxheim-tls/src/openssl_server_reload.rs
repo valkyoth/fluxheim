@@ -33,11 +33,17 @@ impl OpenSslDownstreamCertificateStore {
             self.session_cache_entries_per_context,
             self.pending_managed_certificate_recorder,
         )?;
+        let previous = self.generation.load();
         if let Some((index, _)) = certificates
             .iter()
             .enumerate()
             .find(|(index, certificate)| {
-                self.selector.certificate_is_managed_acme(*index) && certificate.is_none()
+                self.selector.certificate_is_managed_acme(*index)
+                    && certificate.is_none()
+                    && previous
+                        .certificates
+                        .get(*index)
+                        .is_some_and(Option::is_some)
             })
         {
             return Err(

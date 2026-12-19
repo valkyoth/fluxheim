@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum OpenSslDownstreamAcceptorError {
+    #[error("OpenSSL SNI store and listener TLS policies or default certificates differ")]
+    SniStorePolicyMismatch,
     #[error("OpenSSL downstream compliance policy failed: {0}")]
     Compliance(String),
     #[error("failed to build OpenSSL downstream TLS acceptor: {0}")]

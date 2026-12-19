@@ -147,6 +147,12 @@ source. Extra global entries do not automatically become a SAN-indexed store:
 attach each additional identity explicitly to a vhost. This is also not automatic
 RSA/ECDSA dual-certificate selection for one hostname.
 
+OpenSSL SNI switches TLS contexts during the handshake. Confirm that the native
+OpenSSL library in each deployment image includes the fix for
+[CVE-2026-72897](https://openssl-library.org/news/vulnerabilities-3.5/),
+including distribution backports; the Rust `openssl` crate version alone does
+not establish this.
+
 For a static TLS-enabled vhost, declare its certificate pair explicitly, even
 when reusing the global fallback paths, as the complete examples do. Merely
 setting `[vhosts.tls] enabled = true` is not enough to supply that source.

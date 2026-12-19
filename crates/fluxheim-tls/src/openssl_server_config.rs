@@ -203,6 +203,9 @@ pub fn build_openssl_downstream_acceptor_with_sni_store(
     certificate: &StaticCertificateConfig,
     store: Arc<OpenSslDownstreamCertificateStore>,
 ) -> Result<SslAcceptor, OpenSslDownstreamAcceptorError> {
+    if tls != &store.tls || certificate != store.selector.certificate_for_sni(None) {
+        return Err(OpenSslDownstreamAcceptorError::SniStorePolicyMismatch);
+    }
     enforce_openssl_compliance(tls)?;
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())
         .map_err(OpenSslDownstreamAcceptorError::BuildAcceptor)?;
