@@ -296,16 +296,12 @@ fn purge_native_memory_indexed_entries(
     };
     let result = index.scan(selector, mode, limit, |entry| {
         if soft {
-            let Some(object) = state.objects.get_mut(&entry.combined_key) else {
+            let Some(changed) = state.expire(&entry.combined_key, now) else {
                 state.purge_index.remove_combined(&entry.combined_key);
                 return CachePurgeVisit::default();
             };
-            if object.expires_at <= now {
-                return CachePurgeVisit::default();
-            }
-            object.expires_at = now;
             return CachePurgeVisit {
-                purged: true,
+                purged: changed,
                 ..Default::default()
             };
         }

@@ -464,6 +464,17 @@ impl NativeHttp1Proxy {
                         } else {
                             None
                         };
+                        if response.status() == 304
+                            && stale_entry.is_some()
+                            && revalidated.is_none()
+                        {
+                            return NativeHttp1Response::new(
+                                502,
+                                "Bad Gateway",
+                                b"invalid cache revalidation\n",
+                            )
+                            .close_connection();
+                        }
                         if let Some(revalidated) = revalidated {
                             return self
                                 .finish_response(

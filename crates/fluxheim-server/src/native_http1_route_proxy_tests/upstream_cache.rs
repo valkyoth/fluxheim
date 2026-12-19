@@ -52,6 +52,12 @@ pub(super) async fn peer_fill_cacheable_once(body: &'static str) -> std::net::So
     .await
 }
 
+pub(super) fn peer_auth() -> crate::native_http1_proxy_peer_fill_auth::NativePeerFillAuth {
+    crate::native_http1_proxy_peer_fill_auth::NativePeerFillAuth {
+        secret: std::sync::Arc::new(sanitization::SecretVec::from_vec(vec![42; 32])),
+    }
+}
+
 pub(super) async fn peer_fill_response_once(response: impl Into<String>) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -104,7 +110,26 @@ pub(super) async fn peer_fill_response_once(response: impl Into<String>) -> std:
             &format!("\r\nx-fluxheim-peer-fill-context: {digest}\r\nx-fluxheim-peer-fill-date: Wed, 11 Nov 2026 00:00:00 GMT\r\n"),
             1,
         );
-        stream.write_all(response.as_bytes()).await.unwrap();
+        let mut req = super::route_test_request("/asset.png");
+        req.headers = headers;
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let mut signed = crate::NativeHttp1Response::new(200, "OK", body.as_bytes().to_vec());
+        for line in head.lines().skip(1) {
+            let (name, value) = line.split_once(':').unwrap();
+            signed.push_header(name, value.trim());
+        }
+        crate::native_http1_proxy_peer_fill_auth::native_peer_fill_sign_response(
+            &peer_auth(),
+            &req,
+            &mut signed,
+        );
+        let mut wire = String::from("HTTP/1.1 200 OK\r\n");
+        for (name, value) in signed.headers() {
+            wire.push_str(&format!("{name}: {value}\r\n"));
+        }
+        wire.push_str("\r\n");
+        wire.push_str(body);
+        stream.write_all(wire.as_bytes()).await.unwrap();
     });
     addr
 }

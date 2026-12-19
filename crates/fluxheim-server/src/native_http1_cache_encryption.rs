@@ -7,8 +7,8 @@ use fs2::FileExt as _;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::{hkdf, hmac};
 use sanitization::SecretBytes;
+use sanitization::wipe::WipeOnDrop;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
 
 use super::native_http1_cache_disk_path::NativeSafeDiskCachePath;
 
@@ -23,6 +23,7 @@ use native_http1_cache_openbao::{
 
 pub(super) const NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1: &[u8] = b"FLUXHEIM-CACHE-ENC-v1\n";
 pub(super) const NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2: &[u8] = b"FLUXHEIM-CACHE-ENC-v2\n";
+pub(super) const NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3: &[u8] = b"FLUXHEIM-CACHE-ENC-v3\n";
 const NATIVE_DISK_CACHE_GCM_RANDOM_NONCE_INVOCATION_LIMIT: u64 = 1_u64 << 32;
 const NATIVE_DISK_CACHE_GCM_RANDOM_NONCE_WARNING_AT: u64 =
     NATIVE_DISK_CACHE_GCM_RANDOM_NONCE_INVOCATION_LIMIT - 1_000_000;
@@ -211,12 +212,11 @@ impl NativeDiskCacheEncryption {
         native_cache_confidential_index_identity(&self.index_key, combined_key)
     }
 
-    pub(super) fn encrypt(
-        &self,
-        _combined_key: &str,
-        plaintext: &[u8],
-    ) -> std::io::Result<Vec<u8>> {
-        let aad = native_cache_encryption_aad_v2(&self.key_id);
+    pub(super) fn encrypt(&self, combined_key: &str, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
+        let aad = native_cache_encryption_aad_v3(
+            &self.key_id,
+            &self.confidential_index_identity(combined_key),
+        );
         let (nonce, ciphertext) = match &self.provider {
             NativeDiskCacheEncryptionProvider::Local { key } => {
                 self.reserve_local_nonce_invocation(
@@ -228,13 +228,19 @@ impl NativeDiskCacheEncryption {
                         "generate native cache encryption nonce: {error}"
                     ))
                 })?;
-                let mut ciphertext = plaintext.to_vec();
-                key.seal_in_place_append_tag(
-                    Nonce::assume_unique_for_key(nonce),
-                    Aad::from(aad),
-                    &mut ciphertext,
-                )
-                .map_err(|_| std::io::Error::other("encrypt native cache object"))?;
+                let mut guarded = WipeOnDrop::new(Vec::with_capacity(
+                    plaintext.len().saturating_add(AES_256_GCM.tag_len()),
+                ));
+                let ciphertext = guarded.with_secret_mut(|ciphertext| {
+                    ciphertext.extend_from_slice(plaintext);
+                    key.seal_in_place_append_tag(
+                        Nonce::assume_unique_for_key(nonce),
+                        Aad::from(aad),
+                        ciphertext,
+                    )
+                    .map_err(|_| std::io::Error::other("encrypt native cache object"))?;
+                    Ok::<_, std::io::Error>(std::mem::take(ciphertext))
+                })?;
                 (nonce.to_vec(), ciphertext)
             }
             #[cfg(feature = "openbao-cache-encryption")]
@@ -263,13 +269,13 @@ impl NativeDiskCacheEncryption {
         };
 
         let mut encoded = Vec::with_capacity(
-            NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2.len()
+            NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3.len()
                 + 128
                 + self.key_id.len()
                 + nonce.len()
                 + ciphertext.len(),
         );
-        encoded.write_all(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2)?;
+        encoded.write_all(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3)?;
         writeln!(encoded, "{}", self.key_id.len())?;
         writeln!(encoded, "{}", nonce.len())?;
         writeln!(encoded, "{}", ciphertext.len())?;
@@ -311,18 +317,22 @@ impl NativeDiskCacheEncryption {
         Ok(())
     }
 
-    pub(super) fn decrypt(&self, bytes: &[u8]) -> std::io::Result<Zeroizing<Vec<u8>>> {
-        if bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2.len())
-            == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2)
+    pub(super) fn decrypt(
+        &self,
+        bytes: &[u8],
+        identity: &str,
+    ) -> std::io::Result<sanitization::SecretVec> {
+        if bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3.len())
+            == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3)
         {
-            return self.decrypt_v2(bytes);
+            return self.decrypt_v3(bytes, identity);
         }
         if bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1.len())
             == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1)
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "legacy encrypted native cache object must be purged during v2 migration",
+                "legacy encrypted native cache object must be purged during v3 migration",
             ));
         }
         Err(std::io::Error::new(
@@ -331,8 +341,8 @@ impl NativeDiskCacheEncryption {
         ))
     }
 
-    fn decrypt_v2(&self, bytes: &[u8]) -> std::io::Result<Zeroizing<Vec<u8>>> {
-        let mut offset = NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2.len();
+    fn decrypt_v3(&self, bytes: &[u8], identity: &str) -> std::io::Result<sanitization::SecretVec> {
+        let mut offset = NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3.len();
         let key_id_len = native_encrypted_disk_len(bytes, &mut offset)?;
         let nonce_len = native_encrypted_disk_len(bytes, &mut offset)?;
         let ciphertext_len = native_encrypted_disk_len(bytes, &mut offset)?;
@@ -352,7 +362,7 @@ impl NativeDiskCacheEncryption {
             nonce_len,
             &bytes[key_id_end..nonce_end],
             &bytes[nonce_end..],
-            native_cache_encryption_aad_v2(&self.key_id),
+            native_cache_encryption_aad_v3(&self.key_id, identity),
         )
     }
 
@@ -373,7 +383,7 @@ impl NativeDiskCacheEncryption {
         nonce_bytes: &[u8],
         ciphertext_bytes: &[u8],
         aad: Vec<u8>,
-    ) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    ) -> std::io::Result<sanitization::SecretVec> {
         match &self.provider {
             NativeDiskCacheEncryptionProvider::Local { key } => {
                 if nonce_len != 12 {
@@ -384,29 +394,31 @@ impl NativeDiskCacheEncryption {
                 }
                 let mut nonce = [0_u8; 12];
                 nonce.copy_from_slice(nonce_bytes);
-                let mut plaintext = ciphertext_bytes.to_vec();
-                key.open_in_place(
-                    Nonce::assume_unique_for_key(nonce),
-                    Aad::from(aad),
-                    &mut plaintext,
-                )
-                .map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "decrypt native cache object",
+                let mut guarded = WipeOnDrop::new(ciphertext_bytes.to_vec());
+                guarded.with_secret_mut(|plaintext| {
+                    key.open_in_place(
+                        Nonce::assume_unique_for_key(nonce),
+                        Aad::from(aad),
+                        plaintext,
                     )
-                })?;
-                let plaintext_len = plaintext
-                    .len()
-                    .checked_sub(AES_256_GCM.tag_len())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            "short encrypted native cache object",
+                            "decrypt native cache object",
                         )
                     })?;
-                plaintext.truncate(plaintext_len);
-                Ok(Zeroizing::new(plaintext))
+                    let plaintext_len = plaintext
+                        .len()
+                        .checked_sub(AES_256_GCM.tag_len())
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "short encrypted native cache object",
+                            )
+                        })?;
+                    plaintext.truncate(plaintext_len);
+                    Ok(sanitization::SecretVec::from_vec(std::mem::take(plaintext)))
+                })
             }
             #[cfg(feature = "openbao-cache-encryption")]
             NativeDiskCacheEncryptionProvider::OpenBaoTransit {
@@ -471,10 +483,11 @@ fn derive_native_cache_root_key(
     let okm = prk
         .expand(&info, NativeCacheHkdfKeyLength)
         .map_err(|_| std::io::Error::other("derive native cache root key"))?;
-    let mut derived = [0_u8; 32];
-    okm.fill(&mut derived)
+    let mut derived = SecretBytes::zeroed();
+    derived
+        .try_transform(|bytes| okm.fill(bytes))
         .map_err(|_| std::io::Error::other("fill native cache root key"))?;
-    Ok(SecretBytes::from_array(derived))
+    Ok(derived)
 }
 
 pub(super) fn native_cache_confidential_index_identity(
@@ -528,20 +541,23 @@ fn load_or_create_openbao_index_key(
                 })
                 .map_err(std::io::Error::other)??;
             let mut index_key = SecretBytes::zeroed();
-            index_key.copy_from_slice(&plaintext).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "OpenBao cache index key has invalid length",
-                )
-            })?;
+            plaintext
+                .with_secret(|bytes| index_key.copy_from_slice(bytes))
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "OpenBao cache index key has invalid length",
+                    )
+                })?;
             Ok(index_key)
         }
         None if root_migration_required => {
-            let mut random = [0_u8; 32];
-            getrandom::fill(&mut random).map_err(|error| {
-                std::io::Error::other(format!("generate OpenBao cache index key: {error}"))
-            })?;
-            let index_key = SecretBytes::from_array(random);
+            let mut index_key = SecretBytes::zeroed();
+            index_key
+                .try_transform(|bytes| getrandom::fill(bytes))
+                .map_err(|error| {
+                    std::io::Error::other(format!("generate OpenBao cache index key: {error}"))
+                })?;
             let ciphertext = index_key
                 .expose_secret(|index_key| {
                     token.try_with_secret(|token| {
@@ -848,10 +864,12 @@ fn native_encrypted_disk_len(bytes: &[u8], offset: &mut usize) -> std::io::Resul
     })
 }
 
-fn native_cache_encryption_aad_v2(key_id: &str) -> Vec<u8> {
+fn native_cache_encryption_aad_v3(key_id: &str, identity: &str) -> Vec<u8> {
     let mut aad = Vec::with_capacity(32 + key_id.len());
-    aad.extend_from_slice(b"fluxheim-cache-disk-v2\0");
+    aad.extend_from_slice(b"fluxheim-cache-disk-v3\0");
     aad.extend_from_slice(key_id.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(identity.as_bytes());
     aad
 }
 
@@ -887,14 +905,11 @@ fn native_cache_encryption_credential_path(credential_name: &str) -> PathBuf {
 
 fn read_native_cache_encryption_key_file(path: &Path) -> std::io::Result<SecretBytes<32>> {
     let contents = read_native_cache_encryption_secret_file(path)?;
-    parse_native_cache_encryption_hex_key(contents.trim())
+    contents.with_secret(|s| parse_native_cache_encryption_hex_key(s.trim()))
 }
 
-fn read_native_cache_encryption_secret_file(path: &Path) -> std::io::Result<Zeroizing<String>> {
-    #[cfg(windows)]
-    let mut file = fluxheim_config::fs_trust::open_confidential_file(path)?;
-    #[cfg(not(windows))]
-    let mut file = NativeSafeDiskCachePath::from_path(path.to_path_buf()).open_existing_file()?;
+fn read_native_cache_encryption_secret_file(path: &Path) -> std::io::Result<WipeOnDrop<String>> {
+    let file = fluxheim_config::fs_trust::open_confidential_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > 4096 {
         return Err(std::io::Error::new(
@@ -902,8 +917,10 @@ fn read_native_cache_encryption_secret_file(path: &Path) -> std::io::Result<Zero
             "native cache disk encryption secret must be a small regular file",
         ));
     }
-    let mut contents = Zeroizing::new(String::new());
-    file.read_to_string(&mut contents)?;
+    let mut contents = WipeOnDrop::new(String::with_capacity(4097));
+    if contents.with_secret_mut(|s| file.take(4097).read_to_string(s))? > 4096 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     Ok(contents)
 }
 
@@ -974,8 +991,19 @@ mod tests {
             file.write_all(encoded.as_bytes()).unwrap();
             file.sync_all().unwrap();
         }
-        #[cfg(not(windows))]
-        std::fs::write(path, encoded).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+                .unwrap()
+                .write_all(encoded.as_bytes())
+                .unwrap();
+        }
     }
 
     fn local_encryption(root: &Path) -> NativeDiskCacheEncryption {
@@ -1002,8 +1030,26 @@ mod tests {
     }
 
     #[test]
-    fn v2_envelope_hides_combined_key_and_round_trips() {
-        let directory = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    fn both_cache_secrets_require_confidential_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::native_http1_cache::private_test_root();
+        let path = dir.path().join("key");
+        write_test_key(&path, 0x42);
+        let mut cache = fluxheim_config::CacheConfig::default();
+        cache.peer_fill.shared_secret_file = Some(path.clone());
+        let peer =
+            || crate::native_http1_proxy_peer_fill_auth::native_peer_fill_auth_from_config(&cache);
+        assert!(peer().unwrap().is_some());
+        assert!(read_native_cache_encryption_key_file(&path).is_ok());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(peer().is_err());
+        assert!(read_native_cache_encryption_key_file(&path).is_err());
+    }
+
+    #[test]
+    fn v3_envelope_hides_combined_key_and_round_trips() {
+        let directory = crate::native_http1_cache::private_test_root();
         let encryption = local_encryption(directory.path());
         let combined_key = "private.example/account?id=42";
         let plaintext = format!("object metadata {combined_key}");
@@ -1012,21 +1058,37 @@ mod tests {
             .encrypt(combined_key, plaintext.as_bytes())
             .unwrap();
 
-        assert!(encrypted.starts_with(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2));
+        assert!(encrypted.starts_with(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3));
+        assert!(
+            encryption
+                .decrypt(&encrypted, &encryption.confidential_index_identity("other"))
+                .is_err()
+        );
+        assert!(
+            encryption
+                .decrypt(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2, "unused")
+                .is_err()
+        );
         assert!(
             !encrypted
                 .windows(combined_key.len())
                 .any(|window| { window == combined_key.as_bytes() })
         );
         assert_eq!(
-            encryption.decrypt(&encrypted).unwrap().as_slice(),
+            encryption
+                .decrypt(
+                    &encrypted,
+                    &encryption.confidential_index_identity(combined_key)
+                )
+                .unwrap()
+                .with_secret(|s| s.to_vec()),
             plaintext.as_bytes()
         );
     }
 
     #[test]
     fn local_nonce_limit_is_persistent_and_fail_closed() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let first = local_encryption(directory.path());
         first.reserve_local_nonce_invocation(2).unwrap();
         drop(first);
@@ -1038,7 +1100,7 @@ mod tests {
 
     #[test]
     fn damaged_nonce_counter_fails_closed_instead_of_resetting() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let encryption = local_encryption(directory.path());
         NativeSafeDiskCachePath::from_path(
             encryption
@@ -1056,11 +1118,11 @@ mod tests {
 
     #[test]
     fn v1_envelope_is_rejected_after_root_migration() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let encryption = local_encryption(directory.path());
         assert!(
             encryption
-                .decrypt(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1)
+                .decrypt(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1, "unused")
                 .is_err()
         );
     }
@@ -1080,7 +1142,7 @@ mod tests {
 
     #[test]
     fn confidential_index_identity_is_not_an_unkeyed_cache_key_digest() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let encryption = local_encryption(directory.path());
         let combined_key = "private.example/account?token=guessable";
         let digest = Sha256::digest(combined_key.as_bytes());
@@ -1098,7 +1160,7 @@ mod tests {
 
     #[test]
     fn identical_master_keys_are_cryptographically_separated_by_cache_root() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let key_file = directory.path().join("cache.key");
         let first_root = directory.path().join("first");
         let second_root = directory.path().join("second");
@@ -1122,7 +1184,14 @@ mod tests {
             first.confidential_index_identity(combined_key),
             second.confidential_index_identity(combined_key)
         );
-        assert!(second.decrypt(&ciphertext).is_err());
+        assert!(
+            second
+                .decrypt(
+                    &ciphertext,
+                    &second.confidential_index_identity(combined_key)
+                )
+                .is_err()
+        );
 
         let interrupted = NativeDiskCacheEncryption::from_config(&config, &first_root)
             .unwrap()
@@ -1134,14 +1203,20 @@ mod tests {
             .unwrap();
         assert!(!restarted.root_migration_required());
         assert_eq!(
-            restarted.decrypt(&ciphertext).unwrap().as_slice(),
+            restarted
+                .decrypt(
+                    &ciphertext,
+                    &restarted.confidential_index_identity(combined_key)
+                )
+                .unwrap()
+                .with_secret(|s| s.to_vec()),
             b"root-bound"
         );
     }
 
     #[test]
     fn established_root_rejects_missing_nonce_counter() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let key_file = directory.path().join("cache.key");
         let cache_root = directory.path().join("cache");
         std::fs::create_dir_all(&cache_root).unwrap();
@@ -1161,7 +1236,7 @@ mod tests {
 
     #[test]
     fn existing_encryption_load_cannot_initialize_or_rotate_state() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let root = directory.path().join("cache");
         std::fs::create_dir(&root).unwrap();
         let key_file = directory.path().join("cache.key");
@@ -1198,7 +1273,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            observer.decrypt(&ciphertext).unwrap().as_slice(),
+            observer
+                .decrypt(&ciphertext, &observer.confidential_index_identity("object"))
+                .unwrap()
+                .with_secret(|s| s.to_vec()),
             b"preserved"
         );
         write_test_key(&key_file, 0x42);
@@ -1211,7 +1289,7 @@ mod tests {
 
     #[test]
     fn local_key_rotation_derives_new_root_key_and_requests_cache_migration() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let key_file = directory.path().join("cache.key");
         let cache_root = directory.path().join("cache");
         std::fs::create_dir_all(&cache_root).unwrap();
@@ -1229,7 +1307,14 @@ mod tests {
             .unwrap();
 
         assert!(rotated.root_migration_required());
-        assert!(rotated.decrypt(&ciphertext).is_err());
+        assert!(
+            rotated
+                .decrypt(
+                    &ciphertext,
+                    &rotated.confidential_index_identity("cache-key")
+                )
+                .is_err()
+        );
         assert_ne!(
             first.confidential_index_identity("cache-key"),
             rotated.confidential_index_identity("cache-key")

@@ -10,6 +10,13 @@ use crate::{
 use super::{native_proxy_test_request, static_load_balance_without_health_check, upstream};
 
 #[test]
+fn empty_discovery_pool_has_no_static_upstream() {
+    let mut proxy = NativeHttp1Proxy::new(NativeHttp1Upstream::new("127.0.0.1:3000"));
+    proxy.upstreams.clear();
+    assert!(proxy.upstream().is_none());
+}
+
+#[test]
 fn native_proxy_config_accepts_plain_static_upstream() {
     let proxy = fluxheim_config::ProxyConfig {
         upstream: Some("127.0.0.1:3000".to_owned()),
@@ -27,7 +34,7 @@ fn native_proxy_config_accepts_plain_static_upstream() {
         .expect("native proxy");
 
     assert_eq!(
-        native.upstream(),
+        native.upstream().unwrap(),
         &NativeHttp1Upstream::new("127.0.0.1:3000")
             .with_connect_timeout(Duration::from_secs(2))
             .with_read_timeout(Duration::from_secs(3))
@@ -175,7 +182,7 @@ fn native_proxy_config_applies_pool_capacity() {
     .unwrap()
     .expect("native proxy");
 
-    assert_eq!(native.upstream().pool_max_idle(), 16);
+    assert_eq!(native.upstream().unwrap().pool_max_idle(), 16);
 }
 
 #[test]
@@ -195,10 +202,10 @@ fn native_proxy_config_accepts_http1_upstream_proxy_protocol_and_disables_poolin
     .expect("native proxy");
 
     assert_eq!(
-        native.upstream().proxy_protocol(),
+        native.upstream().unwrap().proxy_protocol(),
         fluxheim_config::UpstreamProxyProtocol::V2
     );
-    assert_eq!(native.upstream().pool_max_idle(), 0);
+    assert_eq!(native.upstream().unwrap().pool_max_idle(), 0);
 }
 
 #[test]
@@ -229,7 +236,7 @@ fn native_proxy_config_applies_total_connection_timeout() {
         .expect("native proxy");
 
     assert_eq!(
-        native.upstream().total_connection_timeout(),
+        native.upstream().unwrap().total_connection_timeout(),
         Some(Duration::from_secs(9))
     );
 }
@@ -280,9 +287,9 @@ fn native_proxy_config_applies_portable_socket_options() {
         .unwrap()
         .expect("native proxy");
 
-    assert_eq!(native.upstream().recv_buffer_size(), Some(65_536));
-    assert_eq!(native.upstream().dscp(), Some(10));
-    let keepalive = native.upstream().tcp_keepalive().unwrap();
+    assert_eq!(native.upstream().unwrap().recv_buffer_size(), Some(65_536));
+    assert_eq!(native.upstream().unwrap().dscp(), Some(10));
+    let keepalive = native.upstream().unwrap().tcp_keepalive().unwrap();
     assert_eq!(keepalive.idle(), Duration::from_secs(30));
     assert_eq!(keepalive.interval(), Duration::from_secs(10));
     assert_eq!(keepalive.count(), 3);
@@ -293,7 +300,7 @@ fn native_proxy_config_applies_portable_socket_options() {
         target_os = "cygwin",
     ))]
     assert_eq!(
-        native.upstream().tcp_user_timeout(),
+        native.upstream().unwrap().tcp_user_timeout(),
         Some(Duration::from_millis(15000))
     );
 }

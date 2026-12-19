@@ -306,6 +306,11 @@ async fn native_http1_times_out_slow_request_body() {
 
 #[tokio::test]
 async fn native_http1_listener_drops_connections_over_budget() {
+    check_connection_budget(1, 128).await;
+    check_connection_budget(8, 1).await;
+}
+
+async fn check_connection_budget(total: usize, per_client: usize) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -314,7 +319,8 @@ async fn native_http1_listener_drops_connections_over_budget() {
         serve_native_http1_listener(
             listener,
             DownstreamHttp1Policy::default()
-                .with_max_connections(1)
+                .with_max_connections(total)
+                .with_max_connections_per_client(per_client)
                 .with_request_head_timeout(Duration::from_secs(5)),
             handler,
             async move {

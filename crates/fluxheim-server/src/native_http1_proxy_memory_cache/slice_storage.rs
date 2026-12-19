@@ -69,7 +69,7 @@ impl NativeProxyMemoryCache {
         };
         if self.memory_enabled() && entry.weight <= self.max_bytes {
             let mut state = lock_native_memory_cache(&self.state, "proxy");
-            let Ok(row) = state.purge_index.reserve(disk_key.purge_entry()) else {
+            let Ok(row) = state.reserve_row(disk_key.purge_entry()) else {
                 self.activity.store(Tier::Memory, false, 0);
                 return;
             };
@@ -81,7 +81,7 @@ impl NativeProxyMemoryCache {
                 return;
             }
             state.bytes = state.bytes.saturating_add(entry.weight);
-            state.objects.insert(key.to_owned(), entry.clone());
+            state.insert_object(key.to_owned(), entry.clone());
             let evictions = prune_native_memory_cache(&mut state, self.max_bytes);
             drop(state);
             self.activity.store(Tier::Memory, true, evictions);

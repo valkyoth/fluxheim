@@ -121,7 +121,7 @@ fn filesystem_admission_reservations_bound_concurrent_writers_and_refund() {
 fn filesystem_admission_query_churn_evicts_and_restarts_plain_and_encrypted() {
     use std::io::Write as _;
     for encrypted in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::native_http1_cache::private_test_root();
         let root = dir.path().join("cache");
         let mut config = filesystem_config(&root);
         if encrypted {

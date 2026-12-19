@@ -17,6 +17,12 @@ impl Drop for ResponseBuffer {
     }
 }
 
+impl AsRef<[u8]> for ResponseBuffer {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 impl std::ops::Deref for ResponseBuffer {
     type Target = [u8];
 
@@ -34,7 +40,16 @@ impl std::fmt::Debug for ResponseBuffer {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+impl std::fmt::Debug for NativeHttp1Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeHttp1Response")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub struct NativeHttp1Response {
     pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
     // A nested proxy can reject before the route's ordinary response stage.
@@ -76,6 +91,10 @@ impl Default for NativeHttp1ResponseWritePolicy {
 }
 
 impl NativeHttp1Response {
+    pub(crate) fn take_body_bytes(&mut self) -> bytes::Bytes {
+        bytes::Bytes::from_owner(std::mem::take(&mut self.body))
+    }
+
     pub fn new(status: u16, reason: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,

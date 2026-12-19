@@ -7,7 +7,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use super::connection_tasks::NativeConnectionTasks;
-use super::listener::connection_semaphore;
+use super::listener::accepted_or_retry;
 use super::{
     NativeHttp1Error, NativeHttp1Handler, NativeHttp1RequestContext, NativeHttp1TlsClientIdentity,
     NativeTlsHttp2Dispatch, serve_native_http1_connection_with_context, sha256_hex,
@@ -55,7 +55,10 @@ where
     F: Future<Output = ()> + Send,
 {
     let acceptor = TlsAcceptor::from(tls_config);
-    let semaphore = connection_semaphore(http1_policy)?;
+    let capacity = crate::client_capacity::Capacity::new(
+        http1_policy.max_connections(),
+        http1_policy.max_connections_per_client(),
+    );
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -65,8 +68,8 @@ where
             () = &mut shutdown => break,
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
-                let (mut stream, peer_addr) = accepted?;
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                let Some((mut stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
+                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
                     record(Measurement::ConnectionRejected);
                     log::warn!(
                         target: "fluxheim::native_http1",

@@ -20,7 +20,9 @@ async fn native_route_proxy_peer_fills_and_stores_memory_cache_response() {
         name: "local-peer".to_owned(),
         base_url: format!("http://{peer}"),
     }];
-    let proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    let mut proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    proxy.cache.as_mut().unwrap().peer_fill_auth =
+        Some(std::sync::Arc::new(super::upstream_cache::peer_auth()));
     let listener = route_proxy_listener(NativeHttp1RouteProxy::new(Vec::new(), Some(proxy))).await;
 
     let first = downstream_get(listener, "/asset.png").await;
@@ -41,7 +43,7 @@ async fn native_route_proxy_peer_fills_and_stores_memory_cache_response() {
 }
 
 #[tokio::test]
-async fn native_route_proxy_client_peer_fill_marker_does_not_skip_peer_fill() {
+async fn native_route_proxy_rejects_unsigned_peer_fill_marker() {
     let peer = peer_fill_cacheable_once("peer-object").await;
     let unused_origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = unused_origin_listener.local_addr().unwrap();
@@ -53,7 +55,9 @@ async fn native_route_proxy_client_peer_fill_marker_does_not_skip_peer_fill() {
         name: "local-peer".to_owned(),
         base_url: format!("http://{peer}"),
     }];
-    let proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    let mut proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    proxy.cache.as_mut().unwrap().peer_fill_auth =
+        Some(std::sync::Arc::new(super::upstream_cache::peer_auth()));
     let listener = route_proxy_listener(NativeHttp1RouteProxy::new(Vec::new(), Some(proxy))).await;
 
     let response = downstream_request(
@@ -62,12 +66,7 @@ async fn native_route_proxy_client_peer_fill_marker_does_not_skip_peer_fill() {
     )
     .await;
 
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
-    assert!(response.ends_with("peer-object"));
-    assert_eq!(
-        response_header(&response, "x-cache-status").as_deref(),
-        Some("PEER-HIT")
-    );
+    assert!(response.starts_with("HTTP/1.1 403 "));
 }
 
 #[tokio::test]
@@ -76,12 +75,14 @@ async fn native_route_proxy_only_if_cached_miss_does_not_contact_origin() {
     let origin = unused_origin_listener.local_addr().unwrap();
     drop(unused_origin_listener);
     let cache = native_proxy_memory_cache_config();
-    let proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    let mut proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    proxy.cache.as_mut().unwrap().peer_fill_auth =
+        Some(std::sync::Arc::new(super::upstream_cache::peer_auth()));
     let listener = route_proxy_listener(NativeHttp1RouteProxy::new(Vec::new(), Some(proxy))).await;
 
     let response = downstream_request(
         listener,
-        "GET /asset.png HTTP/1.1\r\nHost: route.test\r\nCache-Control: only-if-cached\r\nX-Fluxheim-Peer-Fill: 1\r\nx-fluxheim-peer-fill-version: 2\r\nx-fluxheim-peer-fill-context: accept,accept-encoding,accept-language\r\nConnection: close\r\n\r\n",
+        "GET /asset.png HTTP/1.1\r\nHost: route.test\r\nCache-Control: only-if-cached\r\nConnection: close\r\n\r\n",
     )
     .await;
 
@@ -113,7 +114,9 @@ async fn native_route_proxy_peer_fill_subtracts_upstream_age_before_admission() 
         name: "local-peer".to_owned(),
         base_url: format!("http://{peer}"),
     }];
-    let proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    let mut proxy = proxy_for(origin).with_proxy_cache_config(&cache).unwrap();
+    proxy.cache.as_mut().unwrap().peer_fill_auth =
+        Some(std::sync::Arc::new(super::upstream_cache::peer_auth()));
     let listener = route_proxy_listener(NativeHttp1RouteProxy::new(Vec::new(), Some(proxy))).await;
 
     let response = downstream_get(listener, "/asset.png").await;

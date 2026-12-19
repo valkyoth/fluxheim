@@ -4,7 +4,7 @@ use std::path::PathBuf;
 fn matrix(test: impl Fn(&NativeDiskCache, &str, &str)) {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let mut config = storage_bin_config(&root.path().join("cache"));
             config.disk.backend = backend;
             if encrypted {

@@ -144,7 +144,7 @@ impl NativeDiskCache {
                     );
                     continue;
                 }
-                let bytes = match self.decrypt_if_needed(&bytes) {
+                let bytes = match self.decrypt_if_needed(&bytes, name.trim_end_matches(".fhc")) {
                     Ok(bytes) => bytes,
                     // A missing/wrong key is not proof that ciphertext is garbage.
                     Err(_) => {
@@ -152,7 +152,9 @@ impl NativeDiskCache {
                         continue;
                     }
                 };
-                let parsed = match parse_disk_cache_object(&bytes, self.max_object_bytes) {
+                let parsed = match bytes
+                    .with_secret(|raw| parse_disk_cache_object(raw, self.max_object_bytes))
+                {
                     Ok(parsed) => parsed,
                     Err(_) => {
                         report.remove_or_retain(
@@ -218,7 +220,7 @@ impl NativeDiskCache {
                     );
                     continue;
                 }
-                let weight = bytes.len() as u64;
+                let weight = metadata.len();
                 state.bytes = state.bytes.saturating_add(weight);
                 let path = if self.filesystem_cleanup_allowed() {
                     self.migrate_filesystem_identity_path(&path, &combined)?
@@ -266,7 +268,7 @@ impl NativeDiskCache {
         record: &NativeDiskCacheRecord,
         now: Instant,
     ) -> std::io::Result<Option<Vec<u8>>> {
-        let mut object = self.read_record(record)?;
+        let mut object = self.read_record(record, &entry.combined_key)?;
         let mut meta = NativeDiskCacheMeta::decode(&object.internal_meta)
             .ok_or_else(|| std::io::Error::other("cache freshness metadata is invalid"))?;
         let expiry = native_instant_to_unix_secs(now);

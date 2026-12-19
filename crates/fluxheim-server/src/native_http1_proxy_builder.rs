@@ -152,8 +152,8 @@ impl NativeHttp1Proxy {
         })
     }
 
-    pub fn upstream(&self) -> &NativeHttp1Upstream {
-        &self.upstreams[0]
+    pub fn upstream(&self) -> Option<&NativeHttp1Upstream> {
+        self.upstreams.first()
     }
 
     pub fn upstreams(&self) -> &[NativeHttp1Upstream] {

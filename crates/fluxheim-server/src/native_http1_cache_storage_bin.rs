@@ -379,14 +379,15 @@ impl NativeDiskCache {
         if raw.starts_with(super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1) {
             return false;
         }
-        let bytes = match self.decrypt_if_needed(raw) {
+        let bytes = match self.decrypt_if_needed(raw, &entry.combined_key) {
             Ok(bytes) => bytes,
             Err(_) => return false,
         };
-        let parsed = match parse_disk_cache_object(&bytes, self.max_object_bytes) {
-            Ok(parsed) => parsed,
-            Err(_) => return false,
-        };
+        let parsed =
+            match bytes.with_secret(|data| parse_disk_cache_object(data, self.max_object_bytes)) {
+                Ok(parsed) => parsed,
+                Err(_) => return false,
+            };
         let Some(parsed_combined_key) = parsed.combined_key.as_deref() else {
             return false;
         };

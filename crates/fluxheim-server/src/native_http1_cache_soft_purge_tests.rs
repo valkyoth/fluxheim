@@ -30,7 +30,7 @@ fn soft_purge_retains_stale_body_deadlines_and_validators_on_restart() {
     let _fixture = BIN_SOFT_FIXTURES.lock().unwrap();
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = crate::native_http1_cache::private_test_root();
             let mut config = storage_bin_config(&directory.path().join("cache"));
             config.disk.backend = backend;
             if encrypted {
@@ -98,7 +98,7 @@ fn soft_purge_does_not_make_mandatory_revalidation_eligible_for_stale_reuse() {
 fn bin_soft_purge_checkpoints_once_per_group_even_with_colliding_stripes() {
     let _fixture = BIN_SOFT_FIXTURES.lock().unwrap();
     for encrypted in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&directory.path().join("cache"));
         if encrypted {
             super::super::store_admission::configure_encryption(&mut config, directory.path());

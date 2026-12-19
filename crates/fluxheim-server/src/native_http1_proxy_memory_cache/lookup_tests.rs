@@ -79,7 +79,7 @@ async fn disk_lookup_classifies_each_entry_with_one_read_including_variants() {
                     disk.store(
                         NativeDiskCacheStoreKey {
                             combined,
-                            primary: key,
+                            primary: key.clone(),
                             user_tag: "cache.test".into(),
                             index_path: Some("/asset.png".into()),
                             cache_tags: Vec::new(),
@@ -115,6 +115,53 @@ async fn disk_lookup_classifies_each_entry_with_one_read_including_variants() {
                     },
                     "{kind}: {result:?}"
                 );
+                if let NativeProxyCacheLookup::Revalidate { entry, .. } = result {
+                    let mut conditional = request.metadata_snapshot();
+                    for field in [
+                        "If-None-Match",
+                        "If-Modified-Since",
+                        "If-Match",
+                        "If-Unmodified-Since",
+                        "If-Range",
+                    ] {
+                        conditional
+                            .headers
+                            .push((field.into(), "client-condition".into()));
+                    }
+                    assert!(matches!(
+                        cache.lookup_with_key_components(&conditional, &[]).await,
+                        NativeProxyCacheLookup::Bypass(_)
+                    ));
+                    let probe =
+                        crate::native_http1_proxy_cache_headers::native_cache_revalidation_request(
+                            conditional,
+                            &entry,
+                        );
+                    assert!(!probe.headers.iter().any(|(_, v)| v == "client-condition"));
+                    assert!(
+                        probe
+                            .headers
+                            .contains(&("if-none-match".into(), "\"v1\"".into()))
+                    );
+                    for tags in [vec!["\"v2\""], vec!["\"v1\"", "\"v2\""]] {
+                        let mut reply =
+                            crate::NativeHttp1Response::new(304, "Not Modified", Vec::new());
+                        for tag in tags {
+                            reply.push_header("ETag", tag);
+                        }
+                        assert_eq!(
+                            cache
+                                .store_not_modified_revalidated(&key, &probe, &entry, &reply)
+                                .await
+                                .unwrap_err(),
+                            "not-modified-etag-mismatch"
+                        );
+                    }
+                    assert!(matches!(
+                        cache.lookup_with_key_components(&request, &[]).await,
+                        NativeProxyCacheLookup::Revalidate { .. }
+                    ));
+                }
             }
         }
     }

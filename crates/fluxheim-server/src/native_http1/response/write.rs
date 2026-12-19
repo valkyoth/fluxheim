@@ -11,7 +11,7 @@ const WRITE_CHUNK_BYTES: usize = 8192;
 
 pub(crate) async fn write_response<S>(
     stream: &mut S,
-    response: NativeHttp1Response,
+    mut response: NativeHttp1Response,
     close: bool,
 ) -> Result<(), NativeHttp1Error>
 where
@@ -20,6 +20,12 @@ where
     let policy = response.write_policy;
     let completion = response.completion.clone();
     let status = response.status;
+    if status < 200 || matches!(status, 204 | 205 | 304) {
+        response.body = Default::default();
+        if status != 304 {
+            response.content_length = None;
+        }
+    }
     let bytes = response.body.len() as u64;
     let write = write_response_inner(stream, response, close, policy);
     let result = if let Some(total_response_timeout) = policy.total_response_timeout {
@@ -65,7 +71,10 @@ where
         policy,
     )
     .await?;
-    if response.status != 204 && (response.status != 304 || response.content_length.is_some()) {
+    if response.status >= 200
+        && response.status != 204
+        && (response.status != 304 || response.content_length.is_some())
+    {
         write_all_with_policy(
             stream,
             format!(
@@ -93,6 +102,16 @@ where
         if name.eq_ignore_ascii_case("content-length")
             || name.eq_ignore_ascii_case("connection")
             || name.eq_ignore_ascii_case("date")
+            || [
+                "transfer-encoding",
+                "te",
+                "trailer",
+                "upgrade",
+                "keep-alive",
+                "proxy-connection",
+            ]
+            .iter()
+            .any(|field| name.eq_ignore_ascii_case(field))
         {
             continue;
         }

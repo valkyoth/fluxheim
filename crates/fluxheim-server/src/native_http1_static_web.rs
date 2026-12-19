@@ -12,7 +12,7 @@ use fluxheim_web::{
     configured_web_path_contains_symlink, plan_static_response, static_cache_identity,
 };
 
-use crate::blocking_work::{NativeBlockingWorkClass, try_acquire_request_blocking_work};
+use crate::blocking_work::acquire_static_work;
 use crate::native_http1_cache::{
     NativeMemoryCacheEntry, NativeMemoryCacheState, lock_native_memory_cache,
     native_cache_body_sha256, native_cache_entry_weight, native_cache_ttl,
@@ -292,9 +292,7 @@ impl NativeHttp1StaticWeb {
                 else {
                     return Some(static_response_capacity_unavailable());
                 };
-                let Ok(blocking_permit) =
-                    try_acquire_request_blocking_work(NativeBlockingWorkClass::Static)
-                else {
+                let Ok(blocking_permit) = acquire_static_work().await else {
                     return Some(static_response_capacity_unavailable());
                 };
                 let request = request.metadata_snapshot();
@@ -417,8 +415,7 @@ impl NativeHttp1StaticWeb {
             false,
         )?;
         let retention = acquire_static_response_retention(bytes).await.ok()?;
-        let blocking_permit =
-            try_acquire_request_blocking_work(NativeBlockingWorkClass::Static).ok()?;
+        let blocking_permit = acquire_static_work().await.ok()?;
         let web = self.clone();
         let request = request.metadata_snapshot();
         let response = tokio::task::spawn_blocking(move || {
@@ -437,7 +434,7 @@ impl NativeHttp1StaticWeb {
     }
 
     async fn resolve_async(&self, request_path: &str) -> io::Result<NativeStaticResolve> {
-        let blocking_permit = try_acquire_request_blocking_work(NativeBlockingWorkClass::Static)?;
+        let blocking_permit = acquire_static_work().await?;
         let web = self.clone();
         let request_path = request_path.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -601,7 +598,7 @@ impl NativeStaticMemoryCache {
             Some(entry) if entry.expires_at > now => Some(entry.clone()),
             Some(entry) => {
                 let weight = entry.weight;
-                state.objects.remove(key);
+                crate::native_http1_cache::remove_native_memory_cache_entry(&mut state, key);
                 state.bytes = state.bytes.saturating_sub(weight);
                 None
             }
@@ -673,11 +670,13 @@ impl NativeStaticMemoryCache {
         };
         let needs_prune = {
             let mut state = lock_static_cache(&self.state);
-            if let Some(previous) = state.objects.remove(&key) {
+            if let Some(previous) =
+                crate::native_http1_cache::remove_native_memory_cache_entry(&mut state, &key)
+            {
                 state.bytes = state.bytes.saturating_sub(previous.weight);
             }
             state.bytes = state.bytes.saturating_add(weight);
-            state.objects.insert(key, entry);
+            state.insert_object(key, entry);
             state.bytes > self.max_bytes
         };
         if needs_prune {

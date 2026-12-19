@@ -201,6 +201,49 @@ pub(crate) async fn proxy_with_native(native: NativeHttp1Proxy) -> std::net::Soc
 }
 
 #[tokio::test]
+async fn tls_connector_identity_and_empty_verified_name_are_not_interchangeable() {
+    let fixture = native_tls_fixture();
+    let config = fluxheim_config::ProxyConfig {
+        upstream_tls: true,
+        upstream_sni: Some("localhost".into()),
+        upstream_ca_path: Some(fixture.ca_path.clone()),
+        ..Default::default()
+    };
+    let build = || {
+        crate::native_http1_tls::NativeHttp1UpstreamTls::from_proxy_config(&config)
+            .unwrap()
+            .unwrap()
+    };
+    let first = build();
+    assert_eq!(first, first.clone());
+    assert_ne!(first, build());
+    #[cfg(all(feature = "tls-openssl-backend", not(feature = "tls-rustls-backend")))]
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let unnamed = crate::native_http1_tls::NativeHttp1UpstreamTls::from_proxy_config(
+            &fluxheim_config::ProxyConfig {
+                upstream_sni: Some(String::new()),
+                ..config
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            unnamed.connect(stream, "127.0.0.1:443"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result,Err(crate::NativeHttp1Error::Io(e)) if e.kind()==std::io::ErrorKind::InvalidInput)
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_proxy_forwards_to_tls_upstream_with_ca_and_sni() {
     let fixture = native_tls_fixture();
     let upstream = tls_upstream(fixture.chain_pem.clone(), fixture.key_pem.clone()).await;

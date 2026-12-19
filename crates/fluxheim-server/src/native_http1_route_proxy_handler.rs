@@ -618,28 +618,6 @@ impl NativeHttp1RouteProxy {
             )
             .await;
         }
-        #[cfg(feature = "wasm")]
-        if !wasm_upgrade_supported(self, &routes) {
-            return write_takeover_rejection(
-                headers,
-                &mut stream,
-                503,
-                "Service Unavailable",
-                b"wasm upgrade policy unavailable\n",
-            )
-            .await;
-        }
-        #[cfg(feature = "wasm")]
-        if let Some((status, reason)) = wasm_access_rejection_status(self, &routes).await {
-            return write_takeover_rejection(
-                headers,
-                &mut stream,
-                status,
-                status_reason(status),
-                reason.as_bytes(),
-            )
-            .await;
-        }
         // Takeover writes directly to the socket, so this future owns the
         // admission until the handshake fails or the entire relay ends.
         let mut permits = Vec::new();
@@ -661,6 +639,34 @@ impl NativeHttp1RouteProxy {
                         .response()
                         .with_header("Content-Type", "text/plain"),
                 ),
+            )
+            .await;
+        }
+        if !selected_route
+            .is_some_and(NativeHttp1RouteProxyRoute::https_redirect_exempt_or_redirect)
+            && let Some(response) = https_redirect_response(&request, &self.https_redirect, headers)
+        {
+            return write_takeover_response(&mut stream, response).await;
+        }
+        #[cfg(feature = "wasm")]
+        if !wasm_upgrade_supported(self, &routes) {
+            return write_takeover_rejection(
+                headers,
+                &mut stream,
+                503,
+                "Service Unavailable",
+                b"wasm upgrade policy unavailable\n",
+            )
+            .await;
+        }
+        #[cfg(feature = "wasm")]
+        if let Some((status, reason)) = wasm_access_rejection_status(self, &routes).await {
+            return write_takeover_rejection(
+                headers,
+                &mut stream,
+                status,
+                status_reason(status),
+                reason.as_bytes(),
             )
             .await;
         }

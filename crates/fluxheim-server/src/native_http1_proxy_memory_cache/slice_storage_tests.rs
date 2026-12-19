@@ -126,7 +126,7 @@ fn bounds() -> CacheSliceBounds {
 
 #[tokio::test]
 async fn rejected_cookie_and_index_admission_leave_neither_variants_nor_slices() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let config = config(root.path(), CacheDiskBackend::Filesystem, true, false);
     let scope = root.path().display().to_string();
     let cache = NativeProxyMemoryCache::from_config_with_metrics(&config, &scope, None).unwrap();
@@ -170,7 +170,7 @@ async fn rejected_cookie_and_index_admission_leave_neither_variants_nor_slices()
 #[tokio::test]
 async fn slice_scoped_purge_preserves_other_paths_and_complete_object_variants() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let config = config(root.path(), backend, true, false);
         let scope = root.path().display().to_string();
         let cache =
@@ -255,7 +255,7 @@ async fn slice_scoped_purge_preserves_other_paths_and_complete_object_variants()
 #[tokio::test]
 async fn slice_disk_eviction_respects_weight_and_memory_purge_removes_slices() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let config = config(root.path(), backend, true, false);
         let scope = root.path().display().to_string();
         let cache =
@@ -329,7 +329,7 @@ async fn slices_recover_all_tiers_encryption_variants_and_exact_purge() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for memory in [false, true] {
             for encrypted in [false, true] {
-                let root = tempfile::tempdir().unwrap();
+                let root = crate::native_http1_cache::private_test_root();
                 let config = config(root.path(), backend, memory, encrypted);
                 let scope = root.path().display().to_string();
                 let cache = NativeProxyMemoryCache::from_config_with_metrics(&config, &scope, None)
@@ -409,7 +409,7 @@ async fn slices_recover_all_tiers_encryption_variants_and_exact_purge() {
 #[tokio::test]
 async fn slices_reject_invalid_partial_bodies_and_respect_capacity() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let mut config = config(root.path(), backend, false, false);
         let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
         let request = request("en");

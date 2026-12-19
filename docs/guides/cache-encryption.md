@@ -57,13 +57,21 @@ per request, Fluxheim caps concurrent OpenBao encrypted commit heap usage and
 can refuse a large cache fill under pressure rather than buffering too many
 objects at once.
 
-Both providers bind the configured `key_id` as authenticated data. The combined
+Both providers bind the configured `key_id` and the root-specific keyed lookup
+identity as authenticated data in the v3 envelope. The combined
 cache key remains inside the encrypted object and is checked after decryption,
 so a stored encrypted object cannot be silently moved to another cache key and
 cache URLs are not exposed in envelope metadata. Encrypted filesystem names and
 storage-bin index entries use HMAC-SHA-256 with a separate root-bound index key,
 not an unkeyed digest, so offline readers cannot verify guessed URLs against
 persisted lookup identities.
+
+**Upgrade from v2:** Start with a new, empty cache root and plan for cold misses.
+Older encrypted records cannot be read with the new binding. Unreadable files
+can continue to consume space; retire the previous root offline once no worker
+uses it. The binding does not prevent restoring an older valid record at the
+same key. Never roll back the nonce counter. On Unix keep local keys and
+OpenBao tokens in private files (for example mode `0600`) under trusted parents.
 
 ## Quick Start: Local Key
 
@@ -291,7 +299,8 @@ reject traversal-like labels. Secret files are regular, bounded to 4096 bytes
 and read through the platform's trusted-file path. Use restrictive permissions
 and grant only the intended service access; a valid path does not grant access.
 
-The Transit transport does not expose per-policy CA/mTLS/timeout configuration
+Each Transit exchange has a five-second overall timeout and does not follow
+redirects. The Transit transport does not expose per-policy CA/mTLS/timeout configuration
 in this table. Do not invent `ca_file`, `verify = false` or timeout fields.
 FIPS/ISO-required configuration has additional restrictions, including local
 numeric-loopback OpenBao transport; consult [FIPS guidance](fips.md) before

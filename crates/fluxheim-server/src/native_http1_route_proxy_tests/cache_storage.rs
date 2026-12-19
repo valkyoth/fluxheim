@@ -79,7 +79,7 @@ async fn native_route_proxy_caches_proxy_response_on_disk() {
 
 #[tokio::test]
 async fn native_route_proxy_caches_proxy_response_on_encrypted_disk() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let key_file = root.path().join("cache.key");
     write_native_proxy_cache_secret(
         &key_file,
@@ -119,7 +119,7 @@ async fn native_route_proxy_caches_proxy_response_on_encrypted_disk() {
     assert!(
         encrypted_objects
             .iter()
-            .any(|bytes| bytes.starts_with(b"FLUXHEIM-CACHE-ENC-v2\n"))
+            .any(|bytes| bytes.starts_with(b"FLUXHEIM-CACHE-ENC-v3\n"))
     );
     assert!(encrypted_objects.iter().all(|bytes| {
         !bytes

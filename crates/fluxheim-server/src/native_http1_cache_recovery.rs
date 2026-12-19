@@ -182,6 +182,7 @@ pub(super) fn recognizable_file(file: &mut File) -> io::Result<bool> {
         fluxheim_cache::DISK_CACHE_MAGIC_V5,
         super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1,
         super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2,
+        super::NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3,
     ]
     .iter()
     .any(|magic| bytes.starts_with(magic)))

@@ -42,7 +42,7 @@ pub(crate) fn native_peer_fill_auth_from_config(
 }
 
 fn read_native_peer_fill_shared_secret_file(path: &Path) -> std::io::Result<Arc<SecretVec>> {
-    let mut file = open_regular_native_peer_fill_shared_secret_file(path)?;
+    let mut file = fluxheim_config::fs_trust::open_confidential_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() {
         return Err(std::io::Error::new(
@@ -56,54 +56,70 @@ fn read_native_peer_fill_shared_secret_file(path: &Path) -> std::io::Result<Arc<
             "peer-fill shared secret file exceeds 4096 bytes",
         ));
     }
-    let mut secret = Vec::with_capacity(NATIVE_PEER_FILL_AUTH_MIN_BYTES);
-    file.by_ref()
-        .take((NATIVE_PEER_FILL_AUTH_MAX_BYTES + 1) as u64)
-        .read_to_end(&mut secret)?;
-    while matches!(secret.last(), Some(b'\n' | b'\r')) {
-        secret.pop();
-    }
-    if secret.len() < NATIVE_PEER_FILL_AUTH_MIN_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "peer-fill shared secret must be at least 32 bytes",
-        ));
-    }
-    if secret.len() > NATIVE_PEER_FILL_AUTH_MAX_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "peer-fill shared secret exceeds 4096 bytes",
-        ));
-    }
-    Ok(Arc::new(SecretVec::from_vec(secret)))
+    let mut secret = sanitization::wipe::WipeOnDrop::new(Vec::with_capacity(
+        NATIVE_PEER_FILL_AUTH_MAX_BYTES + 1,
+    ));
+    secret.with_secret_mut(|buf| {
+        file.by_ref()
+            .take((NATIVE_PEER_FILL_AUTH_MAX_BYTES + 1) as u64)
+            .read_to_end(buf)?;
+        if buf.len() > NATIVE_PEER_FILL_AUTH_MAX_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        while matches!(buf.last(), Some(b'\n' | b'\r')) {
+            buf.pop();
+        }
+        if buf.len() < NATIVE_PEER_FILL_AUTH_MIN_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "peer-fill shared secret must be at least 32 bytes",
+            ));
+        }
+        Ok(Arc::new(SecretVec::from_vec(std::mem::take(buf))))
+    })
 }
 
-#[cfg(unix)]
-fn open_regular_native_peer_fill_shared_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))?;
-    Ok(fd.into())
+fn epoch_seconds() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
-#[cfg(windows)]
-fn open_regular_native_peer_fill_shared_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
-    fluxheim_config::fs_trust::open_confidential_file(path)
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn open_regular_native_peer_fill_shared_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "peer-fill shared secret file must not be a symlink",
-        ));
+// Consume once at ingress, never when checking the signature to sign a reply.
+// Keep the replay window across configuration reloads without retaining keys.
+pub(crate) fn admit_peer_request(auth: &NativePeerFillAuth, request: &NativeHttp1Request) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeSet<(u64, String)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Some(nonce) = native_request_single_header_value(request, NATIVE_PEER_FILL_NONCE_HEADER)
+    else {
+        return false;
+    };
+    let Some((timestamp, random)) = nonce.split_once('.') else {
+        return false;
+    };
+    let (Ok(timestamp), Some(now)) = (timestamp.parse::<u64>(), epoch_seconds()) else {
+        return false;
+    };
+    if random.len() != 22
+        || timestamp.abs_diff(now) > 30
+        || !native_peer_fill_request_signature_matches(auth, request)
+    {
+        return false;
     }
-    std::fs::File::open(path)
+    let Ok(mut seen) = SEEN.lock() else {
+        return false;
+    };
+    for _ in 0..64 {
+        if !seen
+            .first()
+            .is_some_and(|(stamp, _)| now.saturating_sub(*stamp) > 30)
+        {
+            break;
+        }
+        seen.pop_first();
+    }
+    seen.len() < 65536 && seen.insert((timestamp, random.to_owned()))
 }
 
 pub(crate) fn native_peer_fill_nonce() -> String {
@@ -115,7 +131,11 @@ pub(crate) fn native_peer_fill_nonce() -> String {
         );
         fluxheim_common::fatal::abort(fluxheim_common::fatal::Reason::PeerFillEntropyFailed);
     }
-    base64_ng::URL_SAFE_NO_PAD.encode_string_infallible(&nonce)
+    format!(
+        "{}.{}",
+        epoch_seconds().unwrap_or_default(),
+        base64_ng::URL_SAFE_NO_PAD.encode_string_infallible(&nonce)
+    )
 }
 
 pub(crate) fn native_peer_fill_request_signature(

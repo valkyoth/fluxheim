@@ -1,9 +1,7 @@
 use crate::native_http1_cache::NativeMemoryCacheEntry;
 use crate::native_http1_proxy_cache_response::native_entry_first_header;
 use crate::{NativeHttp1Request, NativeHttp1Response};
-use fluxheim_cache::{
-    CacheRequestView, VaryRequestHashField, collect_cache_tags, vary_request_hash_material,
-};
+use fluxheim_cache::{VaryRequestHashField, collect_cache_tags, vary_request_hash_material};
 use fluxheim_config::CacheConfig;
 use sha2::{Digest, Sha256};
 
@@ -16,19 +14,30 @@ pub(crate) fn native_cache_entry_revalidatable(
             || native_entry_first_header(entry, "last-modified").is_some())
 }
 
+pub(crate) fn is_cache_precondition(name: &str) -> bool {
+    [
+        "if-none-match",
+        "if-modified-since",
+        "if-match",
+        "if-unmodified-since",
+        "if-range",
+    ]
+    .iter()
+    .any(|field| name.eq_ignore_ascii_case(field))
+}
+
 pub(crate) fn native_cache_revalidation_request(
     mut request: NativeHttp1Request,
     entry: &NativeMemoryCacheEntry,
 ) -> NativeHttp1Request {
-    if !request.contains_header("if-none-match")
-        && let Some(etag) = native_entry_first_header(entry, "etag")
-    {
+    request
+        .headers
+        .retain(|(name, _)| !is_cache_precondition(name));
+    if let Some(etag) = native_entry_first_header(entry, "etag") {
         request.headers.push(("if-none-match".to_owned(), etag));
         return request;
     }
-    if !request.contains_header("if-modified-since")
-        && let Some(last_modified) = native_entry_first_header(entry, "last-modified")
-    {
+    if let Some(last_modified) = native_entry_first_header(entry, "last-modified") {
         request
             .headers
             .push(("if-modified-since".to_owned(), last_modified));

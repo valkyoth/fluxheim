@@ -33,7 +33,7 @@ fn static_cache_expiry_rejects_unrepresentable_ttl() {
 fn prune_static_cache_removes_expired_and_oldest_entries() {
     let now = Instant::now();
     let mut state = NativeMemoryCacheState::default();
-    state.objects.insert(
+    state.insert_object(
         "expired".to_owned(),
         cache_entry(
             now - Duration::from_secs(30),
@@ -41,7 +41,7 @@ fn prune_static_cache_removes_expired_and_oldest_entries() {
             100,
         ),
     );
-    state.objects.insert(
+    state.insert_object(
         "old".to_owned(),
         cache_entry(
             now - Duration::from_secs(20),
@@ -49,7 +49,7 @@ fn prune_static_cache_removes_expired_and_oldest_entries() {
             100,
         ),
     );
-    state.objects.insert(
+    state.insert_object(
         "new".to_owned(),
         cache_entry(
             now - Duration::from_secs(10),
@@ -63,6 +63,70 @@ fn prune_static_cache_removes_expired_and_oldest_entries() {
     assert!(!state.objects.contains_key("old"));
     assert!(state.objects.contains_key("new"));
     assert_eq!(state.bytes, 100);
+}
+
+#[test]
+fn memory_index_reclaims_expired_then_oldest_and_bounds_variants() {
+    let mut state = NativeMemoryCacheState {
+        purge_index: fluxheim_cache::CachePurgeIndex::with_limits(2, 65536),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let row = |k: &str| {
+        crate::native_http1_cache::NativeDiskCacheStoreKey {
+            combined: k.into(),
+            primary: "base".into(),
+            user_tag: "tag".into(),
+            index_path: None,
+            cache_tags: vec![],
+            vary_fields: vec![],
+        }
+        .purge_entry()
+    };
+    for (n, key) in ["old", "expired", "new", "newer"].iter().enumerate() {
+        state.reserve_row(row(key)).unwrap().commit().unwrap();
+        let expiry = if *key == "expired" {
+            now
+        } else {
+            now + Duration::from_secs(60)
+        };
+        state.insert_object(
+            key.to_string(),
+            cache_entry(now + Duration::from_millis(n as u64), expiry, 10),
+        );
+        state.bytes += 10;
+        if *key == "new" {
+            assert!(state.objects.contains_key("old"));
+            assert!(!state.objects.contains_key("expired"));
+        }
+    }
+    assert_eq!(state.bytes, 20);
+    assert_eq!(state.eviction_order.len(), 2);
+    assert_eq!(state.expiry_order.len(), 2);
+    assert!(!state.objects.contains_key("old"));
+    let mut state = NativeMemoryCacheState::default();
+    state.variants.insert(
+        "base".into(),
+        (0..64)
+            .map(|i| crate::native_http1_cache::NativeMemoryCacheVariant {
+                fields: vec![],
+                key: format!("base;vary-sha256:{i}"),
+            })
+            .collect(),
+    );
+    for i in 0..64 {
+        state.insert_object(
+            format!("base;vary-sha256:{i}"),
+            cache_entry(now, now + Duration::from_secs(60), 10),
+        );
+        state.bytes += 10;
+    }
+    assert!(state.reserve_row(row("base;vary-sha256:65")).is_err());
+    assert_eq!(state.bytes, 640);
+    assert_eq!(state.expire("base;vary-sha256:42", now), Some(true));
+    assert!(state.reserve_row(row("base;vary-sha256:65")).is_ok());
+    assert_eq!(state.variants["base"].len(), 63);
+    assert_eq!(state.bytes, 630);
 }
 
 fn cache_entry(stored_at: Instant, expires_at: Instant, weight: u64) -> NativeMemoryCacheEntry {

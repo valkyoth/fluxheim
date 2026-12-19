@@ -7,7 +7,7 @@ use fluxheim_cache::{
     parse_disk_cache_object,
 };
 use fluxheim_config::{CacheConfig, CacheDiskBackend, CacheDiskEncryptionProvider};
-use zeroize::Zeroizing;
+use sanitization::SecretVec;
 
 #[path = "native_http1_cache_backend.rs"]
 mod native_http1_cache_backend;
@@ -49,7 +49,7 @@ use native_http1_cache_disk_path::{
 };
 use native_http1_cache_encryption::{
     NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1, NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2,
-    NativeDiskCacheEncryption,
+    NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3, NativeDiskCacheEncryption,
 };
 pub use native_http1_cache_inspect::inspect_native_disk_cache_object;
 pub(crate) use native_http1_cache_memory::{
@@ -554,7 +554,7 @@ impl NativeDiskCache {
         self.with_state_mut(|state| state.lookup_attempts += 1);
         self.get_combined_with_reader_and_validation(
             combined_key,
-            |record| self.read_record(record),
+            |record| self.read_record(record, combined_key),
             validate,
         )
     }
@@ -664,6 +664,7 @@ impl NativeDiskCache {
     fn read_record(
         &self,
         record: &NativeDiskCacheRecord,
+        combined_key: &str,
     ) -> std::io::Result<SerializedCacheObject> {
         let bytes = match (&self.backend, &record.location) {
             (NativeDiskCacheBackend::Filesystem, NativeDiskCacheLocation::Filesystem(path)) => {
@@ -689,21 +690,27 @@ impl NativeDiskCache {
                 ));
             }
         };
-        let bytes = sanitization::SecretVec::from_vec(bytes)
-            .with_secret(|raw| self.decrypt_if_needed(raw))?;
-        parse_disk_cache_object(&bytes, self.max_object_bytes)
+        let identity = self
+            .encryption
+            .as_ref()
+            .map(|enc| enc.confidential_index_identity(combined_key));
+        let bytes = SecretVec::from_vec(bytes).with_secret(|raw| {
+            self.decrypt_if_needed(raw, identity.as_deref().unwrap_or_default())
+        })?;
+        bytes.with_secret(|raw| parse_disk_cache_object(raw, self.max_object_bytes))
     }
 
-    fn decrypt_if_needed(&self, bytes: &[u8]) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    fn decrypt_if_needed(&self, bytes: &[u8], identity: &str) -> std::io::Result<SecretVec> {
         match &self.encryption {
-            Some(encryption) => encryption.decrypt(bytes).inspect_err(|_| {
+            Some(encryption) => encryption.decrypt(bytes, identity).inspect_err(|_| {
                 fluxheim_observability::operational::failure(
                     fluxheim_observability::event::FailureReason::CacheEncryption,
                 )
             }),
             None => {
-                if bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1.len())
-                    == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1)
+                if bytes.starts_with(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V3)
+                    || bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1.len())
+                        == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V1)
                     || bytes.get(..NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2.len())
                         == Some(NATIVE_DISK_CACHE_ENCRYPTED_MAGIC_V2)
                 {
@@ -712,7 +719,7 @@ impl NativeDiskCache {
                         "encrypted cache object found while native disk encryption is disabled",
                     ));
                 }
-                Ok(Zeroizing::new(bytes.to_vec()))
+                Ok(SecretVec::from_vec(bytes.to_vec()))
             }
         }
     }
@@ -770,7 +777,10 @@ pub(crate) fn private_test_root() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.prefix("cache-").tempdir().unwrap()
+    builder
+        .prefix("cache-")
+        .tempdir_in(fluxheim_common::test_support::test_root())
+        .unwrap()
 }
 
 #[cfg(test)]

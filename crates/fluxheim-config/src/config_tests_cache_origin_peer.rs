@@ -140,16 +140,22 @@ fn parses_cache_peer_fill_config() {
 #[test]
 #[cfg(feature = "cache")]
 fn rejects_cache_peer_fill_without_enabled_cache_policy() {
-    let config: Config = toml::from_str(
+    let shared_secret_file = safe_child_path(
+        &secure_test_dir("cache-peer-disabled-cache-secret"),
+        "shared-secret",
+    );
+    let config: Config = toml::from_str(&format!(
         r#"
             [cache.peer_fill]
             enabled = true
+            shared_secret_file = '{}'
 
             [[cache.peer_fill.peers]]
             name = "node-a"
             base_url = "https://node-a.example.internal:8443"
             "#,
-    )
+        shared_secret_file.display()
+    ))
     .unwrap();
 
     assert_eq!(
@@ -232,6 +238,34 @@ fn rejects_unsafe_cache_peer_fill_peers() {
 
 #[test]
 #[cfg(feature = "cache")]
+fn peer_fill_requires_authentication_on_loopback_and_https() {
+    for url in ["http://127.0.0.1:8080", "https://peer.example:443"] {
+        let config: Config = toml::from_str(&format!(
+            r#"
+            [cache]
+            enabled = true
+            [cache.memory]
+            enabled = true
+            [cache.peer_fill]
+            enabled = true
+            [[cache.peer_fill.peers]]
+            name = "node"
+            base_url = "{url}"
+        "#
+        ))
+        .unwrap();
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidCachePeerFillPeer {
+                reason: "all peer transports require peer_fill.shared_secret_file",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+#[cfg(feature = "cache")]
 fn rejects_non_loopback_http_cache_peer_fill_without_shared_secret() {
     let config: Config = toml::from_str(
         r#"
@@ -257,7 +291,7 @@ fn rejects_non_loopback_http_cache_peer_fill_without_shared_secret() {
         Err(ConfigError::InvalidCachePeerFillPeer {
             scope: "cache",
             peer: "node-a".to_owned(),
-            reason: "non-loopback http peer base_url requires peer_fill.shared_secret_file",
+            reason: "all peer transports require peer_fill.shared_secret_file",
         })
     );
 }

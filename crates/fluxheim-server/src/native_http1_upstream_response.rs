@@ -163,7 +163,9 @@ pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
         .filter(|header| !connection_options.identifies_hop_by_hop_header(header.name()))
         .map(|header| (header.name().to_owned(), header.value().to_owned()))
         .collect::<Vec<_>>();
+    let mut budget = crate::response_retention::UpstreamBudget::new();
     let body = read_response_body(
+        &mut budget,
         stream,
         &mut buffer.0,
         head_len,
@@ -175,6 +177,9 @@ pub(crate) async fn finish_upstream_response<S: AsyncRead + Unpin>(
         && !origin_closes
         && response_body_reusable(&buffer, head_len, body_framing, body.len(), status);
     let mut response = NativeHttp1Response::new(status, reason, body);
+    if let Some(retention) = budget.finish() {
+        response = response.with_retention(retention);
+    }
     response.set_upstream_header_latency(header_latency);
     if let Some(content_length) = content_length {
         response = response.with_content_length(content_length);
@@ -263,6 +268,7 @@ fn response_body_framing(
 }
 
 async fn read_response_body<S>(
+    budget: &mut crate::response_retention::UpstreamBudget,
     stream: &mut S,
     buffer: &mut Vec<u8>,
     head_len: usize,
@@ -275,18 +281,20 @@ where
     match framing {
         ResponseBodyFraming::NoBody => Ok(Vec::new()),
         ResponseBodyFraming::CloseDelimited => {
-            read_close_delimited_body(stream, buffer, head_len, max_body_bytes).await
+            read_close_delimited_body(budget, stream, buffer, head_len, max_body_bytes).await
         }
         ResponseBodyFraming::ContentLength(length) => {
+            budget.charge(length)?;
             read_content_length_body(stream, buffer, head_len, length, max_body_bytes).await
         }
         ResponseBodyFraming::Chunked => {
-            read_chunked_body(stream, buffer, head_len, max_body_bytes).await
+            read_chunked_body(budget, stream, buffer, head_len, max_body_bytes).await
         }
     }
 }
 
 async fn read_close_delimited_body<S>(
+    budget: &mut crate::response_retention::UpstreamBudget,
     stream: &mut S,
     buffer: &[u8],
     head_len: usize,
@@ -299,6 +307,7 @@ where
     if prefix.len() > max_body_bytes {
         return Err(Http1ParseError::BodyTooLarge.into());
     }
+    budget.charge(prefix.len())?;
     let mut body = ResponseBuffer(prefix.to_vec());
     let mut chunk = Scratch([0; UPSTREAM_READ_CHUNK_BYTES]);
     loop {
@@ -309,6 +318,7 @@ where
         if read > max_body_bytes.saturating_sub(body.len()) {
             return Err(Http1ParseError::BodyTooLarge.into());
         }
+        budget.charge(body.len().saturating_add(read))?;
         fluxheim_protocol::extend_sensitive_buffer(&mut body.0, &chunk.0[..read])
             .map_err(|_| Http1ParseError::BodyTooLarge)?;
     }
@@ -343,6 +353,7 @@ where
 }
 
 async fn read_chunked_body<S>(
+    budget: &mut crate::response_retention::UpstreamBudget,
     stream: &mut S,
     buffer: &[u8],
     head_len: usize,
@@ -354,6 +365,7 @@ where
     let limits = Http1ChunkLimits::default().with_max_body_bytes(max_body_bytes);
     let mut decoder = Http1ChunkedDecoder::new(limits);
     let mut body = ResponseBuffer::default();
+    budget.charge(buffer.len().saturating_sub(head_len))?;
     if decoder.push(&buffer[head_len..], &mut body.0)?.is_some() {
         return Ok(std::mem::take(&mut body.0));
     }
@@ -363,6 +375,7 @@ where
         if read == 0 {
             return Err(Http1ParseError::InvalidChunk.into());
         }
+        budget.charge(body.len().saturating_add(read))?;
         if decoder.push(&chunk.0[..read], &mut body.0)?.is_some() {
             return Ok(std::mem::take(&mut body.0));
         }

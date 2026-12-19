@@ -236,7 +236,7 @@ if [ -z "$bin_file" ]; then
     exit 1
 fi
 
-grep -aq 'FLUXHEIM-CACHE-ENC-v2' "$bin_file"
+grep -aq 'FLUXHEIM-CACHE-ENC-v3' "$bin_file"
 if grep -aq 'FLUXHEIM-CACHE-ENC-v1' "$bin_file"; then
     echo "local cache encryption smoke failed: storage-bin file contains legacy v1 envelope" >&2
     exit 1

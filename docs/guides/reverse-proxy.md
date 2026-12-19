@@ -103,6 +103,20 @@ application health check. Neither H2 setting is valid with `http1`.
 
 ## Set Deadlines Deliberately
 
+The native HTTP/1 handler has a separate 30-second deadline. Expiry closes
+the connection with `504`; increasing the upstream read timeout does not
+extend it. This deadline does not cover an upgraded WebSocket tunnel.
+Downstream HTTP/2 defaults to 10 seconds for the protocol handshake and
+60 seconds idle with no active streams, including before the first request.
+At one hour the connection starts draining. Embedders can change these with
+`DownstreamHttp1Policy::with_handler_timeout` and
+`DownstreamHttp2Policy::with_connection_timeouts`; these are not TOML fields.
+
+Buffered HTTP/1 and HTTP/2 upstream bodies share a 512 MiB process budget
+charged in KiB. When capacity is exhausted a read fails rather than waiting
+indefinitely. This is a body budget, not an overall process memory limit.
+Static requests wait at most 250 ms for a static worker slot.
+
 | Setting | Current native meaning |
 | --- | --- |
 | `connect_timeout_secs` | DNS plus TCP connect budget; also a separate TLS handshake budget; default 5 seconds |

@@ -103,12 +103,19 @@ class ContainerProcess:
 
 
 @contextmanager
-def server(config, log, digest):
+def server(config, log, digest, *, peer_secret=False):
     if digest is not None:
         name = "fluxheim-retry-" + uuid.uuid4().hex
         config.chmod(0o644)  # Public fixture read by the non-root container.
         try:
-            container.engine(*container.run_arguments(name, digest, config))
+            args = container.run_arguments(name, digest, config)
+            if peer_secret:
+                secret = config.with_name("peer.secret")
+                if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
+                    raise ValueError("expected private peer fixture")
+                args[2:2] = ["--userns=keep-id:uid=65532,gid=65532", "--user", "65532:65532",
+                             "-v", f"{secret}:/peer.secret:ro,Z"]
+            container.engine(*args)
             yield ContainerProcess(name)
             container.engine("stop", "--time", "15", name)
             assert ContainerProcess(name).poll() == 0, "unclean container shutdown"

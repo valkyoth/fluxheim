@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fluxheim_config::ServerProcessConfig;
 
@@ -56,7 +56,7 @@ pub(crate) fn client_network(ip: IpAddr) -> IpAddr {
 pub(crate) struct Capacity {
     total: usize,
     per_client: usize,
-    state: Mutex<Active>,
+    state: Arc<Mutex<Active>>,
 }
 
 #[derive(Default)]
@@ -66,7 +66,7 @@ struct Active {
 }
 
 pub(crate) struct Slot {
-    owner: &'static Capacity,
+    state: Arc<Mutex<Active>>,
     client: Option<IpAddr>,
 }
 
@@ -75,11 +75,11 @@ impl Capacity {
         Self {
             total,
             per_client,
-            state: Mutex::default(),
+            state: Arc::default(),
         }
     }
 
-    pub(crate) fn acquire(&'static self, ip: Option<IpAddr>) -> Option<Slot> {
+    pub(crate) fn acquire(&self, ip: Option<IpAddr>) -> Option<Slot> {
         let client = ip.map(client_network);
         let mut active = self.state.lock().ok()?;
         if active.total >= self.total {
@@ -95,7 +95,7 @@ impl Capacity {
         active.clients.insert(client, count + 1);
         active.total += 1;
         Some(Slot {
-            owner: self,
+            state: self.state.clone(),
             client,
         })
     }
@@ -103,7 +103,7 @@ impl Capacity {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.owner.state.lock()
+        if let Ok(mut active) = self.state.lock()
             && let Some(n) = active.clients.get_mut(&self.client)
         {
             *n = n.saturating_sub(1);

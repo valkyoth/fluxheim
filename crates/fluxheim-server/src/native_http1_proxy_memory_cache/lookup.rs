@@ -94,6 +94,15 @@ impl NativeProxyMemoryCache {
                 Err(error) => disk_error = Some(error),
             }
         }
+        // On a miss, let the origin evaluate the client's conditions directly.
+        // Its answer must not validate an unrelated stale representation.
+        if request
+            .headers
+            .iter()
+            .any(|(name, _)| crate::native_http1_proxy_cache_headers::is_cache_precondition(name))
+        {
+            return NativeProxyCacheLookup::Bypass("conditional");
+        }
         if !revalidation && !range_requested {
             let stale = self
                 .get_memory_stale_while_revalidate(&key, request)

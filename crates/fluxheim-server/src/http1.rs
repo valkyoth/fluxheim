@@ -11,6 +11,8 @@ pub const DEFAULT_HTTP1_MAX_CONNECTIONS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DownstreamHttp1Policy {
+    handler_timeout: Duration,
+    max_connections_per_client: usize,
     max_body_bytes: usize,
     max_connections: usize,
     max_head_bytes: usize,
@@ -25,6 +27,8 @@ pub struct DownstreamHttp1Policy {
 impl Default for DownstreamHttp1Policy {
     fn default() -> Self {
         Self {
+            handler_timeout: Duration::from_secs(30),
+            max_connections_per_client: 128,
             max_body_bytes: DEFAULT_HTTP1_MAX_BODY_BYTES,
             max_connections: DEFAULT_HTTP1_MAX_CONNECTIONS,
             max_head_bytes: DEFAULT_HTTP1_MAX_HEAD_BYTES,
@@ -56,9 +60,7 @@ impl DownstreamHttp1Policy {
                 .saturating_add(32)
                 .min(max_head_bytes)
                 .max(32_usize.min(max_head_bytes)),
-            request_body_timeout: DEFAULT_HTTP1_REQUEST_BODY_TIMEOUT,
-            request_head_timeout: DEFAULT_HTTP1_REQUEST_HEAD_TIMEOUT,
-            tls_handshake_timeout: DEFAULT_HTTP1_TLS_HANDSHAKE_TIMEOUT,
+            ..Self::default()
         }
     }
 
@@ -92,6 +94,24 @@ impl DownstreamHttp1Policy {
         }
         self.max_connections = requested;
         Ok(self)
+    }
+
+    pub const fn with_max_connections_per_client(mut self, limit: usize) -> Self {
+        self.max_connections_per_client = limit;
+        self
+    }
+
+    pub const fn max_connections_per_client(self) -> usize {
+        self.max_connections_per_client
+    }
+
+    pub const fn with_handler_timeout(mut self, timeout: Duration) -> Self {
+        self.handler_timeout = timeout;
+        self
+    }
+
+    pub const fn handler_timeout(self) -> Duration {
+        self.handler_timeout
     }
 
     pub const fn with_request_body_timeout(mut self, timeout: Duration) -> Self {

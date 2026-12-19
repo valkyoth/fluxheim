@@ -163,7 +163,13 @@ pub(crate) async fn native_peer_fill_fetch(
     request: &NativeHttp1Request,
     max_body_bytes: u64,
 ) -> Result<Option<NativeHttp1Response>, crate::NativeHttp1Error> {
-    let Some(mut peer_request) = native_peer_fill_request(peer, cache, request, auth) else {
+    let auth = auth.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "peer fill requires authentication",
+        )
+    })?;
+    let Some(mut peer_request) = native_peer_fill_request(peer, cache, request, Some(auth)) else {
         return Ok(None);
     };
     let max_body_bytes = usize::try_from(max_body_bytes.saturating_add(1)).unwrap_or(usize::MAX);
@@ -183,9 +189,7 @@ pub(crate) async fn native_peer_fill_fetch(
         )
         .into());
     }
-    if let Some(auth) = auth
-        && !native_peer_fill_response_signature_matches(auth, &peer_request, &response)
-    {
+    if !native_peer_fill_response_signature_matches(auth, &peer_request, &response) {
         log::warn!(
             target: "fluxheim::security",
             "native peer-fill response from {} failed authenticity verification; discarding peer response",

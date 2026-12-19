@@ -130,6 +130,25 @@ impl NativeRequestBlockingWorkBudgets {
             .clone()
             .try_acquire_owned()
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::WouldBlock))?;
+        self.complete(class, class_permit)
+    }
+
+    async fn acquire_static(&self) -> std::io::Result<NativeRequestBlockingWorkPermit> {
+        let permit = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            self.static_web.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| std::io::ErrorKind::WouldBlock)?
+        .map_err(|_| std::io::ErrorKind::WouldBlock)?;
+        self.complete(NativeBlockingWorkClass::Static, permit)
+    }
+
+    fn complete(
+        &self,
+        class: NativeBlockingWorkClass,
+        class_permit: OwnedSemaphorePermit,
+    ) -> std::io::Result<NativeRequestBlockingWorkPermit> {
         let non_critical = if class == NativeBlockingWorkClass::Critical {
             None
         } else {
@@ -151,6 +170,30 @@ impl NativeRequestBlockingWorkBudgets {
             _total: total,
         })
     }
+}
+
+pub(crate) async fn acquire_static_work() -> std::io::Result<NativeRequestBlockingWorkPermit> {
+    REQUEST_BLOCKING_WORK
+        .get_or_init(NativeRequestBlockingWorkBudgets::production)
+        .acquire_static()
+        .await
+}
+
+#[tokio::test]
+async fn static_wait_is_bounded_and_recovers() {
+    let budgets = NativeRequestBlockingWorkBudgets::production();
+    let held = budgets
+        .static_web
+        .clone()
+        .acquire_many_owned(MAX_STATIC_BLOCKING_WORK as u32)
+        .await
+        .unwrap();
+    assert!(budgets.acquire_static().await.is_err());
+    let (permit, ()) = tokio::join!(budgets.acquire_static(), async {
+        tokio::task::yield_now().await;
+        drop(held);
+    });
+    assert!(permit.is_ok());
 }
 
 pub(crate) fn try_acquire_request_blocking_work(

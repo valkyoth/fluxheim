@@ -233,6 +233,16 @@ must use the matching header value. Never use this to share authenticated data.
 
 ## Freshness And Origin Failures
 
+On a conditional miss the origin evaluates the visitor's preconditions directly.
+Fluxheim does not use that answer to refresh a stale shared object. Internal
+revalidation uses only the stored object's validators. A conflicting or repeated
+ETag on a 304 cannot refresh the cached body.
+
+The memory tier tracks expiry and insertion order. If the purge index fills,
+one admission can reclaim up to 64 rows, expired first and then oldest. A
+primary key may have up to 64 memory variants; additional variants can still
+be served from origin without entering that tier.
+
 Fresh objects can be served without an origin request. An expired retained
 object with validators can be revalidated using ETag/Last-Modified; a valid
 `304` refreshes metadata rather than replacing the body with an empty response.

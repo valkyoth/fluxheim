@@ -7,6 +7,41 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+#[tokio::test]
+async fn production_connection_expires_before_first_stream_and_at_max_age() {
+    let short = Duration::from_millis(50);
+    let long = Duration::from_secs(10);
+    for (preface, handshake, idle, age) in [
+        (false, short, long, long),
+        (true, long, short, long),
+        (true, long, long, short),
+    ] {
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let server = tokio::spawn(serve_native_http2_connection(
+            server_io,
+            DownstreamHttp2Policy::default().with_connection_timeouts(handshake, idle, age),
+            Arc::new(|_: NativeHttp2Request| async { NativeHttp2Response::no_content() }),
+        ));
+        let wait = async {
+            tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+        if preface {
+            let (client, conn) = h2::client::handshake(client_io).await.unwrap();
+            let driver = tokio::spawn(conn);
+            wait.await;
+            drop(client);
+            let _ = driver.await.unwrap();
+        } else {
+            wait.await;
+            drop(client_io);
+        }
+    }
+}
+
 struct TransportDropProbe<T> {
     inner: T,
     dropped: Option<tokio::sync::oneshot::Sender<()>>,

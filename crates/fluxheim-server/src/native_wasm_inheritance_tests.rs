@@ -81,6 +81,21 @@ fn registry_rechecks_pins_and_file_trust_without_config_validation() {
     assert!(NativeWasmHookRegistry::from_config(&config).is_err());
 }
 
+#[test]
+fn hook_identity_includes_compiled_plugin() {
+    let (_directory, config) =
+        fixture(r#"(module (func (export "fluxheim_access_decision") (result i32) i32.const 1))"#);
+    let build = || {
+        NativeWasmHookRegistry::from_config(&config)
+            .unwrap()
+            .unwrap()
+            .hooks_for("app", None)
+    };
+    let hooks = build();
+    assert_eq!(hooks, hooks.clone());
+    assert_ne!(hooks, build());
+}
+
 async fn decision(config: &Config) -> NativeWasmAccessOutcome {
     let registry = NativeWasmHookRegistry::from_config(config)
         .unwrap()

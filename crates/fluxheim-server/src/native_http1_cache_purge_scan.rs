@@ -251,7 +251,7 @@ impl NativeDiskCache {
         {
             return Err(invalid());
         }
-        let object = self.read_record(record)?;
+        let object = self.read_record(record, key)?;
         if object.combined_key.as_deref() != Some(key) {
             return Err(invalid());
         }

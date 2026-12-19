@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn index_capacity_reclaims_lru_and_preserves_replacement_and_purge_on_restart() {
     for encrypted in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&dir.path().join("cache"));
         if encrypted {
             super::store_admission::configure_encryption(&mut config, dir.path());
@@ -55,7 +55,7 @@ fn index_capacity_reclaims_lru_and_preserves_replacement_and_purge_on_restart() 
 #[test]
 fn invalid_bin_snapshot_cannot_restore_hard_purged_record_from_shared_extent_file() {
     for encrypted in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&dir.path().join("cache"));
         if encrypted {
             super::store_admission::configure_encryption(&mut config, dir.path());
@@ -422,7 +422,7 @@ fn storage_bin_read_keeps_allocation_until_purge_can_reclaim() {
             .get_combined_with_reader("held", |record| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-                reader_cache.read_record(record)
+                reader_cache.read_record(record, "held")
             })
             .unwrap()
             .unwrap()
@@ -479,7 +479,7 @@ fn disk_cache_thirty_two_same_key_reads_overlap() {
                             .unwrap();
                         assert!(!timeout.timed_out());
                         drop(guard);
-                        cache.read_record(record)
+                        cache.read_record(record, "shared")
                     })
                 }));
             }

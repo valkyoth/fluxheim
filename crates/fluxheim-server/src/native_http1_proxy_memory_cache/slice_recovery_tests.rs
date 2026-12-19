@@ -4,7 +4,7 @@ use super::*;
 async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let config = config(root.path(), backend, false, encrypted);
             let cache = open_slice_cache(&config, "native");
             let req = request("en");
@@ -60,7 +60,7 @@ async fn slice_disk_corruption_is_a_miss_including_encrypted_objects() {
 
 #[tokio::test]
 async fn slice_storage_bin_missing_index_is_cold_not_unverified_salvage() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::native_http1_cache::private_test_root();
     let config = config(root.path(), CacheDiskBackend::StorageBin, false, false);
     let cache = open_slice_cache(&config, "native");
     let req = request("en");

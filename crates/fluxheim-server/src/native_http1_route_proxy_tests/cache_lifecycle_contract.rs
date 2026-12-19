@@ -19,7 +19,7 @@ async fn origin_cutover_isolates_warm_entries_late_fills_and_restart() {
         fluxheim_config::CacheDiskBackend::StorageBin,
     ] {
         for memory in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let old_root = root.path().canonicalize().unwrap().join("old");
             let fresh_root = root.path().canonicalize().unwrap().join("new");
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -395,6 +395,27 @@ async fn native_host_router_falls_back_for_missing_and_unknown_host() {
 }
 
 #[tokio::test]
+async fn redirect_never_reflects_unknown_host_even_with_default_vhost() {
+    let mut config = fluxheim_config::Config::default();
+    config.server.default_vhost = Some("known".into());
+    config.server.https_redirect.enabled = true;
+    config.server.https_redirect.status = 308;
+    config.vhosts = vec![vhost(
+        "known",
+        &["known.test"],
+        upstream_response("known").await,
+    )];
+    let router =
+        NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0).unwrap();
+    let proxy = router_listener(router).await;
+    let known = downstream_get(proxy, Some("known.test")).await;
+    assert!(known.starts_with("HTTP/1.1 308 "), "{known}");
+    let unknown = downstream_get(proxy, Some("unknown.test")).await;
+    assert!(unknown.starts_with("HTTP/1.1 421 "), "{unknown}");
+    assert!(!unknown.to_ascii_lowercase().contains("location:"));
+}
+
+#[tokio::test]
 async fn native_host_router_strict_mode_rejects_missing_invalid_and_unknown_hosts() {
     let capture = fluxheim_observability::event_test_support::Capture::start();
     let _ = crate::install_native_proxy_metrics_recorder(Arc::new(HostRoutingTestRecorder));

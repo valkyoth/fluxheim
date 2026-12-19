@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fluxheim_config::CacheDiskEncryptionConfig;
 use sanitization::SecretString;
-use zeroize::Zeroizing;
+use sanitization::wipe::WipeOnDrop;
 
 use super::{
     NativeDiskCacheEncryptionProvider, native_cache_encryption_credential_path,
@@ -32,13 +32,14 @@ pub(super) fn native_openbao_transit_provider(
             ));
         }
     };
-    if token.trim().is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "native disk cache OpenBao token must not be empty",
-        ));
-    }
-    let token = SecretString::from_secret_str(token.trim());
+    let token = token
+        .with_secret(|s| (!s.trim().is_empty()).then(|| SecretString::from_secret_str(s.trim())))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "native disk cache OpenBao token must not be empty",
+            )
+        })?;
     Ok(NativeDiskCacheEncryptionProvider::OpenBaoTransit {
         address: Arc::from(
             config
@@ -77,23 +78,31 @@ pub(super) fn openbao_transit_encrypt(
     plaintext: &[u8],
     aad: &[u8],
 ) -> std::io::Result<String> {
-    let plaintext = base64_standard_encode(plaintext)?;
+    let plaintext = WipeOnDrop::new(base64_standard_encode(plaintext)?);
     let associated_data = base64_standard_encode(aad)?;
-    let request = serde_json::json!({
-        "plaintext": plaintext,
-        "associated_data": associated_data,
-    });
-    let mut response = openbao_transit_agent()
-        .post(openbao_transit_url(address, mount, "encrypt", key_name))
-        .header("X-Vault-Token", token)
-        .header("Accept", "application/json")
-        .send_json(request)
+    let limit = plaintext
+        .with_secret(|s| openbao_transit_response_limit(s.len().max(associated_data.len()) as u64));
+    let request = plaintext
+        .with_secret(|s| {
+            serde_json::to_string(&std::collections::BTreeMap::from([
+                ("plaintext", s.as_str()),
+                ("associated_data", associated_data.as_str()),
+            ]))
+        })
+        .map(WipeOnDrop::new)
+        .map_err(std::io::Error::other)?;
+    drop(plaintext);
+    let mut response = request
+        .with_secret(|json| {
+            openbao_transit_agent()
+                .post(openbao_transit_url(address, mount, "encrypt", key_name))
+                .header("X-Vault-Token", token)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .send(json.as_bytes())
+        })
         .map_err(|error| openbao_io_error("encrypt", error))?;
-    let value = openbao_transit_read_json(
-        &mut response,
-        "encrypt response",
-        openbao_transit_response_limit(plaintext.len().max(associated_data.len()) as u64),
-    )?;
+    let value = openbao_transit_read_json(&mut response, "encrypt response", limit)?;
     value
         .pointer("/data/ciphertext")
         .and_then(serde_json::Value::as_str)
@@ -114,7 +123,7 @@ pub(super) fn openbao_transit_decrypt(
     token: &str,
     ciphertext: &str,
     aad: &[u8],
-) -> std::io::Result<Zeroizing<Vec<u8>>> {
+) -> std::io::Result<sanitization::SecretVec> {
     let associated_data = base64_standard_encode(aad)?;
     let request = serde_json::json!({
         "ciphertext": ciphertext,
@@ -126,37 +135,51 @@ pub(super) fn openbao_transit_decrypt(
         .header("Accept", "application/json")
         .send_json(request)
         .map_err(|error| openbao_io_error("decrypt", error))?;
-    let value = openbao_transit_read_json(
+    let mut value = openbao_transit_read_json(
         &mut response,
         "decrypt response",
         openbao_transit_response_limit(ciphertext.len().max(associated_data.len()) as u64),
     )?;
     let plaintext = value
-        .pointer("/data/plaintext")
-        .and_then(serde_json::Value::as_str)
+        .pointer_mut("/data/plaintext")
+        .and_then(|v| match v.take() {
+            serde_json::Value::String(s) => Some(WipeOnDrop::new(s)),
+            _ => None,
+        })
         .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "OpenBao Transit decrypt response did not include plaintext",
             )
         })?;
-    let decoded = base64_ng::STANDARD
-        .decode_vec(plaintext.as_bytes())
+    let decoded = plaintext
+        .with_secret(|s| base64_ng::STANDARD.decode_vec(s.as_bytes()))
         .map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "OpenBao Transit decrypt response plaintext is not valid base64",
             )
         })?;
-    Ok(Zeroizing::new(decoded))
+    Ok(sanitization::SecretVec::from_vec(decoded))
 }
 
 fn openbao_transit_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
         .max_redirects(0)
         .http_status_as_error(false)
         .build()
         .into()
+}
+
+#[test]
+fn transit_deadline_covers_entire_exchange_without_redirects() {
+    let agent = openbao_transit_agent();
+    assert_eq!(
+        agent.config().timeouts().global,
+        Some(std::time::Duration::from_secs(5))
+    );
+    assert_eq!(agent.config().max_redirects(), 0);
 }
 
 fn openbao_transit_response_limit(input_bytes: u64) -> u64 {
@@ -171,7 +194,7 @@ fn openbao_transit_read_json(
     operation: &str,
     max_response_bytes: u64,
 ) -> std::io::Result<serde_json::Value> {
-    let body = Zeroizing::new(
+    let body = WipeOnDrop::new(
         response
             .body_mut()
             .with_config()
@@ -179,18 +202,19 @@ fn openbao_transit_read_json(
             .read_to_vec()
             .map_err(|error| openbao_io_error(operation, error))?,
     );
-    if body.len() as u64 > max_response_bytes {
+    if body.with_secret(Vec::len) as u64 > max_response_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("OpenBao Transit {operation} exceeded response size limit"),
         ));
     }
-    serde_json::from_slice(&body).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("OpenBao Transit {operation} returned invalid JSON: {error}"),
-        )
-    })
+    body.with_secret(|s| serde_json::from_slice(s))
+        .map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("OpenBao Transit {operation} returned invalid JSON: {error}"),
+            )
+        })
 }
 
 fn base64_standard_encode(input: &[u8]) -> std::io::Result<String> {

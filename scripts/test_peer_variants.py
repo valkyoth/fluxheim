@@ -11,6 +11,21 @@ import smoke_peer_variants as smoke
 
 
 class PeerVariantFixtureTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Unix fixture modes")
+    def test_container_mounts_only_private_peer_secret_read_only(self):
+        with tempfile.TemporaryDirectory() as parent:
+            config = Path(parent) / "fluxheim.toml"
+            config.touch()
+            secret = Path(parent) / "peer.secret"
+            secret.touch(mode=0o600)
+            with patch.object(smoke.runner.container, "engine") as engine, patch.object(smoke.runner.ContainerProcess, "poll", return_value=0):
+                with smoke.runner.server(config, None, "a" * 64, peer_secret=True):
+                    self.assertIn(f"{secret}:/peer.secret:ro,Z", engine.call_args.args)
+                    self.assertIn("--userns=keep-id:uid=65532,gid=65532", engine.call_args.args)
+                secret.chmod(0o644)
+                with self.assertRaises(ValueError), smoke.runner.server(config, None, "a" * 64, peer_secret=True):
+                    self.fail("public fixture was accepted")
+
     @unittest.skipUnless(os.name == "posix", "Unix directory modes")
     def test_native_cache_root_is_private_even_with_permissive_umask(self):
         with tempfile.TemporaryDirectory() as parent, patch.object(smoke.runner, "server") as launch:

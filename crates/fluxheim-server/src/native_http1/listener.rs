@@ -1,10 +1,29 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::client_capacity::Capacity;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio::sync::Semaphore;
+
+pub(super) async fn accepted_or_retry<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    let Err(error) = result else {
+        return result.map(Some);
+    };
+    #[cfg(unix)]
+    let invalid = matches!(
+        rustix::io::Errno::from_io_error(&error),
+        Some(rustix::io::Errno::BADF | rustix::io::Errno::NOTSOCK)
+    );
+    #[cfg(not(unix))]
+    let invalid = matches!(error.raw_os_error(), Some(10038));
+    if invalid || error.kind() == std::io::ErrorKind::InvalidInput {
+        return Err(error);
+    }
+    log::warn!("listener accept failed; retrying: {error}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    Ok(None)
+}
 
 use super::connection_tasks::NativeConnectionTasks;
 use super::{
@@ -23,7 +42,10 @@ where
     H: NativeHttp1Handler,
     F: Future<Output = ()> + Send,
 {
-    let semaphore = connection_semaphore(policy)?;
+    let capacity = Capacity::new(
+        policy.max_connections(),
+        policy.max_connections_per_client(),
+    );
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -33,8 +55,8 @@ where
             () = &mut shutdown => break,
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
-                let (stream, peer_addr) = accepted?;
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
+                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
                     fluxheim_observability::operational::metrics::record(
                         fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
                     );
@@ -72,7 +94,10 @@ where
     H: NativeHttp1Handler,
     F: Future<Output = ()> + Send,
 {
-    let semaphore = connection_semaphore(policy)?;
+    let capacity = Capacity::new(
+        policy.max_connections(),
+        policy.max_connections_per_client(),
+    );
     let mut connections = NativeConnectionTasks::new();
     let local_addr = listener.local_addr().ok();
     tokio::pin!(shutdown);
@@ -82,8 +107,8 @@ where
             () = &mut shutdown => break,
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
-                let (stream, peer_addr) = accepted?;
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
+                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
                     fluxheim_observability::operational::metrics::record(
                         fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
                     );
@@ -132,7 +157,7 @@ where
     H: NativeHttp1Handler,
     F: Future<Output = ()> + Send,
 {
-    let semaphore = connection_semaphore(policy)?;
+    let capacity = Capacity::new(policy.max_connections(), policy.max_connections());
     let mut connections = NativeConnectionTasks::new();
     tokio::pin!(shutdown);
     loop {
@@ -141,8 +166,8 @@ where
             () = &mut shutdown => break,
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                let Some((stream, _)) = accepted_or_retry(accepted).await? else { continue; };
+                let Some(permit) = capacity.acquire(None) else {
                     fluxheim_observability::operational::metrics::record(
                         fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
                     );
@@ -173,16 +198,19 @@ where
     Ok(())
 }
 
-pub(super) fn connection_semaphore(
-    policy: DownstreamHttp1Policy,
-) -> Result<Arc<Semaphore>, NativeHttp1Error> {
-    let max_connections = policy.max_connections();
-    if max_connections > Semaphore::MAX_PERMITS {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "HTTP/1 max_connections exceeds Tokio semaphore capacity",
-        )
-        .into());
-    }
-    Ok(Arc::new(Semaphore::new(max_connections)))
+#[tokio::test]
+async fn accept_failure_retries_without_hiding_invalid_listener() {
+    use std::io::ErrorKind;
+    assert!(
+        accepted_or_retry::<()>(Err(ErrorKind::ConnectionAborted.into()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        accepted_or_retry::<()>(Err(ErrorKind::InvalidInput.into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(accepted_or_retry(Ok(42)).await.unwrap(), Some(42));
 }

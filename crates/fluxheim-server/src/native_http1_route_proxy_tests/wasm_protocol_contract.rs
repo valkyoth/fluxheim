@@ -187,6 +187,48 @@ async fn cross_route_alias_rejected_before_fastcgi() {
 }
 
 #[tokio::test]
+async fn websocket_admission_precedes_access_hook() {
+    use crate::NativeHttp1Handler;
+    let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = origin.local_addr().unwrap();
+    for (enabled, status) in [(false, 403), (true, 429)] {
+        let mut config = fixture
+            .config_with_attachments(address, vec![wasm_attachment("deny", "protected", 100)]);
+        let mut protected = named_proxy_route("protected", "/", address);
+        protected.proxy.as_mut().unwrap().websocket = true;
+        protected.rate_limit = fluxheim_config::RateLimitConfig {
+            enabled,
+            reject_indeterminate: true,
+            requests_per_second: 1,
+            burst: 1,
+            status: 429,
+            ..Default::default()
+        };
+        config.vhosts[0].routes.push(protected);
+        let router =
+            NativeHttp1HostRouter::from_config(&config, DownstreamHttp1Policy::default(), 0)
+                .unwrap();
+        let mut req = crate::native_http1_route_proxy_tests::route_test_request("/ws");
+        for (name, value) in [
+            ("connection", "Upgrade"),
+            ("upgrade", "websocket"),
+            ("sec-websocket-version", "13"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ] {
+            req.headers.push((name.into(), value.into()));
+        }
+        let (mut client, gateway) = tokio::io::duplex(8192);
+        tokio::select! {
+            _ = origin.accept() => panic!("rejected upgrade reached origin"),
+            result = router.handle_connection_takeover(req, vec![], Box::new(gateway)) => result.unwrap(),
+        }
+        let head = crate::native_http1_test_utils::read_request_head(&mut client).await;
+        assert!(head.starts_with(format!("HTTP/1.1 {status} ").as_bytes()));
+    }
+}
+
+#[tokio::test]
 async fn cross_route_alias_rejected_before_websocket_takeover() {
     let fixture = WasmRouteFixture::new(&[("deny", WasmPluginBody::Decision(2))]);
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();

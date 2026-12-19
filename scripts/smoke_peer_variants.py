@@ -101,7 +101,7 @@ def node(parent, upstream, tier, configured, peers, digest, secret=None):
         config.write_text(configuration(public, upstream, tier, configured, peers, digest is not None, secret is not None), encoding="utf-8")
         with tempfile.TemporaryFile() as log:
             try:
-                with runner.server(config, log, digest) as process:
+                with runner.server(config, log, digest, peer_secret=secret is not None) as process:
                     runner.smoke.wait_for(process, lambda: runner.smoke.listener_ready(public), "peer listener")
                     yield public
             except Exception:
@@ -129,9 +129,7 @@ def request(port, values, path="/asset.css"):
 
 def run_case(parent, tier, declared, digest):
     with origin(declared) as (upstream, count), ExitStack() as stack:
-        # Native fixtures exercise actual secret-file loading on every OS. The
-        # non-root container fixture uses the permitted numeric-loopback mode.
-        secret = secrets.token_hex(32) if digest is None else None
+        secret = secrets.token_hex(32)
         cold = stack.enter_context(node(parent, upstream, tier, True, (), digest, secret))
         warm = stack.enter_context(node(parent, upstream, tier, not declared, (), digest, secret))
         variants = [[], [""], ["special"], ["one", "two"], ["two", "one"]]

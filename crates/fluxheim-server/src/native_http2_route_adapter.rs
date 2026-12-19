@@ -3,7 +3,6 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use http::{HeaderName, HeaderValue, StatusCode};
 
 use crate::{
@@ -220,14 +219,16 @@ fn native_http2_headers_to_native(
     Some(owned)
 }
 
-pub(crate) fn native_http1_response_to_http2(response: NativeHttp1Response) -> NativeHttp2Response {
+pub(crate) fn native_http1_response_to_http2(
+    mut response: NativeHttp1Response,
+) -> NativeHttp2Response {
     let status = match StatusCode::from_u16(response.status()) {
         Ok(status) => status,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let retention = response.retention();
-    let mut converted = NativeHttp2Response::new(status, Bytes::copy_from_slice(response.body()))
-        .with_retention(retention);
+    let mut converted =
+        NativeHttp2Response::new(status, response.take_body_bytes()).with_retention(retention);
     converted.completion = response.completion.clone();
     for (name, value) in response.headers() {
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
@@ -260,6 +261,24 @@ mod grpc_contract_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h2_conversion_retains_guarded_storage_and_redacts_debug_output() {
+        let response = NativeHttp1Response::new(200, "OK", b"private-canary")
+            .with_header("set-cookie", "private-canary");
+        let ptr = response.body().as_ptr();
+        let converted = native_http1_response_to_http2(response);
+        assert_eq!(converted.body.as_ptr(), ptr);
+        assert!(!format!("{converted:?}").contains("private-canary"));
+        let request = NativeHttp2Request {
+            method: http::Method::GET,
+            uri: "/private-canary".parse().unwrap(),
+            headers: converted.headers,
+            body: crate::NativeHttp1RequestBody::empty(),
+            trailers: None,
+        };
+        assert!(!format!("{request:?}").contains("private-canary"));
+    }
 
     #[test]
     fn h2_adapter_maps_request_authority_and_duplicate_response_headers() {

@@ -10,8 +10,20 @@ pub(super) fn write_native_proxy_cache_secret(path: &std::path::Path, contents: 
         file.write_all(contents).unwrap();
         file.sync_all().unwrap();
     }
-    #[cfg(not(windows))]
-    std::fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(contents)
+            .unwrap();
+    }
 }
 
 pub(super) fn proxy_for(upstream: std::net::SocketAddr) -> NativeHttp1Proxy {

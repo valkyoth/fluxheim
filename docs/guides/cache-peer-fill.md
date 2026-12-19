@@ -8,7 +8,7 @@ cache and its lifetime. See [caching](cache.md) for admission and storage basics
 ## Variant Safety And Upgrades
 
 Peer fills use version 2 of the internal protocol. Both nodes must support this
-version, including when no shared secret is configured. Older responses are
+version and authenticate requests and responses with a shared key. Older responses are
 discarded; there is no automatic downgrade. Upgrade peers together or temporarily
 disable peer fill. During a mixed rollout, `fail_open = true` permits normal
 origin fallback; `false` returns a peer-fill failure when no compatible peer hits.
@@ -24,6 +24,7 @@ vary_request_headers = ["x-edition"]
 
 [vhosts.cache.peer_fill]
 enabled = true
+shared_secret_file = "secrets/peer-fill"
 fail_open = true
 
 [[vhosts.cache.peer_fill.peers]]
@@ -90,6 +91,7 @@ loopback peers and an origin on port 3000. Its peer-specific settings are:
 ```toml
 [vhosts.cache.peer_fill]
 enabled = true
+shared_secret_file = "secrets/peer-fill"
 connect_timeout_secs = 2
 read_timeout_secs = 10
 max_object_bytes = "32MiB"
@@ -149,7 +151,7 @@ These tables may also appear under `vhosts.cache` or `vhosts.routes.cache`.
 | `max_object_bytes` | unset | Defaults to cache maximum; effective cap is the smaller of both limits |
 | `max_concurrent_requests` | `64` | 1-1024 active peer fills per runtime policy, not a cluster-wide cap |
 | `allow_insecure_http` | `false` | Explicit non-loopback HTTP opt-in; not recommended for an untrusted network |
-| `shared_secret_file` | unset | File holding 32-4096 secret bytes; trailing CR/LF trimmed; required for non-loopback HTTP |
+| `shared_secret_file` | unset | Required on every participant, including HTTPS and loopback. File at most 4096 bytes; at least 32 bytes after trailing CR/LF removal. |
 | `fail_open` | `true` | Fall back to origin when peers miss/fail or peer concurrency is exhausted |
 
 Each peer has `name` (1-64 ASCII letters/digits or `._-`) and `base_url`.
@@ -162,11 +164,28 @@ fields. Do not copy the origin proxy's TLS knobs into this table.
 
 ## Shared Secret And Operations
 
-If using the optional HMAC layer, install the same high-entropy secret on each
+Before upgrading, install the same high-entropy secret on each
 participating node and set `shared_secret_file`. The path is config-relative or
 absolute. Use a private regular file, restrictive service-readable permissions,
 trusted parent directories and private distribution. A password or public
 example string is not a suitable secret. Do not place it in a URL or Git.
+
+On Unix use a service-owned file with mode `0600` under trusted directories.
+A node that only answers peer requests still needs the key, but should not
+initiate fills:
+
+```toml
+[vhosts.cache.peer_fill]
+enabled = false
+shared_secret_file = "secrets/peer-fill"
+```
+
+Keep the clocks synchronized. Each signed request nonce includes a timestamp;
+a receiver accepts at most 30 seconds of skew and rejects duplicates within
+that window. The process remembers up to 65,536 live nonces across reloads.
+At capacity it declines additional peer reads, not ordinary origin requests.
+Restarting clears this in-memory history. Upgrade together: older untimed
+requests will be rejected.
 
 The HMAC layer detects unsigned/modified responses and binds a fresh nonce and
 variant context. Peers sharing the key are one

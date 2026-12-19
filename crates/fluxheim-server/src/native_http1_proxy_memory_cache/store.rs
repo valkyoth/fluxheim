@@ -121,6 +121,20 @@ impl NativeProxyMemoryCache {
             return Err("not-modified-status");
         }
         let now = std::time::Instant::now();
+        let mut tags = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("etag"));
+        if let Some((_, tag)) = tags.next()
+            && (tags.next().is_some()
+                || crate::native_http1_proxy_cache_response::native_entry_first_header(
+                    entry, "etag",
+                )
+                .as_ref()
+                    != Some(tag))
+        {
+            return Err("not-modified-etag-mismatch");
+        }
         let mut refreshed = entry.to_response();
         for (name, value) in cached_proxy_headers(response, &self.config) {
             if native_not_modified_refresh_header_skipped(&name) {
@@ -376,8 +390,7 @@ impl NativeProxyMemoryCache {
             let needs_prune = {
                 let mut state = lock_native_memory_cache(&self.state, "proxy");
                 let row = state
-                    .purge_index
-                    .reserve(disk_key.purge_entry())
+                    .reserve_row(disk_key.purge_entry())
                     .map_err(|_| "purge-index")?;
                 if let Some(fields) = vary_fields {
                     if let Some(previous) = remove_native_memory_cache_entry(&mut state, key) {
@@ -402,7 +415,7 @@ impl NativeProxyMemoryCache {
                     }
                 }
                 row.commit().map_err(|_| "purge-index")?;
-                if let Some(previous) = state.objects.insert(store_key, entry.clone()) {
+                if let Some(previous) = state.insert_object(store_key, entry.clone()) {
                     state.bytes = state.bytes.saturating_sub(previous.weight);
                 }
                 state.bytes = state.bytes.saturating_add(weight);

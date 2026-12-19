@@ -293,14 +293,15 @@ per-policy CA/mTLS/timeout fields exist in this table. FIPS-required transport
 has additional constraints in [FIPS guidance](fips.md).
 
 Encrypted lookup names/index identities use root-bound HMACs; object identity
-is verified after decryption. This does not hide lengths, activity or all
+is authenticated during decryption and checked again against the decoded key.
+This does not hide lengths, activity or all
 envelope metadata. Do not clone initialized encrypted roots, restore nonce state
 from a backup or delete hidden key/counter files. Follow the guide's cold-root
 rotation and migration rules, including when data is merely a disposable cache.
 
 Peer fill is a separate HTTP trust boundary, not encrypted disk replication.
 Its version-2 protocol preserves explicitly selected public variants and binds
-their context into optional HMACs. At-rest encryption does not encrypt peer
+their context into mandatory HMACs. At-rest encryption does not encrypt peer
 traffic; use verified HTTPS on untrusted links. See [peer fill](cache-peer-fill.md)
 for supported selectors and coordinated-upgrade requirements.
 

@@ -223,6 +223,7 @@ require_loopback = true
 NODE_A_PEER_FILL="
 [vhosts.cache.peer_fill]
 enabled = true
+shared_secret_file = \"peer.secret\"
 connect_timeout_secs = 2
 read_timeout_secs = 5
 max_object_bytes = \"256KiB\"
@@ -238,6 +239,7 @@ base_url = \"http://127.0.0.1:${NODE_B_PORT}\"
 NODE_C_PEER_FILL="
 [vhosts.cache.peer_fill]
 enabled = true
+shared_secret_file = \"peer.secret\"
 connect_timeout_secs = 2
 read_timeout_secs = 5
 max_object_bytes = \"256KiB\"
@@ -250,8 +252,17 @@ name = \"node-b\"
 base_url = \"http://127.0.0.1:${NODE_B_PORT}\"
 "
 
+python3 - "$TMP_DIR/peer.secret" <<'PY'
+import os
+import secrets
+import sys
+with os.fdopen(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+    stream.write(secrets.token_hex(32))
+PY
 write_config "node-a" "$NODE_A_PORT" "$TMP_DIR/node-a-cache" "$NODE_A_METRICS" "$NODE_A_PEER_FILL"
-write_config "node-b" "$NODE_B_PORT" "$TMP_DIR/node-b-cache" "" ""
+write_config "node-b" "$NODE_B_PORT" "$TMP_DIR/node-b-cache" "" '[vhosts.cache.peer_fill]
+enabled = false
+shared_secret_file = "peer.secret"'
 write_config "node-c" "$NODE_C_PORT" "$TMP_DIR/node-c-cache" "" "$NODE_C_PEER_FILL"
 
 cargo build --quiet --no-default-features --features profile-cache-edge,metrics

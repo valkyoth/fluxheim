@@ -97,7 +97,7 @@ async fn fetch(address: std::net::SocketAddr, values: &[&str], path: &str) -> St
 #[tokio::test]
 async fn peer_variants_real_origin_two_peers_all_storage_tiers() {
     for tier in ["memory", "filesystem", "storage-bin"] {
-        for key in [None, Some(42)] {
+        for key in [Some(42), Some(43)] {
             for declared in [false, true] {
                 let root = tempfile::tempdir().unwrap();
                 let (origin, calls, origin_task) = variant_origin(declared).await;
@@ -246,7 +246,7 @@ async fn peer_variants_legacy_response_never_enters_local_cache() {
         }];
         let (address, stop, task) = route_proxy_listener_with_shutdown(NativeHttp1RouteProxy::new(
             Vec::new(),
-            Some(proxy(origin, &config, None)),
+            Some(proxy(origin, &config, Some(42))),
         ))
         .await;
         for expected in ["MISS", "HIT"] {

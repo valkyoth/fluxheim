@@ -374,7 +374,13 @@ where
                 .await;
         }
 
-        let response = request_handler.handle(request).await;
+        let response =
+            tokio::time::timeout(policy.handler_timeout(), request_handler.handle(request))
+                .await
+                .unwrap_or_else(|_| {
+                    NativeHttp1Response::new(504, "Gateway Timeout", b"handler timeout\n")
+                        .close_connection()
+                });
         let should_close = close_after_response || response.close_requested();
         write_response(&mut stream, response, should_close).await?;
         if should_close {

@@ -38,7 +38,7 @@ async fn native_proxy_forwards_downstream_request_to_http2_upstream() {
         NativeHttp1Proxy::from_proxy_config(&proxy_config, DownstreamHttp1Policy::default())
             .unwrap()
             .unwrap();
-    assert!(proxy.upstream().uses_http2());
+    assert!(proxy.upstream().unwrap().uses_http2());
     let proxy = proxy_listener_for(proxy).await;
 
     for index in 0..2 {
@@ -376,7 +376,7 @@ fn native_proxy_config_accepts_plain_http2_upstream() {
     let native = NativeHttp1Proxy::from_proxy_config(&proxy, DownstreamHttp1Policy::default())
         .unwrap()
         .unwrap();
-    assert!(native.upstream().uses_http2());
+    assert!(native.upstream().unwrap().uses_http2());
 }
 
 #[test]
@@ -394,15 +394,19 @@ fn native_proxy_config_maps_http2_handler_timeout_from_read_timeout() {
         .unwrap();
 
     assert_eq!(
-        native.upstream().http2_policy().handler_timeout(),
+        native.upstream().unwrap().http2_policy().handler_timeout(),
         Duration::from_secs(7)
     );
     assert_eq!(
-        native.upstream().http2_policy().response_body_timeout(),
+        native
+            .upstream()
+            .unwrap()
+            .http2_policy()
+            .response_body_timeout(),
         Duration::from_secs(7)
     );
     assert_eq!(
-        native.upstream().http2_keepalive_interval(),
+        native.upstream().unwrap().http2_keepalive_interval(),
         Some(Duration::from_secs(11))
     );
 }

@@ -19,7 +19,7 @@ use crate::{DownstreamHttp2Policy, NativeHttp1RequestBody};
 
 const PROBE_IDLE_TIMEOUT: Duration = Duration::from_millis(50);
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct NativeHttp2Request {
     pub method: Method,
     pub uri: Uri,
@@ -28,7 +28,24 @@ pub struct NativeHttp2Request {
     pub trailers: Option<HeaderMap>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+impl std::fmt::Debug for NativeHttp2Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeHttp2Request")
+            .field("headers_count", &self.headers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for NativeHttp2Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeHttp2Response")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub struct NativeHttp2Response {
     pub(crate) grpc: Option<crate::native_grpc_stream::Reply>,
     pub(crate) completion: Option<crate::native_request_telemetry::Completion>,
@@ -162,7 +179,7 @@ where
     T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     H: NativeHttp2Handler,
 {
-    serve_native_http2_connection_inner(io, policy, handler, None).await
+    serve_native_http2_connection_inner(io, policy, handler, policy.idle_timeout()).await
 }
 
 pub(crate) async fn serve_native_http2_connection_until_idle<T, H>(
@@ -175,14 +192,14 @@ where
     T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     H: NativeHttp2Handler,
 {
-    serve_native_http2_connection_inner(io, policy, handler, Some(idle_timeout)).await
+    serve_native_http2_connection_inner(io, policy, handler, idle_timeout).await
 }
 
 async fn serve_native_http2_connection_inner<T, H>(
     io: T,
     policy: DownstreamHttp2Policy,
     handler: Arc<H>,
-    idle_timeout: Option<Duration>,
+    idle_timeout: Duration,
 ) -> Result<(), NativeHttp2StackError>
 where
     T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -196,29 +213,25 @@ where
     builder.max_send_buffer_size(policy.max_send_buffer_size());
     builder.max_pending_accept_reset_streams(policy.max_pending_accept_reset_streams());
 
-    let mut connection: h2::server::Connection<T, Bytes> = builder
-        .handshake(io)
-        .await
-        .map_err(NativeHttp2StackError::Handshake)?;
+    let Ok(result) = tokio::time::timeout(policy.handshake_timeout(), builder.handshake(io)).await
+    else {
+        return Ok(());
+    };
+    let mut connection: h2::server::Connection<T, Bytes> =
+        result.map_err(NativeHttp2StackError::Handshake)?;
 
     let mut streams = JoinSet::new();
-    let mut accepted_any_stream = false;
+    let age = tokio::time::sleep(policy.max_connection_age());
+    tokio::pin!(age);
+    let mut draining = false;
     loop {
-        if accepted_any_stream
-            && streams.is_empty()
-            && let Some(timeout) = idle_timeout
-        {
-            match tokio::time::timeout(timeout, connection.accept()).await {
-                Ok(Some(stream)) => {
-                    spawn_native_http2_stream(stream, policy, handler.clone(), &mut streams)?;
-                    accepted_any_stream = true;
-                    continue;
-                }
-                Ok(None) | Err(_) => break,
-            }
-        }
-
         tokio::select! {
+            () = &mut age, if !draining => {
+                if streams.is_empty() { break; }
+                connection.graceful_shutdown();
+                draining = true;
+            }
+            () = tokio::time::sleep(idle_timeout), if streams.is_empty() => break,
             completed = streams.join_next(), if !streams.is_empty() => {
                 if let Some(completed) = completed {
                     handle_completed_native_http2_stream(completed)?;
@@ -229,7 +242,6 @@ where
                     break;
                 };
                 spawn_native_http2_stream(stream, policy, handler.clone(), &mut streams)?;
-                accepted_any_stream = true;
             }
         }
     }

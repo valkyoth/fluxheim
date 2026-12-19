@@ -124,15 +124,21 @@ pub(crate) fn native_php_response_plan(
         (Some(_), Some(_)) => return Err(invalid_control()),
     };
     let expiry_hint = expiry_policy(&parsed.headers, &headers_to_strip, php)?;
+    if parsed.status < 200 {
+        return Err(invalid_control());
+    }
+    let bodyless = matches!(parsed.status, 204 | 205 | 304);
     let body_len = parsed.body.len() as u64;
-    let body = if offload.is_some() || request_method.eq_ignore_ascii_case("HEAD") {
+    let body = if bodyless || offload.is_some() || request_method.eq_ignore_ascii_case("HEAD") {
         Vec::new()
     } else {
         parsed.body
     };
     let mut response =
-        NativeHttp1Response::new(parsed.status, native_php_status_reason(parsed.status), body)
-            .with_content_length(body_len);
+        NativeHttp1Response::new(parsed.status, native_php_status_reason(parsed.status), body);
+    if !bodyless {
+        response = response.with_content_length(body_len);
+    }
     for (name, value) in parsed.headers {
         if native_php_response_header_stripped(&name, &headers_to_strip) {
             continue;

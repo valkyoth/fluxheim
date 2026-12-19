@@ -88,6 +88,29 @@ async fn parameter_views_share_admission_and_reject_cross_route_upgrades() {
 }
 
 #[tokio::test]
+async fn plaintext_takeover_redirects_without_origin_contact() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut router = router(&origin, Duration::from_secs(3));
+    router.https_redirect.enabled = true;
+    router.https_redirect.status = 308;
+    let (mut client, gateway) = tokio::io::duplex(8192);
+    let mut request = upgrade();
+    request.downstream_tls = false;
+    request
+        .headers
+        .retain(|(n, _)| !n.eq_ignore_ascii_case("host"));
+    request.headers.push(("host".into(), "example.test".into()));
+    tokio::select! {
+        _ = origin.accept() => panic!("redirect reached origin"),
+        result = router.handle_connection_takeover(request, vec![], Box::new(gateway)) => result.unwrap(),
+    }
+    let head = String::from_utf8(read_request_head(&mut client).await).unwrap();
+    assert!(head.starts_with("HTTP/1.1 308 "));
+    assert!(head.contains("https://example.test/ws/other"));
+    scopes(&router, false).await;
+}
+
+#[tokio::test]
 async fn takeover_checks_rate_for_selected_route() {
     for index in 0..1 {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();

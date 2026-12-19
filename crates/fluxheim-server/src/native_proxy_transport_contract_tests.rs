@@ -70,7 +70,7 @@ async fn dns_fallback_tls_contract() {
                 }
             };
             let mut req = request();
-            let (response, _) = tokio::join!(proxy.upstream().send(&mut req), origin);
+            let (response, _) = tokio::join!(proxy.upstream().unwrap().send(&mut req), origin);
             if valid {
                 assert_eq!(response.unwrap().status(), 204);
             } else {
@@ -139,7 +139,7 @@ async fn negotiated_and_explicit_h2_share_one_connection_obey_admission_and_reco
             let (proxy, listener, tls) = setup(version, b"h2", 0).await;
             let mut clients = JoinSet::new();
             let send = || {
-                let upstream = proxy.upstream().clone();
+                let upstream = proxy.upstream().unwrap().clone();
                 async move { upstream.send(&mut request()).await.unwrap().status() }
             };
             let first = clients.spawn(send());
@@ -193,6 +193,7 @@ async fn cold_and_warm_tls_h2_responses_can_outlast_connection_setup_budget() {
             let (proxy, listener, tls) = setup(version, b"h2", 0).await;
             let upstream = proxy
                 .upstream()
+                .unwrap()
                 .clone()
                 .with_total_connection_timeout(Some(Duration::from_millis(700)));
             let origin = async {
@@ -234,6 +235,7 @@ async fn stalled_tls_handshake_is_not_allowed_the_response_budget() {
         let (proxy, _listener, _tls) = setup(version, b"h2", 0).await;
         let upstream = proxy
             .upstream()
+            .unwrap()
             .clone()
             .with_total_connection_timeout(Some(Duration::from_millis(150)));
         let err = timeout(Duration::from_secs(3), upstream.send(&mut request()))
@@ -270,7 +272,7 @@ async fn negotiated_http2_reconnects_after_graceful_goaway() {
                 let _ = std::future::poll_fn(|cx| h2.poll_closed(cx)).await;
             };
             let mut outbound = request();
-            let (response, _) = tokio::join!(proxy.upstream().send(&mut outbound), origin);
+            let (response, _) = tokio::join!(proxy.upstream().unwrap().send(&mut outbound), origin);
             assert_eq!(response.unwrap().status(), 204);
         }
     })
@@ -288,6 +290,7 @@ async fn negotiated_http1_reuses_only_keepalive_connections() {
                 assert_eq!(
                     proxy
                         .upstream()
+                        .unwrap()
                         .send(&mut request())
                         .await
                         .unwrap()

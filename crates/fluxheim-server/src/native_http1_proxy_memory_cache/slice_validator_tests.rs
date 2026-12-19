@@ -121,7 +121,7 @@ async fn slice_admission_requires_one_valid_strong_etag() {
 #[tokio::test]
 async fn slice_restart_waits_for_outstanding_disk_reference() {
     for encrypted in [true, false] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let config = config(root.path(), CacheDiskBackend::StorageBin, true, encrypted);
         let cache = NativeProxyMemoryCache::from_config(&config).unwrap();
         let held = cache.disk.as_ref().unwrap().clone();
@@ -145,7 +145,7 @@ async fn slice_restart_waits_for_outstanding_disk_reference() {
 async fn slice_legacy_invalid_validators_are_removed_from_memory_and_recovered_disk() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::native_http1_cache::private_test_root();
             let config = config(root.path(), backend, true, encrypted);
             let mut cache = NativeProxyMemoryCache::from_config(&config).unwrap();
             let req = request("en");

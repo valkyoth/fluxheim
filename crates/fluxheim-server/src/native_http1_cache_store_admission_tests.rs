@@ -32,7 +32,7 @@ pub(super) fn configure_encryption(config: &mut CacheConfig, directory: &std::pa
 fn purge_quota_refuses_unindexed_objects_and_preserves_replacements_on_restart() {
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = crate::native_http1_cache::private_test_root();
             let mut config = storage_bin_config(&directory.path().join("cache"));
             config.disk.backend = backend;
             if encrypted {
@@ -101,7 +101,7 @@ fn recovery_never_exposes_an_object_without_a_purge_row() {
 #[test]
 fn impossible_bin_store_preserves_objects_accounting_and_restart() {
     for encrypted in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&directory.path().join("cache"));
         config.max_object_bytes = ByteSize::from_bytes(4096);
         config.disk.storage_bin.bin_size_bytes = ByteSize::from_bytes(4096);
@@ -177,7 +177,7 @@ fn impossible_bin_store_preserves_objects_accounting_and_restart() {
 #[test]
 fn encoded_object_exactly_one_bin_is_admitted() {
     for encrypted in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&directory.path().join("probe"));
         if encrypted {
             configure_encryption(&mut config, directory.path());

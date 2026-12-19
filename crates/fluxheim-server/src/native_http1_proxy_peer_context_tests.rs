@@ -54,6 +54,26 @@ fn sign(request: &mut NativeHttp1Request) {
 }
 
 #[test]
+fn signed_peer_request_is_single_use_and_time_bounded() {
+    let mut req = request();
+    sign(&mut req);
+    assert!(admit_peer_request(&auth(), &req));
+    assert!(!admit_peer_request(&auth(), &req));
+    let nonce = "1.abcdefghijklmnopqrstuv";
+    let signature = native_peer_fill_request_signature(&auth(), &req.target, &req.headers, nonce);
+    for (name, value) in &mut req.headers {
+        if name == NATIVE_PEER_FILL_NONCE_HEADER {
+            *value = nonce.into();
+        }
+        if name == NATIVE_PEER_FILL_REQUEST_SIGNATURE_HEADER {
+            *value = signature.clone();
+        }
+    }
+    assert!(native_peer_fill_request_signature_matches(&auth(), &req));
+    assert!(!admit_peer_request(&auth(), &req));
+}
+
+#[test]
 fn peer_context_authenticates_every_variant_and_nonce_in_both_directions() {
     let mut original = request();
     sign(&mut original);

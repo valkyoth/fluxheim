@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ pub(crate) struct NativeMemoryCacheEntry {
 pub(crate) struct NativeMemoryCacheState {
     pub(crate) activity: Option<Arc<crate::native_cache_activity::CacheActivity>>,
     pub(crate) objects: HashMap<String, NativeMemoryCacheEntry>,
+    pub(crate) expiry_order: BTreeSet<(Instant, String)>,
+    pub(crate) eviction_order: BTreeSet<(Instant, String)>,
     pub(crate) variants: HashMap<String, Vec<NativeMemoryCacheVariant>>,
     pub(crate) purge_index: CachePurgeIndex,
     pub(crate) min_uses: HashMap<String, NativeMemoryCacheCounter>,
@@ -180,54 +182,114 @@ pub(crate) fn native_cache_entry_weight(
     )
 }
 
-pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_bytes: u64) -> u64 {
-    let now = Instant::now();
-    let expired = state
-        .objects
-        .iter()
-        .filter_map(|(key, entry)| {
-            let stale_until = [
-                entry.stale_while_revalidate_until,
-                entry.stale_if_error_until,
-            ]
-            .into_iter()
-            .flatten()
-            .max()
-            .unwrap_or(entry.expires_at);
-            (stale_until <= now).then_some(key.clone())
-        })
-        .collect::<Vec<_>>();
-    let expired_bytes = expired
-        .iter()
-        .filter_map(|key| remove_native_memory_cache_entry(state, key))
-        .fold(0_u64, |total, entry| total.saturating_add(entry.weight));
-    state.bytes = state.bytes.saturating_sub(expired_bytes);
+impl NativeMemoryCacheEntry {
+    fn retain_until(&self) -> Instant {
+        self.stale_while_revalidate_until
+            .max(self.stale_if_error_until)
+            .unwrap_or(self.expires_at)
+    }
+}
 
+impl NativeMemoryCacheState {
+    pub(crate) fn insert_object(
+        &mut self,
+        key: String,
+        entry: NativeMemoryCacheEntry,
+    ) -> Option<NativeMemoryCacheEntry> {
+        if let Some(old) = self.objects.get(&key) {
+            self.eviction_order.remove(&(old.stored_at, key.clone()));
+            self.expiry_order.remove(&(old.retain_until(), key.clone()));
+        }
+        self.eviction_order.insert((entry.stored_at, key.clone()));
+        self.expiry_order
+            .insert((entry.retain_until(), key.clone()));
+        self.objects.insert(key, entry)
+    }
+
+    pub(crate) fn expire(&mut self, key: &str, now: Instant) -> Option<bool> {
+        let entry = self.objects.get_mut(key)?;
+        if entry.expires_at <= now {
+            return Some(false);
+        }
+        self.expiry_order
+            .remove(&(entry.retain_until(), key.to_owned()));
+        entry.expires_at = now;
+        self.expiry_order
+            .insert((entry.retain_until(), key.to_owned()));
+        Some(true)
+    }
+
+    fn evict_one(&mut self, expired_only: bool) -> bool {
+        let victim = self
+            .expiry_order
+            .first()
+            .filter(|(until, _)| *until <= Instant::now())
+            .or_else(|| {
+                if expired_only {
+                    None
+                } else {
+                    self.eviction_order.first()
+                }
+            });
+        let Some((_, key)) = victim.cloned() else {
+            return false;
+        };
+        let Some(old) = remove_native_memory_cache_entry(self, &key) else {
+            return false;
+        };
+        self.bytes = self.bytes.saturating_sub(old.weight);
+        true
+    }
+
+    pub(crate) fn reserve_row(
+        &mut self,
+        index: fluxheim_cache::CachePurgeIndexEntry,
+    ) -> std::io::Result<fluxheim_cache::PurgeReservation> {
+        const MAX_VARIANTS: usize = 64;
+        if index.combined_key != index.primary_key
+            && !self.objects.contains_key(&index.combined_key)
+            && let Some(variants) = self.variants.get(&index.primary_key)
+            && variants.len() >= MAX_VARIANTS
+        {
+            // A lookup only visits the requested variant. Reclaim a sibling
+            // here when its last stale window has expired.
+            let now = Instant::now();
+            let victim = variants
+                .iter()
+                .find(|variant| {
+                    self.objects
+                        .get(&variant.key)
+                        .is_some_and(|e| e.retain_until() <= now)
+                })
+                .ok_or(std::io::ErrorKind::QuotaExceeded)?
+                .key
+                .clone();
+            if let Some(old) = remove_native_memory_cache_entry(self, &victim) {
+                self.bytes = self.bytes.saturating_sub(old.weight);
+            }
+        }
+        // Only capacity pressure justifies evicting an unrelated row.
+        for _ in 0..64 {
+            match self.purge_index.reserve(index.clone()) {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::QuotaExceeded && self.evict_one(false) => {}
+                result => return result,
+            }
+        }
+        self.purge_index.reserve(index)
+    }
+}
+
+pub(crate) fn prune_native_memory_cache(state: &mut NativeMemoryCacheState, max_bytes: u64) -> u64 {
+    for _ in 0..64 {
+        if !state.evict_one(true) {
+            break;
+        }
+    }
     let before = state.objects.len();
-    if state.bytes > max_bytes {
-        let mut by_age = state
-            .objects
-            .iter()
-            .map(|(key, entry)| (entry.stored_at, key.clone()))
-            .collect::<Vec<_>>();
-        by_age.sort_unstable_by_key(|(stored_at, _)| *stored_at);
-        for (_, key) in by_age {
-            if state.bytes <= max_bytes {
-                break;
-            }
-            if let Some(entry) = remove_native_memory_cache_entry(state, &key) {
-                state.bytes = state.bytes.saturating_sub(entry.weight);
-            }
-        }
-        if state.objects.is_empty() && state.bytes > max_bytes {
-            state.bytes = 0;
-        } else {
-            let actual_bytes = state
-                .objects
-                .values()
-                .fold(0_u64, |total, entry| total.saturating_add(entry.weight));
-            state.bytes = state.bytes.min(actual_bytes);
-        }
+    while state.bytes > max_bytes && state.evict_one(false) {}
+    if state.objects.is_empty() {
+        state.bytes = 0;
     }
     before.saturating_sub(state.objects.len()) as u64
 }
@@ -237,7 +299,13 @@ pub(crate) fn remove_native_memory_cache_entry(
     key: &str,
 ) -> Option<NativeMemoryCacheEntry> {
     let removed = state.objects.remove(key);
-    if removed.is_some() {
+    if let Some(entry) = &removed {
+        state
+            .eviction_order
+            .remove(&(entry.stored_at, key.to_owned()));
+        state
+            .expiry_order
+            .remove(&(entry.retain_until(), key.to_owned()));
         state.purge_index.remove_combined(key);
         prune_native_memory_cache_variants_for_key(state, key);
     }
@@ -252,19 +320,22 @@ pub(crate) fn remove_native_memory_cache_variants(
         return 0;
     };
     variants.into_iter().fold(0_u64, |removed_bytes, variant| {
-        let Some(entry) = state.objects.remove(&variant.key) else {
+        let Some(entry) = remove_native_memory_cache_entry(state, &variant.key) else {
             return removed_bytes;
         };
-        state.purge_index.remove_combined(&variant.key);
         removed_bytes.saturating_add(entry.weight)
     })
 }
 
 fn prune_native_memory_cache_variants_for_key(state: &mut NativeMemoryCacheState, key: &str) {
-    state.variants.retain(|_, variants| {
+    if let Some((base, _)) = key.rsplit_once(";vary-sha256:")
+        && let Some(variants) = state.variants.get_mut(base)
+    {
         variants.retain(|variant| variant.key != key);
-        !variants.is_empty()
-    });
+        if variants.is_empty() {
+            state.variants.remove(base);
+        }
+    }
 }
 
 pub(crate) fn with_native_cache_status(

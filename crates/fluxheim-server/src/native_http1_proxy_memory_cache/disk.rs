@@ -274,8 +274,7 @@ impl NativeProxyMemoryCache {
         let needs_prune = {
             let mut state = lock_native_memory_cache(&self.state, "proxy");
             if state
-                .purge_index
-                .reserve(index)
+                .reserve_row(index)
                 .and_then(|row| row.commit())
                 .is_err()
             {
@@ -291,7 +290,7 @@ impl NativeProxyMemoryCache {
                     key: store_key.clone(),
                 });
             }
-            if let Some(previous) = state.objects.insert(store_key, entry.clone()) {
+            if let Some(previous) = state.insert_object(store_key, entry.clone()) {
                 state.bytes = state.bytes.saturating_sub(previous.weight);
             }
             state.bytes = state.bytes.saturating_add(entry.weight);

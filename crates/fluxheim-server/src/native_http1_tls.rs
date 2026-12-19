@@ -49,7 +49,7 @@ pub struct NativeHttp1UpstreamTls {
     verify_hostname: bool,
     alternative_cn: Option<Arc<str>>,
     #[cfg(feature = "tls-rustls-backend")]
-    rustls: TlsConnector,
+    rustls: Arc<TlsConnector>,
     #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
     openssl: Arc<SslConnector>,
 }
@@ -87,8 +87,10 @@ impl NativeHttp1UpstreamTls {
             verify_hostname: proxy.upstream_verify_hostname,
             alternative_cn: proxy.upstream_alternative_cn.as_deref().map(Arc::from),
             #[cfg(feature = "tls-rustls-backend")]
-            rustls: build_rustls_connector(proxy)
-                .map_err(|_| NativeHttp1ProxyConfigError::UpstreamTlsPolicy)?,
+            rustls: Arc::new(
+                build_rustls_connector(proxy)
+                    .map_err(|_| NativeHttp1ProxyConfigError::UpstreamTlsPolicy)?,
+            ),
             #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
             openssl: Arc::new(
                 build_openssl_connector(proxy)
@@ -174,6 +176,12 @@ impl NativeHttp1UpstreamTls {
         })?;
 
         if sni.is_empty() {
+            if self.verify_cert {
+                return Err(NativeHttp1Error::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "verified upstream TLS needs a server name",
+                )));
+            }
             config.set_use_server_name_indication(false);
             config.set_verify(SslVerifyMode::NONE);
         } else if self.verify_cert {
@@ -257,6 +265,14 @@ impl std::fmt::Debug for NativeHttp1UpstreamTls {
 
 impl PartialEq for NativeHttp1UpstreamTls {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "tls-rustls-backend")]
+        if !Arc::ptr_eq(&self.rustls, &other.rustls) {
+            return false;
+        }
+        #[cfg(all(not(feature = "tls-rustls-backend"), feature = "tls-openssl-backend"))]
+        if !Arc::ptr_eq(&self.openssl, &other.openssl) {
+            return false;
+        }
         self.sni == other.sni
             && self.verify_cert == other.verify_cert
             && self.verify_hostname == other.verify_hostname

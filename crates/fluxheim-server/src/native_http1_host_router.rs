@@ -388,15 +388,23 @@ impl NativeHttp1HostRouter {
         &self,
         host: Option<&str>,
     ) -> Result<&NativeHttp1RouteProxy, NativeHostRouteError> {
+        self.select_host(host, self.strict)
+    }
+
+    fn select_host(
+        &self,
+        host: Option<&str>,
+        strict: bool,
+    ) -> Result<&NativeHttp1RouteProxy, NativeHostRouteError> {
         let Some(host) = host else {
-            return if self.strict {
+            return if strict {
                 Err(NativeHostRouteError::Missing)
             } else {
                 Ok(&self.default_proxy)
             };
         };
         let Some(host) = normalize_host(host) else {
-            return if self.strict {
+            return if strict {
                 Err(NativeHostRouteError::Invalid)
             } else {
                 Ok(&self.default_proxy)
@@ -413,7 +421,7 @@ impl NativeHttp1HostRouter {
         {
             return Ok(proxy);
         }
-        if self.strict {
+        if strict {
             Err(NativeHostRouteError::Unknown)
         } else {
             Ok(&self.default_proxy)
@@ -424,7 +432,9 @@ impl NativeHttp1HostRouter {
         &self,
         request: &NativeHttp1Request,
     ) -> Result<&NativeHttp1RouteProxy, NativeHostRouteError> {
-        self.select(request_host(request))
+        // Never use a fallback authority to construct an absolute redirect.
+        let redirect = !request.downstream_tls && self.default_proxy.https_redirect.enabled;
+        self.select_host(request_host(request), self.strict || redirect)
     }
 }
 

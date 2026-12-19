@@ -443,6 +443,25 @@ fn native_php_response_plan_strips_owned_and_hidden_headers() {
 }
 
 #[test]
+fn php_rejects_interim_status_and_never_advertises_discarded_body() {
+    let php = fluxheim_config::PhpConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    for status in [103, 204, 205, 304] {
+        let wire = format!("Status: {status} test\r\nContent-Type: text/plain\r\n\r\nignored");
+        let plan = native_php_response_plan(wire.as_bytes(), &php, "GET");
+        if status == 103 {
+            assert!(plan.is_err());
+            continue;
+        }
+        let response = plan.unwrap().response;
+        assert!(response.body().is_empty());
+        assert_eq!(response.content_length(), None);
+    }
+}
+
+#[test]
 fn native_php_response_plan_keeps_head_length_without_body() {
     let plan = native_php_response_plan(
         b"Content-Type: text/plain\r\n\r\nhello",

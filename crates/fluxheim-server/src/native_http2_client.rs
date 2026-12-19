@@ -1,10 +1,10 @@
+use crate::native_http1::ResponseBuffer;
 use bytes::Bytes;
 use h2::client::SendRequest;
 use http::{HeaderMap, Method, StatusCode, Uri};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{AbortHandle, JoinHandle};
-use zeroize::Zeroizing;
 
 use crate::native_http2_stack::{send_data_bounded, validate_response_headers};
 use crate::{DownstreamHttp2Policy, NativeHttp1RequestBody, NativeHttp2StackError};
@@ -87,30 +87,33 @@ impl NativeHttp2UpstreamRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeHttp2UpstreamResponse {
+    pub(crate) retention: Option<crate::response_retention::NativeResponseRetention>,
     pub(crate) upstream_header_latency: Option<Duration>,
     status: StatusCode,
     headers: HeaderMap,
-    body: Zeroizing<Vec<u8>>,
+    body: ResponseBuffer,
     trailers: Option<HeaderMap>,
 }
 
 impl NativeHttp2UpstreamResponse {
     pub(crate) fn streamed_head(status: StatusCode, headers: HeaderMap, latency: Duration) -> Self {
         Self {
+            retention: None,
             upstream_header_latency: Some(latency),
             status,
             headers,
-            body: Zeroizing::new(Vec::new()),
+            body: ResponseBuffer::default(),
             trailers: None,
         }
     }
     #[cfg(test)]
     pub(crate) fn for_test(status: StatusCode, headers: HeaderMap, body: impl AsRef<[u8]>) -> Self {
         Self {
+            retention: None,
             upstream_header_latency: None,
             status,
             headers,
-            body: Zeroizing::new(body.as_ref().to_vec()),
+            body: ResponseBuffer(body.as_ref().to_vec()),
             trailers: None,
         }
     }
@@ -125,6 +128,10 @@ impl NativeHttp2UpstreamResponse {
 
     pub fn body(&self) -> &[u8] {
         &self.body
+    }
+
+    pub(crate) fn take_body(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.body.0)
     }
 
     pub const fn trailers(&self) -> Option<&HeaderMap> {
@@ -414,9 +421,10 @@ async fn validate_inbound_response(
     let headers = response.headers().clone();
     validate_response_header_count(&headers, policy)?;
     validate_response_headers(&headers)?;
+    let mut budget = crate::response_retention::UpstreamBudget::new();
     let (body, trailers) = tokio::time::timeout(
         policy.response_body_timeout(),
-        drain_response_body(response.into_body(), policy.max_body_bytes()),
+        drain_response_body(&mut budget, response.into_body(), policy.max_body_bytes()),
     )
     .await
     .map_err(|_| NativeHttp2StackError::BodyReadTimeout)??;
@@ -425,6 +433,7 @@ async fn validate_inbound_response(
         validate_response_headers(trailers)?;
     }
     Ok(NativeHttp2UpstreamResponse {
+        retention: budget.finish(),
         upstream_header_latency: None,
         status,
         headers,
@@ -448,11 +457,12 @@ pub(crate) fn validate_response_header_count(
 }
 
 async fn drain_response_body(
+    budget: &mut crate::response_retention::UpstreamBudget,
     mut body: h2::RecvStream,
     max_body_bytes: usize,
-) -> Result<(Zeroizing<Vec<u8>>, Option<HeaderMap>), NativeHttp2StackError> {
+) -> Result<(ResponseBuffer, Option<HeaderMap>), NativeHttp2StackError> {
     let mut total = 0usize;
-    let mut buffered = Zeroizing::new(Vec::with_capacity(max_body_bytes.min(64 * 1024)));
+    let mut buffered = ResponseBuffer::default();
     while let Some(chunk) = body.data().await {
         let chunk = chunk.map_err(NativeHttp2StackError::BodyData)?;
         let chunk_len = chunk.len();
@@ -462,7 +472,16 @@ async fn drain_response_body(
             .ok_or(NativeHttp2StackError::BodyTooLarge {
                 limit: max_body_bytes,
             })?;
-        buffered.extend_from_slice(&chunk);
+        budget
+            .charge(total)
+            .map_err(|_| NativeHttp2StackError::BodyTooLarge {
+                limit: max_body_bytes,
+            })?;
+        fluxheim_protocol::extend_sensitive_buffer(&mut buffered.0, &chunk).map_err(|_| {
+            NativeHttp2StackError::BodyTooLarge {
+                limit: max_body_bytes,
+            }
+        })?;
         drop(chunk);
         body.flow_control()
             .release_capacity(chunk_len)

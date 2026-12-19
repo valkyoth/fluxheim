@@ -5,6 +5,11 @@
 listen = ["127.0.0.1:8080"]
 default_vhost = "cache-peer.example.test"
 
+[server.process]
+pid_file = "fluxheim.pid"
+upgrade_sock = "upgrade.sock"
+certificate_reload_sock = "reload.sock"
+
 [logging]
 level = "info"
 format = "json"
@@ -48,6 +53,7 @@ wait_timeout_secs = 30
 
 [vhosts.cache.peer_fill]
 enabled = true
+shared_secret_file = "secrets/peer-fill"
 connect_timeout_secs = 2
 read_timeout_secs = 10
 max_object_bytes = "32MiB"

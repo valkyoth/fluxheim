@@ -1,7 +1,7 @@
 use super::{
-    NativeBlockingWorkClass, NativeHttp1Request, NativeHttp1Response, NativeHttp1StaticWeb,
-    NativeStaticFile, acquire_static_response_retention, static_response_capacity_unavailable,
-    try_acquire_request_blocking_work, with_static_conditions,
+    NativeHttp1Request, NativeHttp1Response, NativeHttp1StaticWeb, NativeStaticFile,
+    acquire_static_response_retention, acquire_static_work, static_response_capacity_unavailable,
+    with_static_conditions,
 };
 
 impl NativeHttp1StaticWeb {
@@ -12,7 +12,7 @@ impl NativeHttp1StaticWeb {
         path: String,
         limit: u64,
     ) -> Option<NativeHttp1Response> {
-        let Ok(permit) = try_acquire_request_blocking_work(NativeBlockingWorkClass::Static) else {
+        let Ok(permit) = acquire_static_work().await else {
             return Some(static_response_capacity_unavailable());
         };
         let web = self.clone();
@@ -37,9 +37,7 @@ impl NativeHttp1StaticWeb {
         let Ok(retention) = acquire_static_response_retention(bytes).await else {
             return Some(static_response_capacity_unavailable());
         };
-        let Ok(blocking_permit) =
-            try_acquire_request_blocking_work(NativeBlockingWorkClass::Static)
-        else {
+        let Ok(blocking_permit) = acquire_static_work().await else {
             return Some(static_response_capacity_unavailable());
         };
         let web = self.clone();

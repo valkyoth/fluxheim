@@ -460,6 +460,73 @@ async fn native_http1_sanitizes_response_reason_phrase() {
 }
 
 #[tokio::test]
+async fn handler_timeout_ends_keepalive_and_redacts_request() {
+    let (mut client, stream) = tokio::io::duplex(8192);
+    let policy = DownstreamHttp1Policy::default().with_handler_timeout(Duration::from_millis(20));
+    let server = tokio::spawn(serve_native_http1_connection(
+        stream,
+        None,
+        policy,
+        Arc::new(|request: NativeHttp1Request| async move {
+            assert!(!format!("{request:?}").contains("canary"));
+            std::future::pending::<NativeHttp1Response>().await
+        }),
+    ));
+    client
+        .write_all(b"GET /?canary HTTP/1.1\r\nHost: local.test\r\nCookie: canary\r\n\r\n")
+        .await
+        .unwrap();
+    let mut wire = String::new();
+    tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut wire))
+        .await
+        .unwrap()
+        .unwrap();
+    server.await.unwrap().unwrap();
+    assert!(wire.starts_with("HTTP/1.1 504 "));
+    assert!(wire.contains("Connection: close"));
+}
+
+#[tokio::test]
+async fn final_writer_owns_framing_and_suppresses_forbidden_bodies() {
+    for status in [103, 204, 205, 304, 200] {
+        let addr = spawn_server(move |_| {
+            let mut response = NativeHttp1Response::new(status, "test", b"canary");
+            for name in [
+                "tRaNsFeR-EnCoDiNg",
+                "TE",
+                "Trailer",
+                "Upgrade",
+                "Keep-Alive",
+                "Proxy-Connection",
+                "Content-Length",
+                "Connection",
+            ] {
+                response.push_header(name, "private-field");
+            }
+            assert!(!format!("{response:?}").contains("private-field"));
+            response
+        })
+        .await;
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        assert!(!wire.contains("private-field"));
+        assert_eq!(
+            wire.split_once("\r\n\r\n").unwrap().1,
+            if status == 200 { "canary" } else { "" }
+        );
+        assert_eq!(
+            wire.contains("Content-Length:"),
+            matches!(status, 200 | 205)
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_http1_can_advertise_explicit_response_length() {
     let addr = spawn_server(|_| {
         NativeHttp1Response::new(304, "Not Modified", Vec::new()).with_content_length(123)

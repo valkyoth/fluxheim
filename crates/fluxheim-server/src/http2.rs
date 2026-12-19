@@ -2,6 +2,9 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DownstreamHttp2Policy {
+    handshake_timeout: Duration,
+    idle_timeout: Duration,
+    max_connection_age: Duration,
     max_header_list_size: u32,
     max_header_count: usize,
     max_uri_bytes: usize,
@@ -20,6 +23,9 @@ pub struct DownstreamHttp2Policy {
 impl Default for DownstreamHttp2Policy {
     fn default() -> Self {
         Self {
+            handshake_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(60),
+            max_connection_age: Duration::from_secs(3600),
             max_header_list_size: 64 * 1024,
             max_header_count: 100,
             max_uri_bytes: 8 * 1024,
@@ -38,6 +44,28 @@ impl Default for DownstreamHttp2Policy {
 }
 
 impl DownstreamHttp2Policy {
+    pub const fn with_connection_timeouts(
+        mut self,
+        handshake: Duration,
+        idle: Duration,
+        age: Duration,
+    ) -> Self {
+        self.handshake_timeout = handshake;
+        self.idle_timeout = idle;
+        self.max_connection_age = age;
+        self
+    }
+
+    pub const fn handshake_timeout(self) -> Duration {
+        self.handshake_timeout
+    }
+    pub const fn idle_timeout(self) -> Duration {
+        self.idle_timeout
+    }
+    pub const fn max_connection_age(self) -> Duration {
+        self.max_connection_age
+    }
+
     pub fn from_server_limits(limits: fluxheim_config::ServerLimitsConfig) -> Self {
         Self {
             max_header_list_size: limits

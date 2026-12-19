@@ -214,7 +214,9 @@ impl Eq for NativeWasmHooks {}
 
 impl PartialEq for NativeWasmHook {
     fn eq(&self, other: &Self) -> bool {
-        self.plugin.name == other.plugin.name && self.phase == other.phase
+        Arc::ptr_eq(&self.plugin, &other.plugin)
+            && self.phase == other.phase
+            && self.attachment_order == other.attachment_order
     }
 }
 

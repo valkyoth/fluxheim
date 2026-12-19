@@ -10,6 +10,74 @@ const STATIC_RESPONSE_BUDGET_UNIT_BYTES: usize = 64 * 1024;
 const MAX_BUFFERED_STATIC_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const STATIC_RESPONSE_ADMISSION_WAIT: Duration = Duration::from_millis(250);
 
+static UPSTREAM_KIB: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+pub(crate) struct UpstreamBudget {
+    pool: Arc<Semaphore>,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl UpstreamBudget {
+    pub(crate) fn new() -> Self {
+        Self {
+            pool: UPSTREAM_KIB
+                .get_or_init(|| Arc::new(Semaphore::new(512 * 1024)))
+                .clone(),
+            permit: None,
+        }
+    }
+
+    pub(crate) fn charge(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), fluxheim_protocol::Http1ParseError> {
+        let held = self
+            .permit
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits);
+        let additional = bytes.div_ceil(1024).saturating_sub(held);
+        if additional == 0 {
+            return Ok(());
+        }
+        let count = u32::try_from(additional)
+            .map_err(|_| fluxheim_protocol::Http1ParseError::BodyTooLarge)?;
+        let extra = self
+            .pool
+            .clone()
+            .try_acquire_many_owned(count)
+            .map_err(|_| fluxheim_protocol::Http1ParseError::BodyTooLarge)?;
+        match &mut self.permit {
+            Some(permit) => permit.merge(extra),
+            None => self.permit = Some(extra),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Option<NativeResponseRetention> {
+        self.permit.map(Into::into)
+    }
+}
+
+#[test]
+fn upstream_budget_charges_incrementally_and_retains_until_last_copy() {
+    let pool = Arc::new(Semaphore::new(2));
+    let mut budget = UpstreamBudget {
+        pool: pool.clone(),
+        permit: None,
+    };
+    budget.charge(1).unwrap();
+    budget.charge(1024).unwrap();
+    assert_eq!(pool.available_permits(), 1);
+    budget.charge(1025).unwrap();
+    assert!(budget.charge(2049).is_err());
+    let first = budget.finish().unwrap();
+    let last = first.clone();
+    drop(first);
+    assert_eq!(pool.available_permits(), 0);
+    drop(last);
+    assert_eq!(pool.available_permits(), 2);
+}
+
 static STATIC_RESPONSE_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 #[derive(Clone)]

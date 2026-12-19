@@ -71,7 +71,7 @@ fn disk_selectors_complete_bounded_passes_and_preserve_other_objects_on_restart(
     for backend in [CacheDiskBackend::Filesystem, CacheDiskBackend::StorageBin] {
         for encrypted in [false, true] {
             for selector in 0..4 {
-                let directory = tempfile::tempdir().unwrap();
+                let directory = crate::native_http1_cache::private_test_root();
                 let mut config = storage_bin_config(&directory.path().join("cache"));
                 config.disk.backend = backend;
                 if encrypted {

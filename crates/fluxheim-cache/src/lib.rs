@@ -93,7 +93,7 @@ pub use object::{
 };
 pub use plan::{CacheStoragePlan, DiskTierPlan, MemoryTierPlan};
 pub use preview_request::NativeCachePreviewRequest;
-pub use purge_index::{CachePurgeIndex, CachePurgeIndexEntry};
+pub use purge_index::{CachePurgeIndex, CachePurgeIndexEntry, PurgeReservation};
 pub use request::{
     CacheClientRange, CacheContentRange, CacheKey, CacheRangeRequest, CacheRequest,
     CacheSliceBounds, CacheSliceRangeRequest, FluxCacheKeyParts, StaticCacheRequest,

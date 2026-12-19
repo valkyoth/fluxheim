@@ -133,11 +133,14 @@ pub(super) const fn upstream_h2_scheme(upstream_tls: bool) -> &'static str {
 }
 
 pub(super) fn native_http2_response_to_http1(
-    response: NativeHttp2UpstreamResponse,
+    mut response: NativeHttp2UpstreamResponse,
 ) -> Result<NativeHttp1Response, NativeHttp1Error> {
     let status = response.status();
     let reason = status.canonical_reason().unwrap_or("");
-    let mut native = NativeHttp1Response::new(status.as_u16(), reason, response.body().to_vec());
+    let mut native = NativeHttp1Response::new(status.as_u16(), reason, response.take_body());
+    if let Some(retention) = response.retention.clone() {
+        native = native.with_retention(retention);
+    }
     if let Some(latency) = response.upstream_header_latency {
         native.set_upstream_header_latency(latency);
     }

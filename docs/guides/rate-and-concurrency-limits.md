@@ -226,6 +226,12 @@ status = 503
 
 ## Scope, Ordering and Rejections
 
+Before HTTP routing, each native TCP listener defaults to 1,024 connections
+total and 128 per direct IPv4 address or IPv6 /64. A reverse proxy or NAT
+shares that allowance across its clients, even with PROXY protocol or trusted
+forwarding headers. This limit is independent of route limits. Embedders can
+set it with `DownstreamHttp1Policy::with_max_connections_per_client`.
+
 HTTP requests and WebSocket upgrades check access first, then acquire vhost concurrency,
 check/wait for vhost rate, acquire route concurrency and check/wait for route
 rate before executing the selected action. Both vhost and route limits apply;

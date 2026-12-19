@@ -54,7 +54,7 @@ fn acknowledged_purge_child() {
 #[test]
 fn acknowledged_purge_survives_exit_without_destructors() {
     for mode in ["plain", "encrypted", "batch"] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::native_http1_cache::private_test_root();
         let mut config = storage_bin_config(&root.path().join("cache"));
         if mode == "encrypted" {
             super::store_admission::configure_encryption(&mut config, root.path());

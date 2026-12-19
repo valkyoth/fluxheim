@@ -3,7 +3,7 @@ use crate::native_http1_proxy::NativeHttp1Proxy;
 use crate::native_http1_proxy_metrics::record_native_proxy_outcome;
 use crate::native_http1_proxy_peer_fill::native_request_is_peer_fill;
 use crate::native_http1_proxy_peer_fill_auth::{
-    native_peer_fill_request_signature_matches, native_peer_fill_sign_response,
+    admit_peer_request, native_peer_fill_sign_response,
 };
 #[cfg(any(
     feature = "compression-brotli",
@@ -122,8 +122,8 @@ impl NativeHttp1Proxy {
             return true;
         }
         let Some(auth) = cache.peer_fill_auth.as_deref() else {
-            return false;
+            return true;
         };
-        !native_peer_fill_request_signature_matches(auth, request)
+        !admit_peer_request(auth, request)
     }
 }
