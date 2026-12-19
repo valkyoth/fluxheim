@@ -32,6 +32,26 @@ use super::{
 };
 use crate::{DownstreamHttp1Policy, ProxyProtocolPolicy};
 
+pub(super) fn admit_connection(
+    capacity: &Capacity,
+    peer: std::net::SocketAddr,
+    policy: &ProxyProtocolPolicy,
+    protocol: &'static str,
+) -> Option<crate::client_capacity::Slot> {
+    match capacity.admit_socket(peer.ip(), policy) {
+        Ok(permit) => Some(permit),
+        Err(reason) => {
+            use fluxheim_observability::operational::metrics::{Measurement, record};
+            record(Measurement::ConnectionRejected);
+            log::warn!(
+                target: "fluxheim::native_http1",
+                "{protocol} connection rejected: {reason}; peer={peer}"
+            );
+            None
+        }
+    }
+}
+
 pub async fn serve_native_http1_listener<H, F>(
     listener: TcpListener,
     policy: DownstreamHttp1Policy,
@@ -56,14 +76,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = capacity.acquire(Some(peer_addr.ip())) else {
-                    fluxheim_observability::operational::metrics::record(
-                        fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
-                    );
-                    log::warn!(
-                        target: "fluxheim::native_http1",
-                        "HTTP/1 connection rejected: listener at capacity; peer={peer_addr}; limit={}",
-                        policy.max_connections());
+                let Some(permit) = admit_connection(&capacity, peer_addr, &ProxyProtocolPolicy::Off, "HTTP/1") else {
                     continue;
                 };
                 let handler = handler.clone();
@@ -108,14 +121,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(permit) = capacity.admit_socket(peer_addr.ip(), &proxy_protocol) else {
-                    fluxheim_observability::operational::metrics::record(
-                        fluxheim_observability::operational::metrics::Measurement::ConnectionRejected,
-                    );
-                    log::warn!(
-                        target: "fluxheim::native_http1",
-                        "HTTP/1 connection rejected: listener at capacity; peer={peer_addr}; limit={}",
-                        policy.max_connections());
+                let Some(permit) = admit_connection(&capacity, peer_addr, &proxy_protocol, "HTTP/1") else {
                     continue;
                 };
                 let handler = handler.clone();

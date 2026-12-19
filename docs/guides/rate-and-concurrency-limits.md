@@ -249,11 +249,18 @@ socket budget (1 to 1,024). It requires a nonempty `server.trusted_proxies`
 list and `server.proxy_protocol = "off"`. Omit it to keep the ordinary
 per-client limit for every peer. Changes require a process restart or upgrade.
 
-Fluxheim checks the direct peer against the trust list before counting
-connections by IPv4 address or IPv6 /64. Trusted and direct peers have
-separate counters even within the same /64. Each HTTP or HTTPS listener
-still has a total limit of 1,024. The proxy allowance is a ceiling, not
-reserved capacity or a fairness guarantee for visitors behind the proxy.
+With that setting, each trusted balancer gets a separate counter keyed by
+its direct socket IP. Two trusted IPv6 addresses in one /64 get independent
+allowances. An IPv4 address and its IPv4-mapped IPv6 form count as one.
+Ordinary IPv6 clients still share their /64 limit. All counters draw from
+the same 1,024 sockets per listener. Leave headroom for other traffic:
+one proxy with a limit of 1,024 can fill the listener. The proxy allowance
+does not guarantee fairness among visitors behind that proxy.
+
+Socket admission warnings identify the limit reached: `scope=listener` for
+the total, `scope=client` for ordinary peers, `scope=trusted-proxy` for the
+header-only allowance, or `scope=pending-proxy-preamble` while waiting for
+PROXY protocol metadata. The accompanying `limit` is the cap for that scope.
 
 Restrict `server.trusted_proxies` to the actual balancers, have them replace
 untrusted forwarding headers, and apply a vhost or route rate limit to

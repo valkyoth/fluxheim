@@ -72,12 +72,7 @@ where
             () = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 let Some((mut stream, peer_addr)) = accepted_or_retry(accepted).await? else { continue; };
-                let Some(mut permit) = capacity.admit_socket(peer_addr.ip(), &proxy_protocol) else {
-                    record(Measurement::ConnectionRejected);
-                    log::warn!(
-                        target: "fluxheim::native_http1",
-                        "HTTPS connection rejected: listener at capacity; peer={peer_addr}; limit={}",
-                        http1_policy.max_connections());
+                let Some(mut permit) = super::listener::admit_connection(&capacity, peer_addr, &proxy_protocol, "HTTPS") else {
                     continue;
                 };
                 let acceptor = acceptor.clone();

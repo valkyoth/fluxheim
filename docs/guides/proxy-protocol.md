@@ -60,9 +60,11 @@ max_connections_per_trusted_proxy = 512
 
 Only the **direct TCP peer** can qualify for the second limit. HTTP headers
 arrive too late to change socket admission. The example allows 512 concurrent
-sockets from the balancer, not 512 per visitor. All sockets still count against
-the listener total. Without the second setting the balancer shares the normal
-per-client allowance across its visitors and Fluxheim warns at startup.
+sockets from the balancer, not 512 per visitor. List only the actual balancer
+addresses: every trusted IP gets its own allowance, even within one IPv6 /64.
+All sockets still count against the listener total of 1,024. Without the
+second setting the balancer shares the normal per-client allowance across
+its visitors and Fluxheim warns at startup.
 
 Use the [PROXY v2 example above](#https-behind-a-load-balancer) or `"v1"` for
 connection accounting by original client. Remove

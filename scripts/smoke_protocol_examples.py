@@ -4,8 +4,10 @@
 import argparse
 from contextlib import contextmanager
 import http.client
+import os
 from pathlib import Path
 import queue
+import select
 import socket
 import socketserver
 import ssl
@@ -98,7 +100,7 @@ def origin_fixture(kind):
 
 
 @contextmanager
-def gateway(root, source, origin):
+def gateway(root, source, origin, *, expected_warning=None):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -108,7 +110,9 @@ def gateway(root, source, origin):
     subprocess.run(command + ["--validate-config"], check=True, timeout=20,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
+        environment = None if expected_warning is None else {**os.environ, "RUST_LOG": "warn"}
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=log, env=environment)
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -134,6 +138,32 @@ def gateway(root, source, origin):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+        if expected_warning is not None:
+            log.seek(0)
+            assert expected_warning in log.read(16384), expected_warning
+
+
+def check_socket_limit_warnings(root):
+    source = (EXAMPLES / "websocket.toml").read_text()
+    source += '\n[logging]\nlevel = "warn"\n[server.limits]\nmax_connections_per_client = 1\n'
+    trusted = replace_once(source, "trusted_proxies = []", 'trusted_proxies = ["127.0.0.1"]')
+    trusted += "max_connections_per_trusted_proxy = 2\n"
+    for config, limit, expected in [
+        (source, 1, b"scope=client; limit=1;"),
+        (trusted, 2, b"scope=trusted-proxy; limit=2;"),
+    ]:
+        with gateway(root, config, 9001, expected_warning=expected) as port:
+            sockets = []
+            try:
+                for _ in range(limit + 1):
+                    sockets.append(socket.create_connection(("127.0.0.1", port), timeout=3))
+                # The readiness probe might still occupy a slot. Any rejected
+                # socket suffices; the log identifies which cap was reached.
+                readable, _, _ = select.select(sockets, [], [], 3)
+                assert readable, "expected a socket refusal"
+            finally:
+                for stream in sockets:
+                    stream.close()
 
 
 def websocket_request(path):
@@ -149,6 +179,7 @@ def main():
     parent = subprocess.check_output(["sh", str(ROOT / "scripts/secure-smoke-tmp-root.sh")], text=True, timeout=10).strip()
     with tempfile.TemporaryDirectory(prefix="protocol-guides-", dir=parent) as directory:
         root = Path(directory)
+        check_socket_limit_warnings(root)
         with origin_fixture("websocket") as (origin, events), gateway(root, (EXAMPLES / "websocket.toml").read_text(), origin) as port:
             with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
                 stream.sendall(websocket_request("/socket/echo"))
