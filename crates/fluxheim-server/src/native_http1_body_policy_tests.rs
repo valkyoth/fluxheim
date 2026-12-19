@@ -358,8 +358,9 @@ async fn check_connection_budget(total: usize, per_client: usize) {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
 
+    // Forwarded request identity cannot change the socket admission budget.
     stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET / HTTP/1.1\r\nHost: local.test\r\nX-Forwarded-For: 192.0.2.1\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
     let mut buffer = [0u8; 1];

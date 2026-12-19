@@ -7,7 +7,7 @@ use crate::native_http1_cache::{
 use crate::native_http1_proxy::NativeHttp1Proxy;
 use crate::native_http1_proxy_cache_fill::{NativeCacheFillGate, NativeCacheFillWaitBudget};
 use crate::native_http1_proxy_cache_headers::{
-    cached_proxy_headers, native_response_cache_tags, native_vary_cache_key,
+    cached_proxy_headers, native_response_cache_tags, native_vary_cache_key, unkeyed_request_input,
 };
 use crate::native_http1_proxy_cache_policy::native_cache_expiry_times;
 use crate::native_http1_proxy_cache_slice::{
@@ -39,7 +39,7 @@ impl NativeProxyMemoryCache {
     ) -> Result<Option<NativeCacheSliceResponse>, &'static str> {
         if !self.config.range.enabled
             || !self.config.range.slice.enabled
-            || crate::native_http1_proxy_cache_headers::unkeyed_request_input(request).is_some()
+            || unkeyed_request_input(request).is_some()
             || self
                 .config
                 .hide_response_headers
@@ -235,7 +235,8 @@ impl NativeProxyMemoryCache {
         bounds: CacheSliceBounds,
         response: &NativeHttp1Response,
     ) -> Option<NativeCacheSliceObject> {
-        if response.trailers.is_some()
+        if unkeyed_request_input(request).is_some()
+            || response.trailers.is_some()
             || response.status() == 416
             || self
                 .config

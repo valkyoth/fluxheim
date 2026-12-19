@@ -238,6 +238,13 @@ Requests with a body, trailers, a client certificate or a method override
 shared proxy lookup and storage, including slices. These inputs are absent
 from the shared key. Ordinary HTTPS without a client certificate is unaffected.
 
+The shared proxy cache also bypasses lookup and storage if any forwarded
+request field **name** contains an underscore. This includes range slices.
+For example, with [legacy headers enabled](request-headers.md), `X_Lang`
+can reach the application, but its response is not shared: an origin may
+treat it as `X-Lang` while HTTP `Vary` distinguishes those names. Underscores
+in field values do not cause this bypass.
+
 **Upgrading:** Before serving traffic, purge all legacy shared proxy cache
 entries or rotate `key_namespace` and retire the old namespace. Do this even
 if you do not expect your origin to use these inputs: older entries do not

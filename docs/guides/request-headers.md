@@ -28,6 +28,10 @@ When removing or replacing protected fields, Fluxheim treats hyphens and
 underscores as equivalent. For example, if the authorizer owns `X-Org-ID`,
 the client cannot supply `X_Org-ID` in its place.
 
+Requests that retain an underscore in a field name bypass the
+[shared proxy cache](cache.md), even for a field such as `api_key` that
+is not listed in `Vary`. Use hyphenated field names for cacheable requests.
+
 Keep the default if an application or intermediary conflates these names.
 List any custom identity fields in `additional_identity_headers` and prefer
 hyphenated names. The built-in PHP handler retains its own field restrictions.

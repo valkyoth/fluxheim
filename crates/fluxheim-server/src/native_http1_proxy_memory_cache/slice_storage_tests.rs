@@ -125,6 +125,29 @@ fn bounds() -> CacheSliceBounds {
 }
 
 #[tokio::test]
+async fn underscore_headers_cannot_publish_shared_slices() {
+    let root = crate::native_http1_cache::private_test_root();
+    let config = config(root.path(), CacheDiskBackend::Filesystem, true, false);
+    let cache = open_slice_cache(&config, &root.path().display().to_string());
+    let mut req = request("en");
+    req.headers.push(("Accept_Language".into(), "sv".into()));
+    let (primary, key) = keys(&cache, &req);
+    let slice = response(b"abcd", "bytes 0-3/8", "\"v1\"");
+    assert!(
+        cache
+            .store_origin_slice(&primary, &key, &req, bounds(), &slice)
+            .await
+            .is_none()
+    );
+    assert!(
+        lock_native_memory_cache(&cache.state, "test")
+            .objects
+            .is_empty()
+    );
+    assert_eq!(cache.disk.as_ref().unwrap().stats().entries, 0);
+}
+
+#[tokio::test]
 async fn rejected_cookie_and_index_admission_leave_neither_variants_nor_slices() {
     let root = crate::native_http1_cache::private_test_root();
     let config = config(root.path(), CacheDiskBackend::Filesystem, true, false);

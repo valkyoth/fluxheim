@@ -20,6 +20,11 @@ pub(crate) fn unkeyed_request_input(request: &NativeHttp1Request) -> Option<&'st
     if request.body.has_payload() || !request.trailers.is_empty() {
         return Some("request-body");
     }
+    // An origin may treat underscores as hyphens even though Vary and
+    // cache policy use the exact HTTP field name. No shared key is safe.
+    if request.headers.iter().any(|(name, _)| name.contains('_')) {
+        return Some("underscore-header");
+    }
     if request.tls_identity.as_ref().is_some_and(|tls| {
         tls.cert_sha256.is_some() || tls.serial_number.is_some() || tls.organization.is_some()
     }) {

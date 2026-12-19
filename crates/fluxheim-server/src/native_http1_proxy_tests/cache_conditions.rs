@@ -110,6 +110,22 @@ async fn shared_cache_declines_unkeyed_inputs_on_lookup_and_store() {
     method
         .headers
         .push(("X-Http-Method-Override".into(), "PUT".into()));
+    for (name, value) in [
+        ("X_HTTP_Method_Override", "GET"),
+        ("X_Lang", "sv"),
+        ("api_key", ""),
+    ] {
+        let mut legacy = ordinary.metadata_snapshot();
+        legacy.headers.push((name.into(), value.into()));
+        assert!(matches!(
+            cache.lookup_with_key_components(&legacy, &[]).await,
+            NativeProxyCacheLookup::Bypass("underscore-header")
+        ));
+        assert_eq!(
+            cache.store(&key, &legacy, &response).await,
+            Err("underscore-header")
+        );
+    }
     for request in [body.metadata_snapshot(), body, trailers, identity, method] {
         assert!(matches!(
             cache.lookup_with_key_components(&request, &[]).await,
@@ -121,6 +137,72 @@ async fn shared_cache_declines_unkeyed_inputs_on_lookup_and_store() {
         cache.lookup_with_key_components(&ordinary, &[]).await,
         NativeProxyCacheLookup::Hit { .. }
     ));
+}
+
+#[tokio::test]
+async fn underscore_headers_bypass_cold_and_warm_proxy_cache() {
+    for balanced in [false, true] {
+        if balanced && !cfg!(feature = "load-balancer") {
+            continue;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = cached_proxy(listener.local_addr().unwrap(), balanced);
+        let policy =
+            DownstreamHttp1Policy::from_server_limits(fluxheim_config::ServerLimitsConfig {
+                allow_underscore_headers: true,
+                ..Default::default()
+            });
+        let address = proxy_listener_with_policy(proxy, policy).await;
+        let server = tokio::spawn(async move {
+            for expected in [
+                Some("x_lang: sv"),
+                None,
+                Some("x_http_method_override: get"),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let head = crate::native_http1_test_utils::read_request_head(&mut stream).await;
+                let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+                let response = if let Some(field) = expected {
+                    assert!(head.lines().any(|line| line == field));
+                    UPDATED
+                } else {
+                    assert!(!head.contains("x_lang:"));
+                    FULL
+                };
+                let response = response.replace("ETag:", "Vary: X-Lang\r\nETag:");
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let fetch = |fields: &'static str| async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(format!("GET /asset.png HTTP/1.1\r\nHost: proxy.test\r\n{fields}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            assert!(fetch("X_Lang: sv\r\n").await.ends_with("two"));
+            assert!(fetch("").await.ends_with("one"));
+            assert!(
+                fetch("X_HTTP_Method_Override: GET\r\n")
+                    .await
+                    .ends_with("two")
+            );
+            server.await.unwrap();
+            assert!(
+                fetch("X_Lang: sv\r\nCache-Control: only-if-cached\r\n")
+                    .await
+                    .starts_with("HTTP/1.1 504 ")
+            );
+            assert!(
+                fetch("Cache-Control: only-if-cached\r\n")
+                    .await
+                    .ends_with("one")
+            );
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
