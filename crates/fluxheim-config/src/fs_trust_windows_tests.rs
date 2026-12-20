@@ -260,12 +260,14 @@ fn private_directory_tree_uses_protected_acl_creation() {
         SecurityInformation::Dacl,
     )
     .unwrap();
-    assert_eq!(
-        acl.as_sddl()
-            .unwrap()
-            .to_string_lossy()
-            .matches("(A;ID;FA;;;")
-            .count(),
-        3
-    );
+    let dacl = acl.dacl().unwrap();
+    let system = fluxheim_windows_security::process_sid().unwrap() == "S-1-5-18";
+    assert!(dacl.len() == 3 || (system && dacl.len() == 2));
+    for index in 0..dacl.len() {
+        use windows_permissions::constants::{AccessRights, AceFlags, AceType};
+        let ace = dacl.get_ace(index).unwrap();
+        assert_eq!(ace.ace_type(), AceType::ACCESS_ALLOWED_ACE_TYPE);
+        assert_eq!(ace.flags(), AceFlags::Inherited);
+        assert_eq!(ace.mask(), AccessRights::FileAllAccess);
+    }
 }

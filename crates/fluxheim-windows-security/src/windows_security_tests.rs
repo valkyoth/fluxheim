@@ -239,17 +239,97 @@ fn assert_private_acl(path: &Path, inherited: bool) {
         windows_permissions::constants::SecurityInformation::Dacl,
     )
     .unwrap();
-    let sddl = descriptor.as_sddl().unwrap().to_string_lossy().into_owned();
-    assert_eq!(sddl.matches('(').count(), 3, "{sddl}");
     let current = private_acl::process_sid().unwrap();
-    for principal in [&*current, "SY", "BA"] {
-        let flags = if inherited { "ID" } else { "" };
-        assert!(
-            sddl.contains(&format!("(A;{flags};FA;;;{principal})")),
-            "{sddl}"
-        );
+    assert!(
+        matches_private_acl(&descriptor, &current, inherited),
+        "{descriptor:?}"
+    );
+}
+
+fn matches_private_acl(
+    descriptor: &windows_permissions::SecurityDescriptor,
+    current: &str,
+    inherited: bool,
+) -> bool {
+    use windows_permissions::constants::{AccessRights, AceFlags, AceType};
+    use windows_permissions::{LocalBox, Sid};
+
+    let Some(acl) = descriptor.dacl() else {
+        return false;
+    };
+    // SDDL can abbreviate the account name. Compare binary SIDs instead.
+    let user: LocalBox<Sid> = current.parse().unwrap();
+    let system: LocalBox<Sid> = "S-1-5-18".parse().unwrap();
+    let admins: LocalBox<Sid> = "S-1-5-32-544".parse().unwrap();
+    let mut expected = vec![system.as_ref(), admins.as_ref()];
+    // Windows may keep both identical SYSTEM grants or merge them.
+    if user.as_ref() != system.as_ref() || acl.len() != 2 {
+        expected.push(user.as_ref());
     }
-    assert_eq!(sddl.contains("D:P"), !inherited);
+    let flags = if inherited {
+        AceFlags::Inherited
+    } else {
+        AceFlags::empty()
+    };
+    for index in 0..acl.len() {
+        let ace = acl.get_ace(index).unwrap();
+        if ace.ace_type() != AceType::ACCESS_ALLOWED_ACE_TYPE
+            || ace.flags() != flags
+            || ace.mask() != AccessRights::FileAllAccess
+        {
+            return false;
+        }
+        let Some(pos) = expected.iter().position(|sid| Some(*sid) == ace.sid()) else {
+            return false;
+        };
+        expected.swap_remove(pos);
+    }
+    expected.is_empty()
+        && descriptor
+            .as_sddl()
+            .unwrap()
+            .to_string_lossy()
+            .contains("D:P")
+            != inherited
+}
+
+#[test]
+fn private_acl_matches_sids_and_only_allows_system_coalescing() {
+    let matches = |sddl: &str, user: &str, inherited| {
+        let descriptor: windows_permissions::LocalBox<windows_permissions::SecurityDescriptor> =
+            sddl.parse().unwrap();
+        matches_private_acl(&descriptor, user, inherited)
+    };
+    let system = "S-1-5-18";
+    let merged = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    assert!(matches(merged, system, false));
+    assert!(matches(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;SY)",
+        system,
+        false
+    ));
+    assert!(matches(
+        "D:(A;ID;FA;;;BA)(A;ID;FA;;;LS)(A;ID;FA;;;SY)",
+        "S-1-5-19",
+        true
+    ));
+    let admin = "S-1-5-21-1-2-3-500";
+    let grants = "D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-500)(A;;FA;;;BA)";
+    assert!(matches(grants, admin, false));
+    assert!(!matches(grants, "S-1-5-21-4-5-6-500", false));
+    assert!(!matches(merged, admin, false));
+    assert!(!matches(merged, system, true));
+    assert!(!matches(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)",
+        system,
+        false
+    ));
+    assert!(!matches("D:P(A;;FA;;;SY)(A;;FR;;;BA)", system, false));
+    assert!(!matches(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BA)",
+        system,
+        false
+    ));
 }
 
 #[test]
