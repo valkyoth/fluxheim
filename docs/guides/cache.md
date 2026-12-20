@@ -126,8 +126,13 @@ For a container, persist the directory in a correctly owned, labeled volume.
 
 On Windows, new cache objects, indexes, manifests and bins get a protected
 ACL at creation. Bins allow concurrent opens by authorized processes; temporary
-files stay exclusive until publication. Upgrades do not rewrite existing
-file ACLs. Before reusing a cache directory, check that only the service
+files stay exclusive until publication. **Run Fluxheim under a dedicated
+service account.** The ACL identifies an account, not a particular process.
+Another program running as that account can read, modify, rename or delete
+shared bins. Do not run untrusted applications or jobs under that identity.
+
+Upgrades do not rewrite existing file ACLs. Before reusing a cache directory,
+check that only the service
 identity, Local System and trusted administrators can read the files.
 Otherwise start with a fresh private directory. Keep lock files and the
 directory itself private too.

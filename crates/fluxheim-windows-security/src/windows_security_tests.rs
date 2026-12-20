@@ -18,6 +18,12 @@ fn static_open_does_not_require_parent_listing() {
     let root = parent.join("site");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("asset"), b"content").unwrap();
+    let staging = root.join("staging");
+    let published = root.join("published");
+    let link = parent.join("linked");
+    let private = parent.join("private");
+    let secret = parent.join("secret");
+    std::fs::write(&staging, b"initial").unwrap();
     let set = |sddl: &str| {
         let descriptor: windows_permissions::LocalBox<windows_permissions::SecurityDescriptor> =
             sddl.parse().unwrap();
@@ -37,12 +43,29 @@ fn static_open_does_not_require_parent_listing() {
     let listing = std::fs::read_dir(&parent);
     let inspected = inspect_absolute_path(&root);
     let opened = open_regular_file_beneath(&root, Path::new("asset"));
+    // Test both a restricted ancestor and a restricted immediate parent.
+    // Restore listing before making assertions so the fixture can be removed.
+    let renamed = rename_regular_file(&staging, &published);
+    let linked = create_hard_link_regular_file(&root.join("asset"), &link);
+    let created = create_private_directory(&private);
+    let exclusive = create_new_exclusive_regular_file_with_ancestors(&secret);
+    let replaced = replace_regular_file(&root.join("asset"), &published);
     set(&format!("D:(A;;FA;;;{user})"));
     assert_eq!(listing.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     assert!(inspected.unwrap().target_exists());
     let mut body = String::new();
     opened.unwrap().read_to_string(&mut body).unwrap();
     assert_eq!(body, "content");
+    renamed.unwrap();
+    linked.unwrap();
+    created.unwrap();
+    drop(exclusive.unwrap());
+    replaced.unwrap();
+    assert!(private.is_dir());
+    assert_private_acl(&secret, false);
+    assert_eq!(std::fs::read(&link).unwrap(), b"content");
+    assert_eq!(std::fs::read(&published).unwrap(), b"content");
+    assert!(!staging.exists());
 }
 
 #[test]

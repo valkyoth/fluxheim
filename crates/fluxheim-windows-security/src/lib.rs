@@ -11,9 +11,9 @@ use std::path::{Component, Path, PathBuf};
 use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_OPEN, FILE_OPEN_IF};
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WRITE_DAC,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, SYNCHRONIZE, WRITE_DAC,
 };
 
 mod file_mutation;
@@ -48,6 +48,8 @@ pub fn regular_file_has_single_link(file: &File) -> io::Result<bool> {
 }
 
 /// Full volume serial and 128-bit file ID, including on ReFS.
+/// Requires FileIdInfo support. FAT and exFAT are unsupported. Propagate
+/// failures as a refusal, never as evidence that the file is unchanged.
 pub fn file_identity(file: &File) -> io::Result<(u64, u128)> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo};
     let mut info = FILE_ID_INFO::default();
@@ -100,6 +102,10 @@ pub use file_mutation::{
 pub use path_handles::RetainedPathHandles;
 use relative_open::{RequiredPathType, open_relative_component};
 
+const TRAVERSE_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+// Retained ancestors also need READ_CONTROL for ACL verification, not listing.
+const ANCESTOR_ACCESS: u32 = TRAVERSE_ACCESS | READ_CONTROL;
+
 /// Opens a regular file beneath `root` without following a reparse point in
 /// any component of the absolute root or relative path. Each directory handle
 /// remains live until its child has been opened.
@@ -118,19 +124,7 @@ pub fn open_regular_file_beneath(root: &Path, relative: &Path) -> io::Result<Fil
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let leaf = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
-    // Serving a known asset needs neither directory listing nor ACL inspection.
-    const TRAVERSE: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let mut directory = open_root_directory(&drive, TRAVERSE)?;
-    for component in directories.into_iter().chain(components) {
-        directory = open_relative_component(
-            &directory,
-            component,
-            RequiredPathType::Directory,
-            TRAVERSE,
-            FILE_OPEN,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        )?;
-    }
+    let directory = traverse_directories(&drive, directories.into_iter().chain(components))?;
     open_relative_component(
         &directory,
         leaf,
@@ -213,6 +207,8 @@ pub fn create_new_exclusive_regular_file_with_ancestors(
 
 /// Protected at creation like the exclusive variant, but allows concurrent
 /// opens by authorized processes (needed for shared cache bin extents).
+/// Processes running as the same service account are trusted equally.
+/// Use a dedicated account and the exclusive variant for secret material.
 pub fn create_new_shared_private_file_with_ancestors(
     path: &Path,
 ) -> io::Result<RetainedPathHandles> {
@@ -224,8 +220,7 @@ fn create_private_file(path: &Path, share: u32) -> io::Result<RetainedPathHandle
     let mut components = validated_relative_components(&relative)?;
     let name = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
     parent.extend(components);
-    let mut retained =
-        open_existing_directory_with_ancestors(&parent, READ_CONTROL | FILE_LIST_DIRECTORY)?;
+    let mut retained = open_existing_directory_with_ancestors(&parent, ANCESTOR_ACCESS)?;
     let acl = private_acl::PrivateAcl::new(false)?;
     let file = relative_open::open_relative_component_with_security(
         retained.target()?,
@@ -337,8 +332,6 @@ fn open_absolute_path(
         });
     }
     let components = validated_relative_components(&relative)?;
-    // Retained ancestors need READ_CONTROL for ACL verification, not listing.
-    const ANCESTOR_ACCESS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
     let mut handles = vec![open_root_directory(&root, ANCESTOR_ACCESS)?];
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
@@ -392,18 +385,27 @@ fn open_absolute_parent(path: &Path) -> io::Result<(File, std::ffi::OsString)> {
         .pop()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
         .to_os_string();
-    let mut directory = open_root_directory(&root, GENERIC_READ)?;
+    Ok((traverse_directories(&root, components)?, name))
+}
+
+// Only traverse known components. The leaf operation performs its own
+// access check; neither serving nor publishing requires enumerating parents.
+fn traverse_directories<'a>(
+    root: &Path,
+    components: impl IntoIterator<Item = &'a OsStr>,
+) -> io::Result<File> {
+    let mut directory = open_root_directory(root, TRAVERSE_ACCESS)?;
     for component in components {
         directory = open_relative_component(
             &directory,
             component,
             RequiredPathType::Directory,
-            FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            TRAVERSE_ACCESS,
             FILE_OPEN,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         )?;
     }
-    Ok((directory, name))
+    Ok(directory)
 }
 
 fn absolute_root_and_relative(path: &Path) -> io::Result<(PathBuf, PathBuf)> {

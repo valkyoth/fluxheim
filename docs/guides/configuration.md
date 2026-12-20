@@ -199,8 +199,10 @@ Configuration paths must remain controlled by the service administrator:
   path. Use a dedicated subdirectory, not the drive root. Fluxheim refuses
   to apply a private ACL to a drive root. New private directories grant
   inheritable access to the service identity, Local System and local
-  Administrators. Run setup and the service under the intended account;
-  review existing files separately.
+  Administrators. Run setup and the service under a dedicated account;
+  review existing files separately. For verbatim Windows paths (those
+  starting with `\\?\`), use backslashes and omit any trailing `\.`.
+  For example, use `\\?\C:\site` instead of `\\?\C:\site\.`.
 - A read-only container mount does not repair untrusted ownership or ancestor
   permissions. See [rootless config ownership](build-and-podman.md#rootless-config-ownership).
 - File identity and metadata checks reject observed replacement/in-place
