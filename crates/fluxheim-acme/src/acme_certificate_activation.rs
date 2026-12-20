@@ -66,7 +66,7 @@ impl InstallLock {
             let temporary = directory.join(".reload-generation.tmp");
             cleanup_backup(directory, &temporary, directory_fd)?;
             ensure_safe_destination(&destination)?;
-            write_new_file(
+            let file = write_new_file(
                 directory,
                 &temporary,
                 transaction.as_bytes(),
@@ -74,7 +74,13 @@ impl InstallLock {
                 owner,
                 directory_fd,
             )?;
-            rename_certificate_file(directory, &temporary, &destination, directory_fd)?;
+            fs_ops::publish_certificate_file(
+                file,
+                directory,
+                &temporary,
+                &destination,
+                directory_fd,
+            )?;
             sync_directory(directory, directory_fd)?;
         } else {
             // A later install-only pair supersedes any previous activation intent.

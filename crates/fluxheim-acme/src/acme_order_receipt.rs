@@ -22,11 +22,19 @@ pub(super) fn publish(
     }
     let mut receipt = Sha256::digest(data).to_vec();
     receipt.extend_from_slice(name.as_bytes());
-    write_private(dir, CLAIM_TMP, &receipt, owner)?;
-    fs::rename(dir.join(CLAIM_TMP), claim)?;
+    let publish_new = |temporary: &str, bytes: &[u8], destination: &Path| {
+        let file = write_private(dir, temporary, bytes, owner)?;
+        #[cfg(windows)]
+        return fluxheim_windows_security::rename_open_regular_file(&file, destination);
+        #[cfg(not(windows))]
+        {
+            drop(file);
+            fs::rename(dir.join(temporary), destination)
+        }
+    };
+    publish_new(CLAIM_TMP, &receipt, &claim)?;
     sync_directory_io(dir)?;
-    write_private(dir, TMP, data, owner)?;
-    fs::rename(dir.join(TMP), dest)?;
+    publish_new(TMP, data, &dest)?;
     sync_directory_io(dir)
 }
 

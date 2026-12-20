@@ -19,7 +19,15 @@ fn last_error() -> io::Error {
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
 }
 
-pub fn duplicate_for_child(listener: &TcpListener, pid: u32) -> io::Result<[u8; INFO_BYTES]> {
+pub fn duplicate_for_child(
+    listener: &TcpListener,
+    child: &tokio::process::Child,
+) -> io::Result<[u8; INFO_BYTES]> {
+    let pid = child.id().ok_or(io::ErrorKind::BrokenPipe)?;
+    duplicate(listener, pid)
+}
+
+fn duplicate(listener: &TcpListener, pid: u32) -> io::Result<[u8; INFO_BYTES]> {
     let mut info = WSAPROTOCOL_INFOW::default();
     // SAFETY: listener is borrowed for this call, and info is an aligned,
     // initialized output record of the type expected by Winsock.
@@ -92,7 +100,7 @@ mod tests {
     fn duplicated_listener_survives_original_close() {
         let original = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = original.local_addr().unwrap();
-        let bytes = duplicate_for_child(&original, std::process::id()).unwrap();
+        let bytes = duplicate(&original, std::process::id()).unwrap();
         let imported = import_listener(bytes).unwrap();
         assert_eq!(imported.local_addr().unwrap(), addr);
         drop(original);

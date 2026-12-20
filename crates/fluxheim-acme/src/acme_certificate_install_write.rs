@@ -23,7 +23,7 @@ pub(crate) fn write_new_file(
     mode: u32,
     owner: ManagedCertificateOwner,
     directory_fd: Option<&CertificateDirectoryFd>,
-) -> Result<(), AcmeCertificateInstallError> {
+) -> Result<fs::File, AcmeCertificateInstallError> {
     #[cfg(not(unix))]
     let _ = (directory, mode, directory_fd);
     #[cfg(unix)]
@@ -52,7 +52,7 @@ pub(crate) fn write_new_file(
                 path: path.to_path_buf(),
                 error,
             })?;
-        return Ok(());
+        return Ok(file);
     }
 
     #[cfg(windows)]
@@ -85,7 +85,8 @@ pub(crate) fn write_new_file(
         .map_err(|error| AcmeCertificateInstallError::Io {
             path: path.to_path_buf(),
             error,
-        })
+        })?;
+    Ok(file)
 }
 
 #[cfg(all(unix, target_os = "macos"))]

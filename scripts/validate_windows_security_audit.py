@@ -5,14 +5,15 @@ import tomllib
 
 VERSION = "0.2.4"
 CHECKSUM = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
-REVIEW_DATE = "2026-12-15"
-SOURCE_DIGEST = "90c12bc95f7d168c7d1b63b3fb727ad8878960ebde0f369c950c9ac127302223"
+REVIEW_DATE = "2026-12-20"
+SOURCE_DIGEST = "5cdf65d7cad9b72bbc6573e53cc5fc778a85be1450860ecfd660fcee0ed34555"
 SOURCE_FILES = (
     Path("crates/fluxheim-windows-security/src/lib.rs"),
     Path("crates/fluxheim-windows-security/src/file_mutation.rs"),
     Path("crates/fluxheim-windows-security/src/path_handles.rs"),
     Path("crates/fluxheim-windows-security/src/relative_open.rs"),
     Path("crates/fluxheim-windows-security/src/listener.rs"),
+    Path("crates/fluxheim-windows-security/src/private_acl.rs"),
 )
 AUDIT = Path("docs/evidence/dependency-audits/windows-filesystem-security.md")
 
@@ -52,8 +53,12 @@ for required in (
     "NtSetInformationFile",
     "SetFileInformationByHandle",
     "GetFileInformationByHandle",
-    "FindFirstFileW",
-    "FindClose",
+    "GetFileInformationByHandleEx",
+    "FileAttributeTagInfo",
+    "GetDriveTypeW",
+    "ConvertSidToStringSidW",
+    "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+    "FileRenameInformationEx",
     "SecurityDescriptor",
     "RtlNtStatusToDosError",
     "RetainedPathHandles",

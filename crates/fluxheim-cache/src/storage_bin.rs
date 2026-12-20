@@ -24,6 +24,33 @@ pub use crate::storage_bin_manifest::{
 
 const MAX_STORAGE_BIN_MANIFEST_BYTES: u64 = 4096;
 
+impl StorageBinSafePath {
+    pub(crate) fn publish_temporary(
+        &self,
+        temporary: &Self,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut file = temporary.create_new_file()?;
+        let result = write(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| {
+                #[cfg(windows)]
+                return self.replace_open(&file);
+                #[cfg(not(windows))]
+                self.rename_from(temporary)
+            });
+        if result.is_err() {
+            #[cfg(windows)]
+            let _ = fluxheim_windows_security::remove_open_regular_file(&file);
+            #[cfg(not(windows))]
+            let _ = temporary.remove_file();
+        }
+        result?;
+        drop(file);
+        self.sync_parent_directory()
+    }
+}
+
 #[path = "storage_bin_lifecycle.rs"]
 mod lifecycle;
 #[path = "storage_bin_scrub.rs"]
@@ -349,23 +376,10 @@ fn write_storage_bin_manifest(
     let temp_path = storage_bin_temp_path(parent, "manifest")?;
     let path = StorageBinSafePath::checked(path.to_path_buf())?;
     let temp_path = path.sibling(temp_path)?;
-    let write_result = (|| {
-        let mut file = temp_path
-            .create_new_file()
-            .map_err(|error| storage_bin_io_context("create temporary manifest", error))?;
+    path.publish_temporary(&temp_path, |file| {
         file.write_all(manifest.encode().as_bytes())
-            .map_err(|error| storage_bin_io_context("write temporary manifest", error))?;
-        file.sync_all()
-            .map_err(|error| storage_bin_io_context("flush temporary manifest", error))?;
-        path.rename_from(&temp_path)
-            .map_err(|error| storage_bin_io_context("replace manifest", error))?;
-        path.sync_parent_directory()
-            .map_err(|error| storage_bin_io_context("flush manifest directory", error))
-    })();
-    if write_result.is_err() {
-        let _ = temp_path.remove_file();
-    }
-    write_result
+    })
+    .map_err(|error| storage_bin_io_context("publish manifest", error))
 }
 
 fn storage_bin_io_context(context: &str, error: std::io::Error) -> std::io::Error {

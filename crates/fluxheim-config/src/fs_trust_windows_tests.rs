@@ -115,6 +115,27 @@ fn confidential_creation_is_exclusive_until_the_protected_acl_is_installed() {
 }
 
 #[test]
+fn confidential_removal_requires_an_exclusive_single_link_handle() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pending");
+    let alias = directory.path().join("other");
+    drop(create_confidential_file(&path).unwrap());
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert_eq!(
+        super::open_confidential_file_for_removal(&path, true)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    std::fs::remove_file(alias).unwrap();
+    let opened = super::open_confidential_file_for_removal(&path, true).unwrap();
+    assert!(std::fs::File::open(&path).is_err());
+    fluxheim_windows_security::remove_open_regular_file(&opened).unwrap();
+    drop(opened);
+    assert!(!path.exists());
+}
+
+#[test]
 fn confidential_reopen_allows_readable_integrity_safe_parent() {
     let directory = tempfile::tempdir().unwrap();
     install_everyone_acl(directory.path(), "FR");
@@ -209,4 +230,22 @@ fn private_directory_tree_uses_protected_acl_creation() {
 
     assert!(directory.is_dir());
     assert!(!existing_path_has_insecure_write_permissions(&directory).unwrap());
+    let child = directory.join("child");
+    std::fs::write(&child, b"private").unwrap();
+    let file = std::fs::File::open(&child).unwrap();
+    assert!(!opened_file_has_insecure_confidential_permissions(&file).unwrap());
+    let acl = windows_permissions::wrappers::GetNamedSecurityInfo(
+        &child,
+        SeObjectType::SE_FILE_OBJECT,
+        SecurityInformation::Dacl,
+    )
+    .unwrap();
+    assert_eq!(
+        acl.as_sddl()
+            .unwrap()
+            .to_string_lossy()
+            .matches("(A;ID;FA;;;")
+            .count(),
+        3
+    );
 }

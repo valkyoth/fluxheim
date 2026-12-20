@@ -8,18 +8,22 @@ publish = false
 description = "Audited Windows filesystem capability helpers for Fluxheim."
 
 [target.'cfg(windows)'.dependencies]
+tokio = { version = "1.54.0", default-features = false, features = ["process"] }
 socket2 = "0.6.5"
-windows-permissions = "0.2.4"
 windows-sys = { version = "0.61.2", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+windows-permissions = "0.2.4"
 dunce = "1.0.5"
 tempfile = "3.27.0"

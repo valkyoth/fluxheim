@@ -23,7 +23,7 @@ use fs_ops::open_safe_certificate_directory;
 pub(crate) use fs_ops::reject_existing_symlink_in_path;
 use fs_ops::{
     ManagedCertificateOwnership, certificate_directory, ensure_safe_destination,
-    ensure_safe_directory, managed_certificate_ownership, rename_certificate_file, write_new_file,
+    ensure_safe_directory, managed_certificate_ownership, write_new_file,
 };
 use recovery::{
     CertificateInstallPhase, begin_certificate_install, complete_certificate_install,
@@ -132,7 +132,7 @@ pub(super) fn install_certificate_files(
         ensure_safe_destination(&paths.key_path)?;
         begin_certificate_install(&directory, &transaction, false, false, owner, directory_fd)?;
         journal_started = true;
-        write_new_file(
+        let certificate = write_new_file(
             &directory,
             &cert_tmp,
             fullchain_pem,
@@ -140,7 +140,7 @@ pub(super) fn install_certificate_files(
             owner,
             directory_fd,
         )?;
-        write_new_file(
+        let key = write_new_file(
             &directory,
             &key_tmp,
             private_key_pem,
@@ -162,8 +162,14 @@ pub(super) fn install_certificate_files(
             owner,
             directory_fd,
         )?;
-        rename_certificate_file(&directory, &cert_tmp, &paths.cert_path, directory_fd)?;
-        rename_certificate_file(&directory, &key_tmp, &paths.key_path, directory_fd)?;
+        fs_ops::publish_certificate_file(
+            certificate,
+            &directory,
+            &cert_tmp,
+            &paths.cert_path,
+            directory_fd,
+        )?;
+        fs_ops::publish_certificate_file(key, &directory, &key_tmp, &paths.key_path, directory_fd)?;
         fs_ops::sync_directory(&directory, directory_fd)?;
         let published = if reload {
             CertificateInstallPhase::PublishedReload

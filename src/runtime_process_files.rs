@@ -9,7 +9,7 @@ fn private_parent(path: &Path) -> io::Result<()> {
     fs_trust::check_process_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
 }
 
-fn identity(file: &File) -> io::Result<(u64, u64)> {
+fn identity(file: &File) -> io::Result<(u64, u128)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -21,7 +21,7 @@ fn identity(file: &File) -> io::Result<(u64, u64)> {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok((meta.dev(), meta.ino()))
+        Ok((meta.dev(), meta.ino().into()))
     }
     #[cfg(windows)]
     {
@@ -67,21 +67,24 @@ pub(super) fn acquire_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn marker(id: (u64, u64), contents: &str) -> String {
+fn marker(id: (u64, u128), contents: &str) -> String {
     format!("fluxheim-pid-v1 {} {} {contents}", id.0, id.1)
 }
 
 fn read_record(file: &mut File) -> io::Result<String> {
     let mut data = String::new();
-    file.take(81).read_to_string(&mut data)?;
-    if data.len() > 80 {
+    file.take(97).read_to_string(&mut data)?;
+    if data.len() > 96 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(data)
 }
 
-fn previous_pid(path: &Path) -> io::Result<String> {
+fn previous_pid(path: &Path) -> io::Result<(File, String)> {
     private_parent(path)?;
+    #[cfg(windows)]
+    let mut file = fs_trust::open_confidential_file_for_removal(path, false)?;
+    #[cfg(not(windows))]
     let mut file = fs_trust::open_confidential_file(path)?;
     let id = identity(&file)?;
     let data = read_record(&mut file)?;
@@ -92,7 +95,19 @@ fn previous_pid(path: &Path) -> io::Result<String> {
     if value == 0 || data != format!("{value}\n") {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(marker(id, &data))
+    Ok((file, marker(id, &data)))
+}
+
+fn remove_pid(_path: &Path, file: File) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        fluxheim_windows_security::remove_open_regular_file(&file)
+    }
+    #[cfg(not(windows))]
+    {
+        drop(file);
+        fs::remove_file(_path)
+    }
 }
 
 pub(super) struct PidFile {
@@ -112,7 +127,7 @@ impl PidFile {
         // Only a matching record left under this same lock after an abrupt
         // process exit may be retired. A bare number is not proof of ownership.
         match previous_pid(path) {
-            Ok(record) if previous == record => fs::remove_file(path)?,
+            Ok((file, record)) if previous == record => remove_pid(path, file)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound && previous.is_empty() => (),
             _ => {
                 return Err(io::Error::other(
@@ -141,10 +156,20 @@ impl PidFile {
 
 impl Drop for PidFile {
     fn drop(&mut self) {
-        if previous_pid(&self.path).is_ok_and(|record| record == self.owned)
-            && fs::remove_file(&self.path).is_ok()
+        if let Ok((file, record)) = previous_pid(&self.path)
+            && record == self.owned
+            && remove_pid(&self.path, file).is_ok()
         {
             let _ = self.lock.set_len(0);
         }
     }
+}
+
+#[test]
+fn pid_lock_round_trips_full_width_identity() {
+    let mut file = tempfile::tempfile().unwrap();
+    let record = marker((u64::MAX, u128::MAX), &format!("{}\n", u32::MAX));
+    file.write_all(record.as_bytes()).unwrap();
+    file.rewind().unwrap();
+    assert_eq!(read_record(&mut file).unwrap(), record);
 }

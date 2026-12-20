@@ -773,7 +773,6 @@ fn write_native_cache_state_atomically(
     bytes: &[u8],
     temporary_prefix: &str,
 ) -> std::io::Result<()> {
-    let destination = NativeSafeDiskCachePath::from_path(path.to_path_buf());
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -791,26 +790,15 @@ fn write_native_cache_state_atomically(
             use std::fmt::Write as _;
             let _ = write!(suffix, "{byte:02x}");
         }
-        let temporary = NativeSafeDiskCachePath::from_path(
-            parent.join(format!("{temporary_prefix}-{suffix}.tmp")),
-        );
-        let result = (|| {
-            let mut file = temporary.create_new_file()?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            destination.rename_from(&temporary)?;
-            destination.sync_parent_dir()
-        })();
+        let temporary = parent.join(format!("{temporary_prefix}-{suffix}.tmp"));
+        let result =
+            super::native_http1_cache_filesystem::write_new_temporary(path, temporary, bytes);
         match result {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = temporary.remove_file();
                 last_collision = Some(error);
             }
-            Err(error) => {
-                let _ = temporary.remove_file();
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         }
     }
     Err(last_collision.unwrap_or_else(|| {

@@ -1,5 +1,5 @@
 #![cfg(windows)]
-#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -19,44 +19,63 @@ use windows_sys::Win32::Storage::FileSystem::{
 mod file_mutation;
 pub mod listener;
 mod path_handles;
+mod private_acl;
+pub use private_acl::{private_acl_sddl, process_sid};
 mod relative_open;
+
 /// Inspect the directory entry itself, not the target of a reparse point.
 pub fn is_local_socket(path: &Path) -> io::Result<bool> {
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
-    let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
-    if wide.contains(&0)
-        || path
-            .file_name()
-            .is_none_or(|n| n.encode_wide().any(|c| matches!(c, 42 | 63)))
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    wide.push(0);
-    let mut info = WIN32_FIND_DATAW::default();
-    // SAFETY: the input is terminated and the output structure is live.
-    let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut info) };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: this call owns the search handle from FindFirstFileW.
-    unsafe { FindClose(handle) };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo};
+    let file = open_absolute_path(
+        path,
+        RequiredPathType::SocketEntry,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_OPEN,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        false,
+    )?
+    .into_target()?;
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: FileAttributeTagInfo writes exactly FILE_ATTRIBUTE_TAG_INFO.
+    unsafe { query_info(&file, FileAttributeTagInfo, &mut tag) }?;
     const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
-    Ok(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        && info.dwReserved0 == IO_REPARSE_TAG_AF_UNIX)
+    Ok(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && tag.ReparseTag == IO_REPARSE_TAG_AF_UNIX)
 }
 /// Checks link count on the retained handle, not on a separately reopened path.
 pub fn regular_file_has_single_link(file: &File) -> io::Result<bool> {
     Ok(file.metadata()?.is_file() && handle_information(file)?.nNumberOfLinks == 1)
 }
 
-/// Volume and file index of the open file, independent of later path replacement.
-pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
-    let info = handle_information(file)?;
+/// Full volume serial and 128-bit file ID, including on ReFS.
+pub fn file_identity(file: &File) -> io::Result<(u64, u128)> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo};
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: FileIdInfo writes exactly FILE_ID_INFO.
+    unsafe { query_info(file, FileIdInfo, &mut info) }?;
     Ok((
-        u64::from(info.dwVolumeSerialNumber),
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier),
     ))
+}
+
+// The caller must match the information class with its output type.
+unsafe fn query_info<T>(file: &File, class: i32, info: &mut T) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
+    // SAFETY: the caller supplies the matching record; both borrows remain live.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            class,
+            std::ptr::from_mut(info).cast(),
+            size_of::<T>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn handle_information(
@@ -74,18 +93,32 @@ fn handle_information(
     Ok(information)
 }
 pub use file_mutation::{
-    create_hard_link_regular_file, create_private_directory, remove_open_regular_file,
-    remove_regular_file, rename_regular_file,
+    create_hard_link_open_regular_file, create_hard_link_regular_file, create_private_directory,
+    open_regular_file_for_mutation, remove_open_regular_file, remove_regular_file,
+    rename_open_regular_file, rename_regular_file, replace_open_regular_file, replace_regular_file,
 };
 pub use path_handles::RetainedPathHandles;
 use relative_open::{RequiredPathType, open_relative_component};
 
 /// Opens a regular file beneath `root` without following a reparse point in
-/// any relative path component. Every directory handle remains live until its
-/// child has been opened, so a rename cannot redirect subsequent traversal.
+/// any component of the absolute root or relative path. Each directory handle
+/// remains live until its child has been opened.
 pub fn open_regular_file_beneath(root: &Path, relative: &Path) -> io::Result<File> {
     let components = validated_relative_components(relative)?;
-    let mut directory = open_root_directory(root)?;
+    let depth = root
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if depth.saturating_add(components.len()) > MAX_COMPONENTS {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for component in &components {
+        if looks_like_short_name(component) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    let mut directory =
+        open_existing_directory_with_ancestors(root, FILE_LIST_DIRECTORY)?.into_target()?;
 
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
@@ -168,15 +201,46 @@ pub fn open_existing_regular_file_with_ancestors(
     )
 }
 
+/// Retain the verified object through inspection and deletion. Writable access
+/// is only needed when the caller must overwrite the contents before removal.
+pub fn open_for_removal_with_ancestors(
+    path: &Path,
+    write: bool,
+) -> io::Result<RetainedPathHandles> {
+    let access = GENERIC_READ | DELETE_ACCESS | if write { GENERIC_WRITE } else { 0 };
+    open_absolute_regular_path(path, access, FILE_OPEN, 0)
+}
+
+/// Create with a protected DACL before any bytes can be written or shared.
 pub fn create_new_exclusive_regular_file_with_ancestors(
     path: &Path,
 ) -> io::Result<RetainedPathHandles> {
-    open_absolute_regular_path(
-        path,
-        GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS | READ_CONTROL | WRITE_DAC,
+    let (_, relative) = absolute_root_and_relative(path)?;
+    let name = validated_relative_components(&relative)?
+        .pop()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let mut retained = open_existing_directory_with_ancestors(
+        path.parent().ok_or(io::ErrorKind::InvalidInput)?,
+        READ_CONTROL | FILE_LIST_DIRECTORY,
+    )?;
+    let acl = private_acl::PrivateAcl::new(false)?;
+    let file = relative_open::open_relative_component_with_security(
+        retained.target()?,
+        name,
+        RequiredPathType::RegularFile,
+        GENERIC_READ
+            | GENERIC_WRITE
+            | DELETE_ACCESS
+            | READ_CONTROL
+            | WRITE_DAC
+            | FILE_READ_ATTRIBUTES
+            | SYNCHRONIZE,
         FILE_CREATE,
         0,
-    )
+        Some(&acl),
+    )?;
+    retained.handles.push(file);
+    Ok(retained)
 }
 
 /// Opens an existing directory for ACL inspection and replacement without
@@ -220,7 +284,6 @@ fn open_absolute_regular_path(
     disposition: u32,
     share_mode: u32,
 ) -> io::Result<RetainedPathHandles> {
-    let _ = absolute_root_and_relative(path)?;
     open_absolute_path(
         path,
         RequiredPathType::RegularFile,
@@ -254,20 +317,21 @@ fn open_absolute_path(
     allow_missing: bool,
 ) -> io::Result<RetainedPathHandles> {
     let (root, relative) = absolute_root_and_optional_relative(path)?;
-    let mut handles = vec![open_root_directory(&root)?];
     if relative.as_os_str().is_empty() {
+        if !matches!(
+            target_type,
+            RequiredPathType::Directory | RequiredPathType::Any
+        ) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let handles = vec![open_root_directory(&root, target_access)?];
         return Ok(RetainedPathHandles {
             handles,
             target_exists: true,
         });
     }
     let components = validated_relative_components(&relative)?;
-    if components.len() > 256 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "secure Windows path exceeds component limit",
-        ));
-    }
+    let mut handles = vec![open_root_directory(&root, GENERIC_READ)?];
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
         let result = open_relative_component(
@@ -320,7 +384,7 @@ fn open_absolute_parent(path: &Path) -> io::Result<(File, std::ffi::OsString)> {
         .pop()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
         .to_os_string();
-    let mut directory = open_root_directory(&root)?;
+    let mut directory = open_root_directory(&root, GENERIC_READ)?;
     for component in components {
         directory = open_relative_component(
             &directory,
@@ -356,7 +420,16 @@ fn absolute_root_and_optional_relative(path: &Path) -> io::Result<(PathBuf, Path
     let mut relative = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::Prefix(_) | Component::RootDir => root.push(component.as_os_str()),
+            Component::Prefix(prefix) => {
+                let (std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter)) =
+                    prefix.kind()
+                else {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                };
+                require_local_drive(letter)?;
+                root.push(component.as_os_str());
+            }
+            Component::RootDir => root.push(component.as_os_str()),
             Component::Normal(_) => relative.push(component.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
@@ -376,11 +449,44 @@ fn absolute_root_and_optional_relative(path: &Path) -> io::Result<(PathBuf, Path
     Ok((root, relative))
 }
 
+fn require_local_drive(letter: u8) -> io::Result<()> {
+    use windows_sys::Win32::System::WindowsProgramming::{
+        DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+    };
+    let drive = [u16::from(letter), 58, 92, 0];
+    // SAFETY: drive is a terminated local drive root, not a user-supplied path.
+    let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr()) };
+    if matches!(
+        kind,
+        DRIVE_FIXED | DRIVE_RAMDISK | DRIVE_REMOVABLE | DRIVE_CDROM
+    ) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+fn looks_like_short_name(name: &OsStr) -> bool {
+    let units: Vec<_> = name.encode_wide().collect();
+    let mut parts = units.split(|&c| c == u16::from(b'.'));
+    let base = parts.next().unwrap_or_default();
+    base.len() <= 8
+        && parts.next().is_none_or(|ext| ext.len() <= 3)
+        && parts.next().is_none()
+        && base
+            .iter()
+            .rposition(|&c| c == u16::from(b'~'))
+            .is_some_and(|i| {
+                let digits = &base[i + 1..];
+                !digits.is_empty() && digits.iter().all(|c| (0x30..=0x39).contains(c))
+            })
+}
+
 fn validated_name_wide(name: &OsStr) -> io::Result<Vec<u16>> {
     let wide = name.encode_wide().collect::<Vec<_>>();
     if wide.is_empty()
         || wide.iter().any(|unit| {
-            *unit == 0
+            matches!(*unit, 0 | 34 | 42 | 60 | 62 | 63 | 124)
                 || *unit == u16::from(b'/')
                 || *unit == u16::from(b'\\')
                 || *unit == u16::from(b':')
@@ -394,6 +500,8 @@ fn validated_name_wide(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+const MAX_COMPONENTS: usize = 256;
+
 fn validated_relative_components(relative: &Path) -> io::Result<Vec<&OsStr>> {
     let mut components = Vec::new();
     for component in relative.components() {
@@ -403,20 +511,13 @@ fn validated_relative_components(relative: &Path) -> io::Result<Vec<&OsStr>> {
                 "path must contain only relative normal components",
             ));
         };
-        let wide = name.encode_wide().collect::<Vec<_>>();
-        if wide.is_empty()
-            || wide.iter().any(|unit| {
-                *unit == 0
-                    || *unit == u16::from(b'/')
-                    || *unit == u16::from(b'\\')
-                    || *unit == u16::from(b':')
-            })
-        {
+        if components.len() == MAX_COMPONENTS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "path component contains a forbidden Windows character",
+                "secure Windows path exceeds component limit",
             ));
         }
+        validated_name_wide(name)?;
         components.push(name);
     }
     if components.is_empty() {
@@ -428,10 +529,10 @@ fn validated_relative_components(relative: &Path) -> io::Result<Vec<&OsStr>> {
     Ok(components)
 }
 
-fn open_root_directory(root: &Path) -> io::Result<File> {
+fn open_root_directory(root: &Path, access: u32) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options
-        .read(true)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(
             windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS

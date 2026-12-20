@@ -117,7 +117,7 @@ struct NativeStaticFile {
     mime: &'static str,
     len: u64,
     modified: Option<SystemTime>,
-    identity: (u64, u64),
+    identity: (u64, u128),
 }
 
 impl NativeHttp1StaticWeb {

@@ -108,7 +108,7 @@ pub fn open_or_create_regular_file(path: &Path) -> std::io::Result<std::fs::File
 
 pub fn create_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
     let absolute = absolute_path(path)?;
-    let mut opened =
+    let opened =
         fluxheim_windows_security::create_new_exclusive_regular_file_with_ancestors(&absolute)?;
     let ancestor_count = opened.handles().len().saturating_sub(1);
     let insecure_parent = match retained_handles_have_insecure_permissions(
@@ -127,9 +127,6 @@ pub fn create_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
                 "confidential file has an untrusted parent ACL",
             ),
         ));
-    }
-    if let Err(error) = opened.target_mut().and_then(harden_object) {
-        return Err(reject_created_file(&opened, error));
     }
     match opened
         .target()
@@ -171,6 +168,25 @@ fn open_existing_regular_file(
     let absolute = absolute_path(path)?;
     let opened =
         fluxheim_windows_security::open_existing_regular_file_with_ancestors(&absolute, write)?;
+    validate_existing_file(opened, policy)
+}
+
+pub fn open_confidential_file_for_removal(
+    path: &Path,
+    write: bool,
+) -> std::io::Result<std::fs::File> {
+    let opened =
+        fluxheim_windows_security::open_for_removal_with_ancestors(&absolute_path(path)?, write)?;
+    if !fluxheim_windows_security::regular_file_has_single_link(opened.target()?)? {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    validate_existing_file(opened, TrustPolicy::ConfidentialSecret)
+}
+
+fn validate_existing_file(
+    opened: fluxheim_windows_security::RetainedPathHandles,
+    policy: TrustPolicy,
+) -> std::io::Result<std::fs::File> {
     if retained_handles_have_insecure_permissions(
         opened.handles(),
         InspectedPathRole::ExistingObject,
@@ -201,7 +217,7 @@ fn opened_file_has_insecure_permissions(
 }
 
 pub fn harden_confidential_file(file: &mut std::fs::File) -> std::io::Result<()> {
-    harden_object(file)
+    harden_object(file, false)
 }
 
 pub fn harden_private_directory(path: &Path) -> std::io::Result<()> {
@@ -213,7 +229,7 @@ pub fn harden_private_directory(path: &Path) -> std::io::Result<()> {
             "private directory is a reparse point or is not a directory",
         ));
     }
-    harden_object(&mut directory)
+    harden_object(&mut directory, true)
 }
 
 pub fn create_private_directory_all(path: &Path) -> std::io::Result<()> {
@@ -291,10 +307,12 @@ pub fn sync_directory(path: &Path) -> std::io::Result<()> {
     directory.sync_all()
 }
 
-fn harden_object<H: std::os::windows::io::AsRawHandle>(handle: &mut H) -> std::io::Result<()> {
-    let current = windows_permissions::utilities::current_process_sid()?;
+fn harden_object<H: std::os::windows::io::AsRawHandle>(
+    handle: &mut H,
+    directory: bool,
+) -> std::io::Result<()> {
     let descriptor: LocalBox<SecurityDescriptor> =
-        format!("D:P(A;;FA;;;{current})(A;;FA;;;SY)(A;;FA;;;BA)").parse()?;
+        fluxheim_windows_security::private_acl_sddl(directory)?.parse()?;
     windows_permissions::wrappers::SetSecurityInfo(
         handle,
         SeObjectType::SE_FILE_OBJECT,

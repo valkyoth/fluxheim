@@ -12,7 +12,6 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{
     HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, UNICODE_STRING,
 };
-use windows_sys::Win32::Security::SECURITY_DESCRIPTOR;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
@@ -26,12 +25,13 @@ pub(super) enum RequiredPathType {
     Any,
     Directory,
     RegularFile,
+    SocketEntry,
 }
 
 pub(super) fn create_relative_private_directory(
     parent: &File,
     name: &OsStr,
-    security_descriptor: *const SECURITY_DESCRIPTOR,
+    security_descriptor: &super::private_acl::PrivateAcl,
 ) -> io::Result<File> {
     open_relative_component_with_security(
         parent,
@@ -40,7 +40,7 @@ pub(super) fn create_relative_private_directory(
         FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE,
         FILE_CREATE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        security_descriptor,
+        Some(security_descriptor),
     )
 }
 
@@ -59,18 +59,18 @@ pub(super) fn open_relative_component(
         desired_access,
         disposition,
         share_mode,
-        std::ptr::null(),
+        None,
     )
 }
 
-fn open_relative_component_with_security(
+pub(super) fn open_relative_component_with_security(
     parent: &File,
     name: &OsStr,
     required_type: RequiredPathType,
     desired_access: u32,
     disposition: u32,
     share_mode: u32,
-    security_descriptor: *const SECURITY_DESCRIPTOR,
+    security_descriptor: Option<&super::private_acl::PrivateAcl>,
 ) -> io::Result<File> {
     let mut wide = validated_name_wide(name)?;
     let byte_len = wide
@@ -88,7 +88,7 @@ fn open_relative_component_with_security(
         RootDirectory: parent.as_raw_handle() as HANDLE,
         ObjectName: &name,
         Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        SecurityDescriptor: security_descriptor,
+        SecurityDescriptor: security_descriptor.map_or(std::ptr::null(), |acl| acl.as_ptr()),
         SecurityQualityOfService: std::ptr::null(),
     };
     let mut status_block = IO_STATUS_BLOCK::default();
@@ -96,7 +96,7 @@ fn open_relative_component_with_security(
     let create_options = FILE_OPEN_REPARSE_POINT
         | FILE_SYNCHRONOUS_IO_NONALERT
         | match required_type {
-            RequiredPathType::Any => 0,
+            RequiredPathType::Any | RequiredPathType::SocketEntry => 0,
             RequiredPathType::Directory => FILE_DIRECTORY_FILE,
             RequiredPathType::RegularFile => FILE_NON_DIRECTORY_FILE,
         };
@@ -134,6 +134,9 @@ fn open_relative_component_with_security(
     // SAFETY: successful `NtCreateFile` returned a new owned HANDLE. `File`
     // assumes sole ownership and closes it once.
     let file = unsafe { File::from_raw_handle(handle) };
+    if matches!(required_type, RequiredPathType::SocketEntry) {
+        return Ok(file);
+    }
     let metadata = file.metadata()?;
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || matches!(required_type, RequiredPathType::RegularFile) && !metadata.is_file()

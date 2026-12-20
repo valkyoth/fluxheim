@@ -358,8 +358,14 @@ fn write_revocation_journal(
     let temporary = directory.join(format!(".revocation.{}.tmp", journal.transaction));
     let journal_path = directory.join(REVOCATION_JOURNAL_FILE);
     cleanup_backup(directory, &temporary, directory_fd)?;
-    write_new_file(directory, &temporary, &bytes, 0o600, owner, directory_fd)?;
-    rename_certificate_file(directory, &temporary, &journal_path, directory_fd)?;
+    let file = write_new_file(directory, &temporary, &bytes, 0o600, owner, directory_fd)?;
+    super::fs_ops::publish_certificate_file(
+        file,
+        directory,
+        &temporary,
+        &journal_path,
+        directory_fd,
+    )?;
     sync_directory(directory, directory_fd)
 }
 

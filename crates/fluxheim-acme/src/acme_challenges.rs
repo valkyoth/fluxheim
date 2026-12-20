@@ -61,18 +61,37 @@ impl AcmeHttp01ChallengeStore {
         ));
         let value = value.trim_end_matches(['\r', '\n']);
 
-        let result = (|| {
-            write_challenge_file(&tmp_path, value.as_bytes())?;
-            self.ensure_regular_or_missing(&token_path)?;
-            fs::rename(&tmp_path, &token_path)?;
+        #[cfg(windows)]
+        {
+            let mut file = fluxheim_config::fs_trust::create_regular_file(&tmp_path, false)?;
+            let result = (|| {
+                file.write_all(value.as_bytes())?;
+                file.sync_all()?;
+                self.ensure_regular_or_missing(&token_path)?;
+                fluxheim_windows_security::replace_open_regular_file(&file, &token_path)
+            })();
+            if result.is_err() {
+                let _ = fluxheim_windows_security::remove_open_regular_file(&file);
+            }
+            result?;
+            drop(file);
             sync_directory_io(&self.root)
-        })();
-
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
         }
+        #[cfg(not(windows))]
+        {
+            let result = (|| {
+                write_challenge_file(&tmp_path, value.as_bytes())?;
+                self.ensure_regular_or_missing(&token_path)?;
+                fs::rename(&tmp_path, &token_path)?;
+                sync_directory_io(&self.root)
+            })();
 
-        result
+            if result.is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+
+            result
+        }
     }
 
     pub fn load_key_authorization(&self, token: &str) -> io::Result<Option<String>> {

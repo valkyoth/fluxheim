@@ -151,8 +151,7 @@ pub fn write_storage_bin_index(
     let temp_path = storage_bin_temp_path(parent, "index")?;
     let path = StorageBinSafePath::checked(path)?;
     let temp_path = path.sibling(temp_path)?;
-    let write_result = (|| {
-        let file = temp_path.create_new_file()?;
+    path.publish_temporary(&temp_path, |file| {
         let mut file = std::io::BufWriter::new(file);
         writeln!(file, "{STORAGE_BIN_INDEX_MAGIC_V1}")?;
         let mut entries: Vec<_> = entries.iter().collect();
@@ -168,16 +167,8 @@ pub fn write_storage_bin_index(
                 storage_bin_system_time_unix_secs(entry.accessed).unwrap_or(0)
             )?;
         }
-        file.flush()?;
-        file.get_ref().sync_all()?;
-        drop(file);
-        path.rename_from(&temp_path)?;
-        path.sync_parent_directory()
-    })();
-    if write_result.is_err() {
-        let _ = temp_path.remove_file();
-    }
-    write_result
+        file.flush()
+    })
 }
 
 fn parse_storage_bin_index(

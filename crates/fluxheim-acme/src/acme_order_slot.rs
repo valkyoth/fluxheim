@@ -38,7 +38,7 @@ fn write_private(
     name: &str,
     data: &[u8],
     owner: ops::ManagedCertificateOwner,
-) -> io::Result<()> {
+) -> io::Result<fs::File> {
     #[cfg(unix)]
     let fd = crate::acme_directory::open_directory_no_symlinks(dir)?;
     #[cfg(unix)]

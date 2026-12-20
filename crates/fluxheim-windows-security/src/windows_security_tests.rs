@@ -120,6 +120,14 @@ fn private_directory_is_created_with_a_protected_acl() {
     let directory = root.path().join("private");
 
     create_private_directory(&directory).unwrap();
+    let child = directory.join("child");
+    std::fs::write(&child, b"private").unwrap();
+    assert_private_acl(&child, true);
+    let nested = directory.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let grandchild = nested.join("child");
+    std::fs::write(&grandchild, b"private").unwrap();
+    assert_private_acl(&grandchild, true);
 
     let descriptor = windows_permissions::wrappers::GetNamedSecurityInfo(
         &directory,
@@ -134,6 +142,165 @@ fn private_directory_is_created_with_a_protected_acl() {
             .to_string_lossy()
             .contains("D:P")
     );
+}
+
+fn assert_private_acl(path: &Path, inherited: bool) {
+    let descriptor = windows_permissions::wrappers::GetNamedSecurityInfo(
+        path,
+        windows_permissions::constants::SeObjectType::SE_FILE_OBJECT,
+        windows_permissions::constants::SecurityInformation::Dacl,
+    )
+    .unwrap();
+    let sddl = descriptor.as_sddl().unwrap().to_string_lossy().into_owned();
+    assert_eq!(sddl.matches('(').count(), 3, "{sddl}");
+    let current = private_acl::process_sid().unwrap();
+    for principal in [&*current, "SY", "BA"] {
+        let flags = if inherited { "ID" } else { "" };
+        assert!(
+            sddl.contains(&format!("(A;{flags};FA;;;{principal})")),
+            "{sddl}"
+        );
+    }
+    assert_eq!(sddl.contains("D:P"), !inherited);
+}
+
+#[test]
+fn private_creation_is_protected_and_exclusive_before_first_write() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("private");
+    let opened = create_new_exclusive_regular_file_with_ancestors(&path).unwrap();
+    assert!(std::fs::File::open(&path).is_err());
+    assert!(opened.target().unwrap().metadata().unwrap().is_file());
+    drop(opened);
+    assert_private_acl(&path, false);
+}
+
+#[test]
+fn rename_requires_explicit_replacement_and_supports_single_character_names() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("s");
+    let dest = root.path().join("d");
+    let link = root.path().join("l");
+    std::fs::write(&source, b"new").unwrap();
+    std::fs::write(&dest, b"existing").unwrap();
+    let mut previous = open_existing_regular_file(&dest, false).unwrap();
+    let before = file_identity(&previous).unwrap();
+    assert_eq!(
+        rename_regular_file(&source, &dest).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+    let handle = open_regular_file_for_mutation(&source).unwrap();
+    let id = file_identity(&handle).unwrap();
+    assert_ne!(id, before);
+    create_hard_link_open_regular_file(&handle, &link).unwrap();
+    assert_eq!(file_identity(&File::open(&link).unwrap()).unwrap(), id);
+    assert!(create_hard_link_open_regular_file(&handle, &dest).is_err());
+    replace_open_regular_file(&handle, &dest).unwrap();
+    assert_eq!(file_identity(&File::open(&dest).unwrap()).unwrap(), id);
+    let mut old = String::new();
+    previous.read_to_string(&mut old).unwrap();
+    assert_eq!(old, "existing");
+    remove_open_regular_file(&handle).unwrap();
+    drop(handle);
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read(link).unwrap(), b"new");
+}
+
+#[test]
+fn pinned_source_is_not_reopened_for_link_rename_or_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let moved = root.path().join("moved");
+    let dest = root.path().join("destination");
+    let link = root.path().join("link");
+    std::fs::write(&source, b"original").unwrap();
+    let handle = open_regular_file_for_mutation(&source).unwrap();
+    std::fs::rename(&source, &moved).unwrap();
+    std::fs::write(&source, b"replacement").unwrap();
+    create_hard_link_open_regular_file(&handle, &link).unwrap();
+    rename_open_regular_file(&handle, &dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+    assert_eq!(std::fs::read(&link).unwrap(), b"original");
+    let reader = File::open(&dest).unwrap();
+    remove_open_regular_file(&handle).unwrap();
+    drop(handle);
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read(source).unwrap(), b"replacement");
+    drop(reader);
+}
+
+#[test]
+fn rejects_aliases_devices_network_paths_wildcards_and_excess_depth() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["HTPASS~1", "PROGRA~1.TXT", "ab~123.X", "a\u{e9}bcde~1.ext"] {
+        std::fs::write(root.path().join(name), b"not published").unwrap();
+        assert!(open_regular_file_beneath(root.path(), Path::new(name)).is_err());
+    }
+    for name in ["a~text", "verylong~1", "file~1.long"] {
+        assert!(!looks_like_short_name(OsStr::new(name)));
+    }
+    for path in [
+        r"\\host\share\file",
+        r"\\?\UNC\host\share\file",
+        r"\\.\pipe\name",
+    ] {
+        assert!(absolute_root_and_optional_relative(Path::new(path)).is_err());
+    }
+    for pattern in ["a*", "a?", "a<", "a>", "a\""] {
+        assert_eq!(
+            is_local_socket(&root.path().join(pattern))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let plain = root.path().join("plain");
+    std::fs::write(&plain, b"not a socket").unwrap();
+    assert!(!is_local_socket(&plain).unwrap());
+    let deep: PathBuf = std::iter::repeat_n("x", 256).collect();
+    assert_eq!(validated_relative_components(&deep).unwrap().len(), 256);
+    assert_eq!(
+        open_regular_file_beneath(root.path(), &deep)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let too_deep = deep.join("x");
+    assert!(validated_relative_components(&too_deep).is_err());
+    assert!(open_absolute_parent(&root.path().join(&too_deep)).is_err());
+    assert_eq!(
+        open_regular_file_beneath(root.path(), &too_deep)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn root_targets_use_the_requested_access_without_changing_the_acl() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, _) = absolute_root_and_optional_relative(dir.path()).unwrap();
+    for access in [WRITE_DAC | READ_CONTROL, GENERIC_WRITE | READ_CONTROL] {
+        let expected = open_root_directory(&drive, access | FILE_READ_ATTRIBUTES | SYNCHRONIZE);
+        let actual = open_existing_directory_with_ancestors(&drive, access);
+        assert_eq!(
+            actual.err().map(|e| e.kind()),
+            expected.err().map(|e| e.kind())
+        );
+    }
+    assert!(open_existing_regular_file(&drive, false).is_err());
+}
+
+#[test]
+fn recognizes_bound_local_socket_by_handle() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("s");
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+    socket
+        .bind(&socket2::SockAddr::unix(dunce::simplified(&path)).unwrap())
+        .unwrap();
+    assert!(is_local_socket(&path).unwrap());
 }
 
 #[test]
@@ -187,10 +354,14 @@ fn rejects_directory_junction_component() {
     assert!(status.success(), "failed to create test directory junction");
 
     let result = open_regular_file_beneath(root.path(), Path::new("junction/secret.txt"));
+    std::fs::create_dir(outside.path().join("site")).unwrap();
+    std::fs::write(outside.path().join("site/public"), b"fixture").unwrap();
+    let above = open_regular_file_beneath(&junction.join("site"), Path::new("public"));
     let absolute_result = inspect_absolute_path(&junction.join("secret.txt"));
     std::fs::remove_dir(&junction).unwrap();
 
     assert!(result.is_err(), "directory junction traversal was accepted");
+    assert!(above.is_err(), "junction above the root was followed");
     assert!(
         absolute_result.is_err(),
         "absolute inspection accepted a directory junction"

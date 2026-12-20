@@ -89,8 +89,12 @@ fn restart_after_each_install_step_selects_only_a_complete_generation() {
             for step in 1..=stop {
                 match step {
                     1 => begin_certificate_install(dir, txn, false, false, owner, fd).unwrap(),
-                    2 => write_new_file(dir, &ct, new.0.as_bytes(), 0o644, owner, fd).unwrap(),
-                    3 => write_new_file(dir, &kt, new.1.as_bytes(), 0o600, owner, fd).unwrap(),
+                    2 => {
+                        drop(write_new_file(dir, &ct, new.0.as_bytes(), 0o644, owner, fd).unwrap())
+                    }
+                    3 => {
+                        drop(write_new_file(dir, &kt, new.1.as_bytes(), 0o600, owner, fd).unwrap())
+                    }
                     4 => assert_eq!(
                         backup_existing_file(dir, &paths.cert_path, &cb, fd).unwrap(),
                         existed

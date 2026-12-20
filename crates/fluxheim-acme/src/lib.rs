@@ -467,6 +467,7 @@ pub fn load_external_account_binding(
     )?))
 }
 
+#[cfg(not(windows))]
 fn write_challenge_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);

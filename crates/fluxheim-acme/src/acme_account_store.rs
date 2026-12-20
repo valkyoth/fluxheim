@@ -370,13 +370,14 @@ pub(crate) fn store_account_credentials_locked(
         unique_transaction_id().map_err(|error| account_store_io_error(directory, error))?;
     let tmp_path = directory.join(format!(".credentials.{transaction}.tmp"));
     let result = (|| {
-        contents.with_secret(|contents| write_account_credentials_file(&tmp_path, contents))?;
-        fs::rename(&tmp_path, &credentials_path.path)
-            .map_err(|error| account_store_io_error(&credentials_path.path, error))?;
+        contents.with_secret(|contents| {
+            write_account_credentials_file(&tmp_path, &credentials_path.path, contents)
+        })?;
         sync_account_directory(directory)?;
         Ok(())
     })();
 
+    #[cfg(not(windows))]
     if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
     }

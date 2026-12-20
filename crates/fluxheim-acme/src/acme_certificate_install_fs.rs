@@ -373,6 +373,30 @@ pub(super) fn certificate_file_name_in_directory<'a>(
         })
 }
 
+pub(super) fn publish_certificate_file(
+    file: fs::File,
+    directory: &Path,
+    source: &Path,
+    destination: &Path,
+    directory_fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    #[cfg(windows)]
+    {
+        let _ = (directory, source, directory_fd);
+        fluxheim_windows_security::replace_open_regular_file(&file, destination).map_err(|error| {
+            AcmeCertificateInstallError::Io {
+                path: destination.to_path_buf(),
+                error,
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        drop(file);
+        rename_certificate_file(directory, source, destination, directory_fd)
+    }
+}
+
 pub(super) fn rename_certificate_file(
     directory: &Path,
     source: &Path,
@@ -399,7 +423,7 @@ pub(super) fn rename_certificate_file(
     {
         let _ = (directory, directory_fd);
         #[cfg(windows)]
-        let result = fluxheim_windows_security::rename_regular_file(source, destination);
+        let result = fluxheim_windows_security::replace_regular_file(source, destination);
         #[cfg(not(windows))]
         let result = fs::rename(source, destination);
         result.map_err(|error| AcmeCertificateInstallError::Io {

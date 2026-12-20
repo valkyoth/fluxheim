@@ -29,8 +29,10 @@ type Input = io::Stdin;
 fn identity(config: &Config) -> Result<[u8; 32], Error> {
     use crate::internal_crypto::{FluxheimSnapshotCryptoProvider, admin_mac_provider};
     use fluxheim_snapshot::SnapshotCryptoProvider;
-    let data = zeroize::Zeroizing::new(serde_json::to_vec(config)?);
-    Ok(FluxheimSnapshotCryptoProvider(admin_mac_provider()).sha256(&[MAGIC, &data])?)
+    let data = sanitization::SecretVec::from_vec(serde_json::to_vec(config)?);
+    Ok(data.with_secret(|bytes| {
+        FluxheimSnapshotCryptoProvider(admin_mac_provider()).sha256(&[MAGIC, bytes])
+    })?)
 }
 
 pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Sender)> {
@@ -82,10 +84,7 @@ pub(super) async fn activate(
         unix::pass(pipe, socket).await?;
         #[cfg(windows)]
         {
-            let pid = child
-                .id()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-            pipe.write_all(&listener::duplicate_for_child(socket, pid)?)
+            pipe.write_all(&listener::duplicate_for_child(socket, child)?)
                 .await?;
         }
     }

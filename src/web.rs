@@ -303,7 +303,7 @@ impl StaticFile {
     #[cfg(feature = "proxy")]
     pub fn cache_identity(&self) -> String {
         #[cfg(unix)]
-        let device_inode = Some((self.device, self.inode));
+        let device_inode = Some((self.device, self.inode.into()));
         #[cfg(not(unix))]
         let device_inode = None;
 

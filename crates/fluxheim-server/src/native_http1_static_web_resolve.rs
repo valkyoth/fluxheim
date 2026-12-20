@@ -207,7 +207,7 @@ impl NativeHttp1StaticWeb {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
-            (metadata.dev(), metadata.ino())
+            (metadata.dev(), metadata.ino().into())
         };
 
         Ok(NativeStaticFile {

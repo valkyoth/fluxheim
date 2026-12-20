@@ -201,6 +201,12 @@ impl NativeSafeDiskCachePath {
         Ok(paths)
     }
 
+    pub(super) fn replace_open(&self, file: &std::fs::File) -> std::io::Result<()> {
+        self.validate_parent()?;
+        reject_existing_reparse_point_if_present(&self.path)?;
+        fluxheim_windows_security::replace_open_regular_file(file, &self.path)
+    }
+
     pub(super) fn rename_from(&self, source: &Self) -> std::io::Result<()> {
         self.validate_parent()?;
         source.validate_parent()?;

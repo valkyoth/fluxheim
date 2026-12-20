@@ -105,7 +105,7 @@ fn ace_is_allow(ace_type: AceType) -> bool {
 
 fn trusted_sids() -> std::io::Result<Vec<LocalBox<Sid>>> {
     Ok(vec![
-        windows_permissions::utilities::current_process_sid()?,
+        parse_sid(&fluxheim_windows_security::process_sid()?)?,
         parse_sid("S-1-5-18")?,
         parse_sid("S-1-5-32-544")?,
         parse_sid(TRUSTED_INSTALLER_SID)?,

@@ -297,11 +297,10 @@ impl StorageBinSafePath {
         self.open(true, true, false)
     }
 
-    pub(crate) fn rename_from(&self, source: &StorageBinSafePath) -> std::io::Result<()> {
+    pub(crate) fn replace_open(&self, file: &std::fs::File) -> std::io::Result<()> {
         self.validate_parent()?;
-        source.validate_parent()?;
         reject_existing_reparse_point_if_present(&self.path)?;
-        fluxheim_windows_security::rename_regular_file(&source.path, &self.path)
+        fluxheim_windows_security::replace_open_regular_file(file, &self.path)
     }
 
     pub(crate) fn remove_file(&self) -> std::io::Result<()> {

@@ -1490,6 +1490,7 @@ dependencies = [
  "dunce",
  "socket2",
  "tempfile",
+ "tokio",
  "windows-permissions",
  "windows-sys 0.61.2",
 ]

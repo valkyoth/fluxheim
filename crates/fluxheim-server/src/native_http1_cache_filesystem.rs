@@ -422,7 +422,11 @@ impl NativeDiskCache {
     }
 }
 
-fn write_new_temporary(path: &Path, temporary: PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_new_temporary(
+    path: &Path,
+    temporary: PathBuf,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     let tmp_safe = NativeSafeDiskCachePath::from_path(temporary);
     let destination = NativeSafeDiskCachePath::from_path(path.to_path_buf());
     // A failed exclusive create confers no ownership and must not unlink.
@@ -430,14 +434,20 @@ fn write_new_temporary(path: &Path, temporary: PathBuf, bytes: &[u8]) -> std::io
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
-        destination.rename_from(&tmp_safe)?;
-        destination.sync_parent_dir()
+        #[cfg(windows)]
+        return destination.replace_open(&file);
+        #[cfg(not(windows))]
+        destination.rename_from(&tmp_safe)
     })();
-    drop(file);
     if result.is_err() {
+        #[cfg(windows)]
+        let _ = fluxheim_windows_security::remove_open_regular_file(&file);
+        #[cfg(not(windows))]
         let _ = tmp_safe.remove_file();
     }
-    result
+    result?;
+    drop(file);
+    destination.sync_parent_dir()
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ pub struct StaticCacheIdentity<'a> {
     pub path: &'a Path,
     pub len: u64,
     pub modified: Option<SystemTime>,
-    pub device_inode: Option<(u64, u64)>,
+    pub device_inode: Option<(u64, u128)>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

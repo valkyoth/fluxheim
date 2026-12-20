@@ -254,6 +254,12 @@ are rejected. Symlinked roots, intermediate directories and leaf files are not
 supported. Unix file opens traverse with no-follow directory handles; Windows
 uses its handle-relative security helper. Files must be regular files.
 
+On Windows, use a local drive and the real directory path, including every
+directory above the site root. Junctions, UNC shares and mapped network drives
+are not supported. Use long filenames in URLs. A requested component shaped
+like a DOS short name (for example, `REPORT~1.TXT`) is refused even if it is
+the file's literal name. Rename such files before deploying.
+
 Publish a completed file by renaming it into place on the same filesystem.
 Fluxheim opens the file before planning the response. A request that already
 opened the old version can finish with its old bytes, range and headers; a

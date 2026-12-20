@@ -4,7 +4,6 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use sanitization::SecretVec;
 use sanitization::ct::ConstantTimeEq as _;
 use sha2::{Digest as _, Sha256};
-use std::io::Write as _;
 use std::path::PathBuf;
 
 const ACCOUNT_BOOTSTRAP_MAGIC: &[u8] = b"FLUXHEIM-ACME-ACCOUNT-KEY-V1\0";
@@ -227,11 +226,12 @@ fn write_pending_key(
         key_der.with_secret(|key| record[key_start..].copy_from_slice(key));
     });
     let result = (|| {
-        record.with_secret(|record| write_account_credentials_file(&temporary, record))?;
-        fs::rename(&temporary, pending_path)
-            .map_err(|error| account_store_io_error(pending_path, error))?;
+        record.with_secret(|record| {
+            write_account_credentials_file(&temporary, pending_path, record)
+        })?;
         sync_account_directory(directory)
     })();
+    #[cfg(not(windows))]
     if result.is_err() && sanitize_and_remove_pending_key(directory, &temporary).is_err() {
         log::error!(
             target: "fluxheim::security",
@@ -331,36 +331,29 @@ fn sanitize_and_remove_pending_key(
             message: "pending account key cannot be safely sanitized".to_owned(),
         });
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true);
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(super::UNIX_O_NOFOLLOW);
-    }
-    let mut file = options
-        .open(path)
+    #[cfg(windows)]
+    let mut file = fluxheim_config::fs_trust::open_confidential_file_for_removal(path, true)
         .map_err(|error| account_store_io_error(path, error))?;
-    let zeros = [0_u8; 512];
-    let mut remaining = metadata.len();
-    while remaining != 0 {
-        let length = usize::try_from(remaining.min(zeros.len() as u64)).map_err(|_| {
-            AcmeAccountStoreError::Oversized {
-                path: path.to_path_buf(),
-                max_bytes: MAX_ACCOUNT_BOOTSTRAP_BYTES,
-            }
-        })?;
-        file.write_all(&zeros[..length])
-            .map_err(|error| account_store_io_error(path, error))?;
-        remaining -= length as u64;
-    }
-    file.sync_all()
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(super::UNIX_O_NOFOLLOW);
+        }
+        options
+            .open(path)
+            .map_err(|error| account_store_io_error(path, error))?
+    };
+    fs_ops::wipe_account_file(&mut file, MAX_ACCOUNT_BOOTSTRAP_BYTES)
         .map_err(|error| account_store_io_error(path, error))?;
-    file.set_len(0)
-        .map_err(|error| account_store_io_error(path, error))?;
-    file.sync_all()
+    #[cfg(windows)]
+    fluxheim_windows_security::remove_open_regular_file(&file)
         .map_err(|error| account_store_io_error(path, error))?;
     drop(file);
+    #[cfg(not(windows))]
     fs::remove_file(path).map_err(|error| account_store_io_error(path, error))?;
     sync_account_directory(directory)
 }

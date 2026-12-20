@@ -1,6 +1,9 @@
 # Windows Filesystem Security Audit
 
-Audit date: 2026-12-15
+Audit date: 2026-12-20
+
+The December 20 update records the implementation changes and regression
+checks. It is not an independent review of the new code.
 
 This record covers the Windows filesystem security boundary used by Fluxheim
 1.9.0 development. The original dependency review was recorded on 2026-09-12.
@@ -18,8 +21,6 @@ The review followed every production call from
 `crates/fluxheim-config/src/fs_trust_windows.rs` through:
 
 - `LocalBox` allocation ownership and `LocalFree` destruction;
-- current-process token opening, bounded `GetTokenInformation`, SID copying,
-  and handle closure;
 - SDDL-to-descriptor and string-to-SID allocations;
 - handle-based `GetSecurityInfo` and `SetSecurityInfo`;
 - owner and DACL references whose lifetime remains bounded by the owning
@@ -32,8 +33,7 @@ The review followed every production call from
 The reviewed allocation APIs return memory documented for `LocalFree`; each
 successful allocation is owned by one `LocalBox`. ACL and SID references point
 inside the live descriptor allocation and are not retained. ACE indexes are
-bounded by the count returned by `GetAclInformation`. Process token handles are
-closed on success and non-resize error paths. `LocalBox<T>` only implements
+bounded by the count returned by `GetAclInformation`. `LocalBox<T>` only implements
 `Send` or `Sync` when `T` does, and Windows serializes the process local heap.
 
 Fluxheim does not use the dependency's name-based descriptor lookup in
@@ -52,20 +52,21 @@ account. Any change to that value requires a fresh ACL-policy review.
 `crates/fluxheim-windows-security` is the only first-party crate permitted to
 use unsafe Rust for handle-relative Windows path traversal and mutation. The
 reviewed source digest is
-`90c12bc95f7d168c7d1b63b3fb727ad8878960ebde0f369c950c9ac127302223`.
+`5cdf65d7cad9b72bbc6573e53cc5fc778a85be1450860ecfd660fcee0ed34555`.
 It covers, in this order, each UTF-8 path, a NUL delimiter, the complete file,
 and another NUL delimiter for:
 
 - `crates/fluxheim-windows-security/src/lib.rs`;
 - `crates/fluxheim-windows-security/src/file_mutation.rs`;
 - `crates/fluxheim-windows-security/src/path_handles.rs`;
-- `crates/fluxheim-windows-security/src/relative_open.rs`; and
-- `crates/fluxheim-windows-security/src/listener.rs`.
+- `crates/fluxheim-windows-security/src/relative_open.rs`;
+- `crates/fluxheim-windows-security/src/listener.rs`; and
+- `crates/fluxheim-windows-security/src/private_acl.rs`.
 
 First-party unsafe operations and their reviewed invariants are:
 
-- The optional foreground handoff supervisor passes the PID of the child it
-  just started to [WSADuplicateSocketW](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaduplicatesocketw).
+- The handoff helper borrows the supervisor's live child process and uses
+  its PID for [WSADuplicateSocketW](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaduplicatesocketw).
   It borrows a live listener and supplies a fully initialized, aligned
   `WSAPROTOCOL_INFOW`. Only the private child pipe carries this record. The
   public upgrade command cannot supply protocol records, PIDs or binary paths.
@@ -81,11 +82,11 @@ First-party unsafe operations and their reviewed invariants are:
   configured local address before activation. Rust drops rejected listeners.
   Native tests cover original-handle closure and a live two-listener switch.
 
-- The ACME socket probe uses `FindFirstFileW` on the fixed socket name in
-  the private publication directory. The UTF-16 input is NUL-terminated;
-  embedded NULs and wildcard leaf names are rejected. Its aligned
-  `WIN32_FIND_DATAW` is inspected only on success. Each successful search
-  handle is closed once with `FindClose`. Both the reparse attribute and
+- `GetDriveTypeW` receives only a terminated drive root. The helper accepts
+  local drive types, not remote or unknown types. UNC and device prefixes
+  are rejected before this call.
+- The ACME socket probe uses `GetFileInformationByHandleEx` with
+  `FileAttributeTagInfo` on an opened entry. Both the reparse attribute and
   the exact AF_UNIX tag must match, so ordinary files and other reparse tags
   are not classified as sockets. This is classification, not an ACL check
   or an atomic delete: the directory is service-private and the gateway
@@ -101,7 +102,7 @@ First-party unsafe operations and their reviewed invariants are:
   handles plus bounded, aligned rename or hard-link structures whose UTF-16
   payload lengths are checked before allocation and raw writes;
 - `SetFileInformationByHandle` receives a live file handle opened with delete
-  access and an exact `FILE_DISPOSITION_INFO` value;
+  access and an exact `FILE_DISPOSITION_INFO_EX` or `FILE_DISPOSITION_INFO` value;
 - `GetFileInformationByHandle` receives a borrowed live `File` handle and a
   correctly aligned, initialized `BY_HANDLE_FILE_INFORMATION` output. Failure
   returns the OS error before inspecting output. The single-link caller requires
@@ -162,3 +163,24 @@ may be reused after deletion. The API does not change the FFI surface, access
 rights, or handle ownership. The native Windows tests cover replacement while
 the original handle remains open, cache misses for the new file and continued
 access to the original bytes. The single-link tests remain unchanged.
+
+## December 20 Handle and ACL Update
+
+- The configuration crate still uses windows-permissions for ACL inspection
+  and updates. The helper uses it only in tests. Production token lookup uses
+  an owned process-token handle and pointer-aligned storage for
+  `GetTokenInformation`. The buffer remains live through
+  `ConvertSidToStringSidW`. Its returned string and the descriptor returned by
+  `ConvertStringSecurityDescriptorToSecurityDescriptorW` each have one
+  `LocalFree` owner. The protected descriptor lives through creation; private
+  directory entries carry both inheritance flags, private files neither.
+- Identity now uses `GetFileInformationByHandleEx` with `FileIdInfo` and the
+  matching initialized record. The full 128-bit identifier is retained.
+- Rename and link requests copy UTF-16 from the allocation base plus the
+  declared field offset. Storage covers both the structure and name. Ordinary
+  rename refuses collisions. Explicit replacement uses `FileRenameInformationEx`;
+  both replacement and deletion try POSIX semantics first and fall back only
+  on unsupported-operation errors. No fallback reopens the source path.
+- Tests cover private ACL creation and child inheritance, root junctions,
+  retained source identity, collision refusal, concurrent readers, single-unit
+  names, socket recognition and native listener handoff.

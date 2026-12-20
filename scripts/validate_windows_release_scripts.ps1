@@ -332,6 +332,8 @@ foreach ($required in @(
     'opened_file_has_insecure_confidential_permissions',
     'fluxheim_windows_security::open_existing_regular_file_with_ancestors',
     'fluxheim_windows_security::create_new_regular_file_with_ancestors',
+    'fluxheim_windows_security::open_for_removal_with_ancestors',
+    'fluxheim_windows_security::private_acl_sddl',
     'create_confidential_file',
     'open_or_create_confidential_file',
     'create_private_directory_all',
@@ -386,6 +388,8 @@ $windowsCapability = @(
     Get-Content -LiteralPath `
         (Join-Path $root 'crates/fluxheim-windows-security/src/relative_open.rs') -Raw
     Get-Content -LiteralPath `
+        (Join-Path $root 'crates/fluxheim-windows-security/src/private_acl.rs') -Raw
+    Get-Content -LiteralPath `
         (Join-Path $root 'crates/fluxheim-windows-security/src/windows_security_tests.rs') -Raw
 ) -join "`n"
 foreach ($required in @(
@@ -395,12 +399,18 @@ foreach ($required in @(
     'FILE_OPEN_REPARSE_POINT',
     'FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE',
     'create_new_exclusive_regular_file_with_ancestors',
-    'GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS | READ_CONTROL | WRITE_DAC',
+    'PrivateAcl::new(false)?',
+    'private_creation_is_protected_and_exclusive_before_first_write',
+    'OICI',
     'newly_created_regular_file_handle_supports_rejection_cleanup',
     'create_private_directory',
     'create_relative_private_directory',
     'private_directory_creation_rejects_a_junction_parent',
     'create_hard_link_regular_file',
+    'create_hard_link_open_regular_file',
+    'replace_open_regular_file',
+    'rename_open_regular_file',
+    'pinned_source_is_not_reopened_for_link_rename_or_delete',
     'rename_regular_file',
     'remove_regular_file',
     'absolute_create_rename_open_and_remove_stay_handle_relative',
@@ -410,11 +420,15 @@ foreach ($required in @(
         throw "Windows handle-relative filesystem boundary is missing required behavior: $required"
     }
 }
+if (($windowsCapability -replace '\s+', ' ') -notlike '*GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS | READ_CONTROL | WRITE_DAC*') {
+    throw 'Windows exclusive private-file creation must request all required handle rights'
+}
 $windowsDirectoryMutation = Get-Content -LiteralPath `
     (Join-Path $root 'crates/fluxheim-windows-security/src/file_mutation.rs') -Raw
 foreach ($required in @(
     'open_absolute_parent(path)?',
-    'create_relative_private_directory(&parent, &name, descriptor.as_ptr().cast())?'
+    'PrivateAcl::new(true)?',
+    'create_relative_private_directory(&parent, &name, &descriptor)?'
 )) {
     if (-not $windowsDirectoryMutation.Contains($required)) {
         throw "Windows private-directory creation is missing retained-parent behavior: $required"
@@ -432,7 +446,7 @@ foreach ($relative in @(
     foreach ($required in @(
         'fluxheim_config::fs_trust::open_regular_file',
         'fluxheim_config::fs_trust::create_regular_file',
-        'fluxheim_windows_security::rename_regular_file',
+        'fluxheim_windows_security::replace_open_regular_file',
         'fluxheim_windows_security::remove_regular_file'
     )) {
         if (-not $cachePath.Contains($required)) {

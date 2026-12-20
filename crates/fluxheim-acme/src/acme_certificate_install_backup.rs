@@ -55,8 +55,8 @@ pub(super) fn backup_existing_file(
 
     #[cfg(windows)]
     {
-        match fluxheim_windows_security::open_existing_regular_file(path, false) {
-            Ok(file) => drop(file),
+        let source = match fluxheim_windows_security::open_regular_file_for_mutation(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 return Err(AcmeCertificateInstallError::Io {
@@ -64,9 +64,9 @@ pub(super) fn backup_existing_file(
                     error,
                 });
             }
-        }
+        };
         ensure_backup_slot_is_empty(directory, backup, None)?;
-        match fluxheim_windows_security::create_hard_link_regular_file(path, backup) {
+        match fluxheim_windows_security::create_hard_link_open_regular_file(&source, backup) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Err(AcmeCertificateInstallError::UnsafePath {

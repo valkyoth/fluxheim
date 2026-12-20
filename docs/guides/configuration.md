@@ -195,7 +195,10 @@ Configuration paths must remain controlled by the service administrator:
   leave the old mount in place and rely on the image default.
 - On Windows, the loader uses the filesystem-trust ACL checks and rejects
   untrusted writes and link/reparse paths. NTFS ACLs, not Unix `chmod`, govern
-  access. Use the intended runtime account and protected directories.
+  access. Use a local drive, not a UNC share, mapped network drive or device
+  path. New private directories grant inheritable access to the service
+  identity, Local System and local Administrators. Run setup and the service
+  under the intended account; review existing files separately.
 - A read-only container mount does not repair untrusted ownership or ancestor
   permissions. See [rootless config ownership](build-and-podman.md#rootless-config-ownership).
 - File identity and metadata checks reject observed replacement/in-place
