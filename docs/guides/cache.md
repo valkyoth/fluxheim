@@ -124,6 +124,14 @@ point; on Windows grant access only to the service identity and trusted
 administrators. Keep every parent trustworthy and avoid symlinks/reparse points.
 For a container, persist the directory in a correctly owned, labeled volume.
 
+On Windows, new cache objects, indexes, manifests and bins get a protected
+ACL at creation. Bins allow concurrent opens by authorized processes; temporary
+files stay exclusive until publication. Upgrades do not rewrite existing
+file ACLs. Before reusing a cache directory, check that only the service
+identity, Local System and trusted administrators can read the files.
+Otherwise start with a fresh private directory. Keep lock files and the
+directory itself private too.
+
 To use disk only, change the existing `[cache.memory]` table to `enabled =
 false`. Do not append another `[cache.memory]` table: duplicate TOML tables
 are invalid. Every enabled tier's budget must be at least `max_object_bytes`.

@@ -136,6 +136,26 @@ fn confidential_removal_requires_an_exclusive_single_link_handle() {
 }
 
 #[test]
+fn private_creation_rejects_ambiguous_verbatim_inputs_before_normalizing() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(parent.join("nested")).unwrap();
+    for suffix in [r"nested/leaf", r"nested\."] {
+        let mut path = parent.clone().into_os_string();
+        path.push(r"\");
+        path.push(suffix);
+        assert_eq!(
+            create_confidential_file(std::path::Path::new(&path))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+    assert!(!parent.join("leaf").exists());
+    assert_eq!(std::fs::read_dir(parent.join("nested")).unwrap().count(), 0);
+}
+
+#[test]
 fn confidential_reopen_allows_readable_integrity_safe_parent() {
     let directory = tempfile::tempdir().unwrap();
     install_everyone_acl(directory.path(), "FR");

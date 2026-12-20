@@ -254,9 +254,12 @@ are rejected. Symlinked roots, intermediate directories and leaf files are not
 supported. Unix file opens traverse with no-follow directory handles; Windows
 uses its handle-relative security helper. Files must be regular files.
 
-On Windows, use a local drive and the real directory path, including every
-directory above the site root. Junctions, UNC shares and mapped network drives
-are not supported. Use long filenames in URLs. A requested component shaped
+On Windows, use a local NTFS or ReFS volume with full file ID support.
+FAT and exFAT are not supported for static file identity. Use the real path,
+including every directory above the site root. Startup must be able to read
+the directory ACLs. Opening a known file does not require listing its parents.
+Junctions, UNC shares and mapped network drives are not supported. Use long
+filenames in URLs. A requested component shaped
 like a DOS short name (for example, `REPORT~1.TXT`) is refused even if it is
 the file's literal name. Rename such files before deploying.
 

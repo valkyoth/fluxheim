@@ -256,10 +256,10 @@ impl StorageBinSafePath {
     fn open(&self, read: bool, write: bool, create_new: bool) -> std::io::Result<std::fs::File> {
         self.validate_parent()?;
         let file = match (read, write, create_new) {
-            (false, true, true) => {
-                fluxheim_config::fs_trust::create_regular_file(&self.path, false)?
+            (false, true, true) => fluxheim_config::fs_trust::create_confidential_file(&self.path)?,
+            (true, true, true) => {
+                fluxheim_config::fs_trust::create_shared_confidential_file(&self.path)?
             }
-            (true, true, true) => fluxheim_config::fs_trust::create_regular_file(&self.path, true)?,
             (true, false, false) => fluxheim_config::fs_trust::open_regular_file(&self.path)?,
             (true, true, false) => {
                 fluxheim_config::fs_trust::open_regular_file_for_update(&self.path)?
@@ -351,6 +351,29 @@ mod tests {
         path_contains_reparse_point, prepare_storage_bin_data_dir,
         storage_bin_path_contains_symlink,
     };
+
+    #[test]
+    fn new_bins_are_private_but_allow_concurrent_extent_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = super::StorageBinSafePath::from_path(directory.path().join("bin"));
+        let writer = bin.create_new_read_write_file().unwrap();
+        let reader = bin.open_existing_file().unwrap();
+        assert!(
+            !fluxheim_config::fs_trust::opened_file_has_insecure_confidential_permissions(&writer)
+                .unwrap()
+        );
+        assert_eq!(
+            fluxheim_windows_security::file_identity(&writer).unwrap(),
+            fluxheim_windows_security::file_identity(&reader).unwrap()
+        );
+        let temporary = super::StorageBinSafePath::from_path(directory.path().join("index.tmp"));
+        let file = temporary.create_new_file().unwrap();
+        assert!(
+            !fluxheim_config::fs_trust::opened_file_has_insecure_confidential_permissions(&file)
+                .unwrap()
+        );
+        assert!(temporary.open_existing_file().is_err());
+    }
 
     #[test]
     fn absolute_storage_bin_root_skips_bare_windows_prefix() {

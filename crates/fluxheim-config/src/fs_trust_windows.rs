@@ -110,6 +110,21 @@ pub fn create_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
     let absolute = absolute_path(path)?;
     let opened =
         fluxheim_windows_security::create_new_exclusive_regular_file_with_ancestors(&absolute)?;
+    validate_confidential_creation(opened)
+}
+
+/// For data files whose independent extents are accessed concurrently.
+/// The protected DACL is installed atomically, not after opening the file.
+pub fn create_shared_confidential_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let opened = fluxheim_windows_security::create_new_shared_private_file_with_ancestors(
+        &absolute_path(path)?,
+    )?;
+    validate_confidential_creation(opened)
+}
+
+fn validate_confidential_creation(
+    opened: fluxheim_windows_security::RetainedPathHandles,
+) -> std::io::Result<std::fs::File> {
     let ancestor_count = opened.handles().len().saturating_sub(1);
     let insecure_parent = match retained_handles_have_insecure_permissions(
         &opened.handles()[..ancestor_count],
@@ -422,10 +437,13 @@ fn absolute_path(path: &Path) -> std::io::Result<PathBuf> {
     let mut normalized = PathBuf::new();
     for component in absolute.components() {
         match component {
+            Component::Normal(name) if name.as_encoded_bytes().contains(&b'/') => {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
             Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
                 normalized.push(component.as_os_str());
             }
-            Component::CurDir => {}
+            Component::CurDir => return Err(std::io::ErrorKind::InvalidInput.into()),
             Component::ParentDir => {
                 if !normalized.pop() {
                     return Err(std::io::Error::new(

@@ -10,6 +10,71 @@ fn rejects_non_relative_components_before_native_open() {
 }
 
 #[test]
+fn static_open_does_not_require_parent_listing() {
+    use windows_permissions::constants::{SeObjectType, SecurityInformation};
+    use windows_permissions::wrappers::SetNamedSecurityInfo;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let root = parent.join("site");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("asset"), b"content").unwrap();
+    let set = |sddl: &str| {
+        let descriptor: windows_permissions::LocalBox<windows_permissions::SecurityDescriptor> =
+            sddl.parse().unwrap();
+        SetNamedSecurityInfo(
+            &parent,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Dacl,
+            None,
+            None,
+            descriptor.dacl(),
+            None,
+        )
+        .unwrap();
+    };
+    let user = process_sid().unwrap();
+    set(&format!("D:(D;;0x1;;;WD)(A;;FA;;;{user})"));
+    let listing = std::fs::read_dir(&parent);
+    let inspected = inspect_absolute_path(&root);
+    let opened = open_regular_file_beneath(&root, Path::new("asset"));
+    set(&format!("D:(A;;FA;;;{user})"));
+    assert_eq!(listing.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(inspected.unwrap().target_exists());
+    let mut body = String::new();
+    opened.unwrap().read_to_string(&mut body).unwrap();
+    assert_eq!(body, "content");
+}
+
+#[test]
+fn private_creation_uses_one_validated_verbatim_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let nested = root.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    for suffix in [r"nested/leaf", r"nested\."] {
+        let mut path = root.clone().into_os_string();
+        path.push(r"\");
+        path.push(suffix);
+        assert!(
+            matches!(create_new_exclusive_regular_file_with_ancestors(Path::new(&path)),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+        );
+    }
+    assert!(!root.join("leaf").exists());
+    assert_eq!(std::fs::read_dir(&nested).unwrap().count(), 0);
+    let valid = nested.join("leaf");
+    drop(create_new_exclusive_regular_file_with_ancestors(&valid).unwrap());
+    assert_private_acl(&valid, false);
+    let shared = nested.join("bin");
+    let opened = create_new_shared_private_file_with_ancestors(&shared).unwrap();
+    assert_private_acl(&shared, false);
+    assert_eq!(
+        file_identity(opened.target().unwrap()).unwrap(),
+        file_identity(&File::open(&shared).unwrap()).unwrap()
+    );
+}
+
+#[test]
 fn opens_nested_regular_file_relative_to_retained_directories() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("nested")).unwrap();
@@ -281,7 +346,15 @@ fn rejects_aliases_devices_network_paths_wildcards_and_excess_depth() {
 fn root_targets_use_the_requested_access_without_changing_the_acl() {
     let dir = tempfile::tempdir().unwrap();
     let (drive, _) = absolute_root_and_optional_relative(dir.path()).unwrap();
-    for access in [WRITE_DAC | READ_CONTROL, GENERIC_WRITE | READ_CONTROL] {
+    for root in [&drive, &drive.canonicalize().unwrap()] {
+        assert_eq!(
+            open_existing_directory_for_acl_update(root)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for access in [READ_CONTROL, GENERIC_WRITE | READ_CONTROL] {
         let expected = open_root_directory(&drive, access | FILE_READ_ATTRIBUTES | SYNCHRONIZE);
         let actual = open_existing_directory_with_ancestors(&drive, access);
         assert_eq!(

@@ -12,8 +12,8 @@ use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_OPEN, FILE_OPEN_IF
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, SYNCHRONIZE, WRITE_DAC,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
+    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WRITE_DAC,
 };
 
 mod file_mutation;
@@ -104,56 +104,48 @@ use relative_open::{RequiredPathType, open_relative_component};
 /// any component of the absolute root or relative path. Each directory handle
 /// remains live until its child has been opened.
 pub fn open_regular_file_beneath(root: &Path, relative: &Path) -> io::Result<File> {
-    let components = validated_relative_components(relative)?;
-    let depth = root
-        .components()
-        .filter(|c| matches!(c, Component::Normal(_)))
-        .count();
-    if depth.saturating_add(components.len()) > MAX_COMPONENTS {
+    let (drive, parent) = absolute_root_and_optional_relative(root)?;
+    let directories = if parent.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        validated_relative_components(&parent)?
+    };
+    let mut components = validated_relative_components(relative)?;
+    if directories.len().saturating_add(components.len()) > MAX_COMPONENTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    for component in &components {
-        if looks_like_short_name(component) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+    if components.iter().any(|name| looks_like_short_name(name)) {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut directory =
-        open_existing_directory_with_ancestors(root, FILE_LIST_DIRECTORY)?.into_target()?;
-
-    for (index, component) in components.iter().enumerate() {
-        let final_component = index + 1 == components.len();
-        let opened = open_relative_component(
+    let leaf = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
+    // Serving a known asset needs neither directory listing nor ACL inspection.
+    const TRAVERSE: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let mut directory = open_root_directory(&drive, TRAVERSE)?;
+    for component in directories.into_iter().chain(components) {
+        directory = open_relative_component(
             &directory,
             component,
-            if final_component {
-                RequiredPathType::RegularFile
-            } else {
-                RequiredPathType::Directory
-            },
-            if final_component {
-                FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE
-            } else {
-                FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE
-            },
+            RequiredPathType::Directory,
+            TRAVERSE,
             FILE_OPEN,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         )?;
-        if final_component {
-            return Ok(opened);
-        }
-        directory = opened;
     }
-
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "relative path is empty",
-    ))
+    open_relative_component(
+        &directory,
+        leaf,
+        RequiredPathType::RegularFile,
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE,
+        FILE_OPEN,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
 }
 
 pub fn open_existing_regular_file(path: &Path, write: bool) -> io::Result<File> {
     open_existing_regular_file_with_ancestors(path, write)?.into_target()
 }
 
+/// Ordinary file with inherited permissions. Not for secrets or cached responses.
 pub fn create_new_regular_file(path: &Path, read: bool) -> io::Result<File> {
     create_new_regular_file_with_ancestors(path, read)?.into_target()
 }
@@ -173,6 +165,7 @@ pub fn create_new_regular_file_with_ancestors(
     )
 }
 
+/// Existing or new ordinary file. Creation inherits the parent ACL.
 pub fn open_or_create_regular_file(path: &Path) -> io::Result<File> {
     open_absolute_regular_file_with_access(path, GENERIC_READ | GENERIC_WRITE, FILE_OPEN_IF)
 }
@@ -215,14 +208,24 @@ pub fn open_for_removal_with_ancestors(
 pub fn create_new_exclusive_regular_file_with_ancestors(
     path: &Path,
 ) -> io::Result<RetainedPathHandles> {
-    let (_, relative) = absolute_root_and_relative(path)?;
-    let name = validated_relative_components(&relative)?
-        .pop()
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let mut retained = open_existing_directory_with_ancestors(
-        path.parent().ok_or(io::ErrorKind::InvalidInput)?,
-        READ_CONTROL | FILE_LIST_DIRECTORY,
-    )?;
+    create_private_file(path, 0)
+}
+
+/// Protected at creation like the exclusive variant, but allows concurrent
+/// opens by authorized processes (needed for shared cache bin extents).
+pub fn create_new_shared_private_file_with_ancestors(
+    path: &Path,
+) -> io::Result<RetainedPathHandles> {
+    create_private_file(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+fn create_private_file(path: &Path, share: u32) -> io::Result<RetainedPathHandles> {
+    let (mut parent, relative) = absolute_root_and_relative(path)?;
+    let mut components = validated_relative_components(&relative)?;
+    let name = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
+    parent.extend(components);
+    let mut retained =
+        open_existing_directory_with_ancestors(&parent, READ_CONTROL | FILE_LIST_DIRECTORY)?;
     let acl = private_acl::PrivateAcl::new(false)?;
     let file = relative_open::open_relative_component_with_security(
         retained.target()?,
@@ -236,7 +239,7 @@ pub fn create_new_exclusive_regular_file_with_ancestors(
             | FILE_READ_ATTRIBUTES
             | SYNCHRONIZE,
         FILE_CREATE,
-        0,
+        share,
         Some(&acl),
     )?;
     retained.handles.push(file);
@@ -318,10 +321,13 @@ fn open_absolute_path(
 ) -> io::Result<RetainedPathHandles> {
     let (root, relative) = absolute_root_and_optional_relative(path)?;
     if relative.as_os_str().is_empty() {
-        if !matches!(
-            target_type,
-            RequiredPathType::Directory | RequiredPathType::Any
-        ) {
+        // A service-private DACL must never replace a volume root ACL.
+        if target_access & WRITE_DAC != 0
+            || !matches!(
+                target_type,
+                RequiredPathType::Directory | RequiredPathType::Any
+            )
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let handles = vec![open_root_directory(&root, target_access)?];
@@ -331,7 +337,9 @@ fn open_absolute_path(
         });
     }
     let components = validated_relative_components(&relative)?;
-    let mut handles = vec![open_root_directory(&root, GENERIC_READ)?];
+    // Retained ancestors need READ_CONTROL for ACL verification, not listing.
+    const ANCESTOR_ACCESS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+    let mut handles = vec![open_root_directory(&root, ANCESTOR_ACCESS)?];
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
         let result = open_relative_component(
@@ -347,7 +355,7 @@ fn open_absolute_path(
             if final_component {
                 target_access
             } else {
-                READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE
+                ANCESTOR_ACCESS
             },
             if final_component {
                 target_disposition
@@ -430,8 +438,13 @@ fn absolute_root_and_optional_relative(path: &Path) -> io::Result<(PathBuf, Path
                 root.push(component.as_os_str());
             }
             Component::RootDir => root.push(component.as_os_str()),
-            Component::Normal(_) => relative.push(component.as_os_str()),
-            Component::CurDir => {}
+            Component::Normal(name) => {
+                // In verbatim paths a slash can be part of a single component.
+                // Validate before PathBuf can reinterpret it as a separator.
+                validated_name_wide(name)?;
+                relative.push(name);
+            }
+            Component::CurDir => return Err(io::ErrorKind::InvalidInput.into()),
             Component::ParentDir => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

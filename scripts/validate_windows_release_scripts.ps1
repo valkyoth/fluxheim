@@ -332,6 +332,8 @@ foreach ($required in @(
     'opened_file_has_insecure_confidential_permissions',
     'fluxheim_windows_security::open_existing_regular_file_with_ancestors',
     'fluxheim_windows_security::create_new_regular_file_with_ancestors',
+    'fluxheim_windows_security::create_new_exclusive_regular_file_with_ancestors',
+    'fluxheim_windows_security::create_new_shared_private_file_with_ancestors',
     'fluxheim_windows_security::open_for_removal_with_ancestors',
     'fluxheim_windows_security::private_acl_sddl',
     'create_confidential_file',
@@ -401,6 +403,9 @@ foreach ($required in @(
     'create_new_exclusive_regular_file_with_ancestors',
     'PrivateAcl::new(false)?',
     'private_creation_is_protected_and_exclusive_before_first_write',
+    'private_creation_uses_one_validated_verbatim_path',
+    'static_open_does_not_require_parent_listing',
+    'target_access & WRITE_DAC != 0',
     'OICI',
     'newly_created_regular_file_handle_supports_rejection_cleanup',
     'create_private_directory',
@@ -445,13 +450,20 @@ foreach ($relative in @(
     $cachePath = Get-Content -LiteralPath (Join-Path $root $relative) -Raw
     foreach ($required in @(
         'fluxheim_config::fs_trust::open_regular_file',
-        'fluxheim_config::fs_trust::create_regular_file',
+        'fluxheim_config::fs_trust::create_confidential_file',
         'fluxheim_windows_security::replace_open_regular_file',
         'fluxheim_windows_security::remove_regular_file'
     )) {
         if (-not $cachePath.Contains($required)) {
             throw "Windows cache path boundary is missing handle-relative operation: $relative $required"
         }
+    }
+    if ($cachePath.Contains('fs_trust::create_regular_file(')) {
+        throw "Windows cache data must not inherit its parent ACL: $relative"
+    }
+    if ($relative.EndsWith('storage_bin_fs_windows.rs') -and
+        -not $cachePath.Contains('fs_trust::create_shared_confidential_file(')) {
+        throw 'Storage bins require protected creation with concurrent extent access'
     }
 }
 

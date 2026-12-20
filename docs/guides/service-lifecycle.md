@@ -93,9 +93,11 @@ pid_file = "run/gateway.pid"
 
 Create `run` next to the configuration first. Use a local, service-owned
 directory (mode `0700` on Unix, a private, inheritable ACL on Windows), not
-shared temporary storage. Use simple ASCII filenames starting with a letter
-or digit, followed by letters, digits, dots, underscores or hyphens, at most
-100 bytes including the suffix. Socket paths also have a platform length limit.
+shared temporary storage. On Windows, use NTFS or ReFS with full file ID
+support for PID ownership checks, not FAT or exFAT. Use simple ASCII filenames
+starting with a letter or digit, followed by letters, digits, dots, underscores
+or hyphens, at most 100 bytes including the suffix. Socket paths also have a
+platform length limit.
 
 Fluxheim writes its decimal PID and a newline; **this is not readiness**.
 Startup refuses an unrelated existing PID file or a second owner. A normal

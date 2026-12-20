@@ -159,7 +159,7 @@ impl NativeSafeDiskCachePath {
 
     pub(super) fn create_new_file(&self) -> std::io::Result<std::fs::File> {
         self.validate_parent()?;
-        let file = fluxheim_config::fs_trust::create_regular_file(&self.path, false)?;
+        let file = fluxheim_config::fs_trust::create_confidential_file(&self.path)?;
         let metadata = file.metadata()?;
         if metadata_is_reparse_point(&metadata) || !metadata.is_file() {
             return Err(unsafe_path_error(
@@ -341,6 +341,11 @@ mod tests {
             .unwrap();
 
         assert!(file.metadata().unwrap().is_file());
+        assert!(
+            !fluxheim_config::fs_trust::opened_file_has_insecure_confidential_permissions(&file)
+                .unwrap()
+        );
+        assert!(std::fs::File::open(&temporary).is_err());
         assert!(temporary.is_file());
     }
 

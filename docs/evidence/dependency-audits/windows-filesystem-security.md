@@ -52,7 +52,7 @@ account. Any change to that value requires a fresh ACL-policy review.
 `crates/fluxheim-windows-security` is the only first-party crate permitted to
 use unsafe Rust for handle-relative Windows path traversal and mutation. The
 reviewed source digest is
-`5cdf65d7cad9b72bbc6573e53cc5fc778a85be1450860ecfd660fcee0ed34555`.
+`480020d5317922e430859a28f38b0761c6a81a6f9443fcc947579e683df4a6cb`.
 It covers, in this order, each UTF-8 path, a NUL delimiter, the complete file,
 and another NUL delimiter for:
 
@@ -184,3 +184,22 @@ access to the original bytes. The single-link tests remain unchanged.
 - Tests cover private ACL creation and child inheritance, root junctions,
   retained source identity, collision refusal, concurrent readers, single-unit
   names, socket recognition and native listener handoff.
+
+### December 20 Follow-Up
+
+- Private creation validates verbatim components before rebuilding the path
+  and derives the parent and leaf from that same sequence. Drive roots
+  cannot be opened for DACL replacement. Root inspection and synchronization
+  still request their own access masks.
+- Known static paths use traversal, attribute and synchronization rights on
+  parent directories. The startup trust check additionally reads ACLs.
+  Neither requires directory listing. Identity requires full `FileIdInfo`
+  support; there is no fallback to a truncated identifier.
+- Certificate and account material, snapshot data and temporary cache files
+  use protected exclusive creation. New storage bins use the same protected
+  descriptor with sharing enabled for concurrent extent access. Reopening
+  existing bins does not change their ACLs.
+- Inherited creation remains appropriate for public HTTP-01 challenges,
+  PID records under a checked private parent and coordination locks. Cache
+  lock files do not contain cached payloads or key material. The Windows
+  release validator checks that cache data uses protected creation.
