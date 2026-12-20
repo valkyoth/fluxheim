@@ -267,6 +267,48 @@ mod tests {
             self.0.store(false, Ordering::Release);
         }
     }
+
+    #[cfg(unix)]
+    fn socket_test_root(root: PathBuf) -> PathBuf {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+        if SockAddr::unix(endpoint(&root)).is_ok() {
+            return root;
+        }
+        // A deep checkout can exceed sun_path. Stay under the nearest fitting
+        // owner-controlled ancestor, never a shared temp or environment path.
+        let uid = rustix::process::geteuid().as_raw();
+        let name = format!(".fh-{:016x}", getrandom::u64().unwrap());
+        root.ancestors()
+            .skip(1)
+            .filter(|dir| dir.parent().is_some())
+            .find_map(|dir| {
+                let short = dir.join(&name);
+                SockAddr::unix(endpoint(&short)).ok()?;
+                let meta = dir.symlink_metadata().ok()?;
+                if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+                    return None;
+                }
+                std::fs::DirBuilder::new().mode(0o700).create(&short).ok()?;
+                Some(short)
+            })
+            .expect("need a short user-owned checkout ancestor for the ALPN test")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deep_checkout_uses_a_private_socket_fixture() {
+        use std::os::unix::fs::MetadataExt;
+        let base = fluxheim_common::test_support::test_root();
+        let root = socket_test_root(base.join("x".repeat(120)));
+        assert!(base.starts_with(root.parent().unwrap()));
+        assert!(SockAddr::unix(endpoint(&root)).is_ok());
+        let meta = root.symlink_metadata().unwrap();
+        assert_eq!(meta.uid(), rustix::process::geteuid().as_raw());
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn native_publication_checks_root_before_install_release_death_and_restart() {
         let root =
@@ -300,23 +342,8 @@ mod tests {
                 return;
             }
         }
-        // A deep checkout can exceed sun_path. A shared /tmp ancestor would
-        // violate the broker's trust checks, so use a private home fixture.
         #[cfg(unix)]
-        let root = if SockAddr::unix(endpoint(&root)).is_err() {
-            use std::os::unix::fs::DirBuilderExt as _;
-            let home = std::env::home_dir().unwrap().canonicalize().unwrap();
-            let short = home.join(format!(".fh-{:016x}", getrandom::u64().unwrap()));
-            SockAddr::unix(endpoint(&short))
-                .expect("need a short home directory for the ALPN test");
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&short)
-                .unwrap();
-            short
-        } else {
-            root
-        };
+        let root = socket_test_root(root);
         for _ in 0..2 {
             let broker = Broker::bind(&root, publish.clone()).unwrap();
             assert!(Broker::bind(&root, publish.clone()).is_err());

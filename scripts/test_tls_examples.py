@@ -10,11 +10,28 @@ import ssl
 import unittest
 from unittest.mock import patch
 
-from check_certificate_expiry import main as expiry_check
+from check_certificate_expiry import check, main as expiry_check
 from smoke_tls_examples import rejected, replace_once
 
 
 class ServedCertificateTests(unittest.TestCase):
+    def test_expiry_probe_requires_tls12_without_lowering_stricter_defaults(self):
+        for default, expected in [
+            (ssl.TLSVersion.MINIMUM_SUPPORTED, ssl.TLSVersion.TLSv1_2),
+            (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+            (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3),
+        ]:
+            with (
+                self.subTest(default=default),
+                patch("check_certificate_expiry.ssl.create_default_context") as factory,
+                patch("check_certificate_expiry.socket.create_connection", side_effect=TimeoutError),
+            ):
+                context = factory.return_value
+                context.minimum_version = default
+                with self.assertRaises(TimeoutError):
+                    check("localhost", 443, 14)
+                self.assertEqual(context.minimum_version, expected)
+
     def test_verified_leaf_threshold_and_untrusted_issuer(self):
         fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/tls"
         cert = fixtures / "localhost-cert.pem"

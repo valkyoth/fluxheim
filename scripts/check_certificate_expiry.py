@@ -9,6 +9,8 @@ import time
 
 def check(host, port, days, ca_file=None):
     context = ssl.create_default_context(cafile=ca_file)
+    minimum = context.minimum_version
+    context.minimum_version = minimum if minimum > ssl.TLSVersion.TLSv1_2 else ssl.TLSVersion.TLSv1_2
     with socket.create_connection((host, port), timeout=5) as connection:
         with context.wrap_socket(connection, server_hostname=host) as tls:
             expiry = tls.getpeercert().get("notAfter")

@@ -113,13 +113,16 @@ fn cache_guide_advanced_checked_in_examples_validate() {
             "{name}: named vhost must own its cache"
         );
         let root = secure_test_dir("cache-advanced-guide");
-        if config.cache.disk.enabled {
-            config.cache.disk.path = Some(root.clone());
-        }
+        // Parsing embedded TOML skips the loader's config-relative path resolution.
+        config.cache.resolve_relative_paths(&root);
         for vhost in &mut config.vhosts {
-            if vhost.cache.disk.enabled {
-                vhost.cache.disk.path = Some(root.clone());
-            }
+            vhost.cache.resolve_relative_paths(&root);
+        }
+        if name == "peer" {
+            assert_eq!(
+                config.vhosts[0].cache.peer_fill.shared_secret_file,
+                Some(root.join("secrets/peer-fill"))
+            );
         }
         if name == "peer" && !cfg!(feature = "cache") {
             assert!(matches!(config.validate(), Err(ConfigError::VhostSection {
@@ -137,8 +140,8 @@ fn cache_guide_advanced_checked_in_examples_validate() {
                 crate::CacheDiskBackend::Filesystem
             );
             assert_eq!(
-                config.vhosts[0].cache.disk.path.as_deref(),
-                Some(root.as_path())
+                config.vhosts[0].cache.disk.path,
+                Some(root.join("state/slices"))
             );
             assert_eq!(config.vhosts[0].proxy.upstreams.len(), 1);
         }

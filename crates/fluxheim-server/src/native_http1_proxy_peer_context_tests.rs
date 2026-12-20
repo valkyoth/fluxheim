@@ -59,11 +59,14 @@ fn signed_peer_request_is_single_use_and_time_bounded() {
     sign(&mut req);
     assert!(admit_peer_request(&auth(), &req));
     assert!(!admit_peer_request(&auth(), &req));
-    let nonce = "1.abcdefghijklmnopqrstuv";
-    let signature = native_peer_fill_request_signature(&auth(), &req.target, &req.headers, nonce);
+    // Keep the production nonce format and entropy, but backdate the timestamp.
+    let fresh = native_peer_fill_nonce();
+    let (_, random) = fresh.split_once('.').unwrap();
+    let nonce = format!("1.{random}");
+    let signature = native_peer_fill_request_signature(&auth(), &req.target, &req.headers, &nonce);
     for (name, value) in &mut req.headers {
         if name == NATIVE_PEER_FILL_NONCE_HEADER {
-            *value = nonce.into();
+            value.clone_from(&nonce);
         }
         if name == NATIVE_PEER_FILL_REQUEST_SIGNATURE_HEADER {
             *value = signature.clone();
