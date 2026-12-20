@@ -13,6 +13,7 @@ fn rejects_non_relative_components_before_native_open() {
 fn static_open_does_not_require_parent_listing() {
     use windows_permissions::constants::{SeObjectType, SecurityInformation};
     use windows_permissions::wrappers::SetNamedSecurityInfo;
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
     let temp = tempfile::tempdir().unwrap();
     let parent = temp.path().join("parent");
     let root = parent.join("site");
@@ -30,7 +31,7 @@ fn static_open_does_not_require_parent_listing() {
         SetNamedSecurityInfo(
             &parent,
             SeObjectType::SE_FILE_OBJECT,
-            SecurityInformation::Dacl,
+            SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
             None,
             None,
             descriptor.dacl(),
@@ -39,8 +40,17 @@ fn static_open_does_not_require_parent_listing() {
         .unwrap();
     };
     let user = process_sid().unwrap();
-    set(&format!("D:(D;;0x1;;;WD)(A;;FA;;;{user})"));
-    let listing = std::fs::read_dir(&parent);
+    // Probe the exact right on the same native open path as traversal.
+    // read_dir uses FindFirstFileExW, which can succeed on hosted runners.
+    let list_access = || {
+        open_existing_directory_with_ancestors(&parent, ANCESTOR_ACCESS | FILE_LIST_DIRECTORY)
+            .map(drop)
+    };
+    let grant = format!("(A;OICI;FA;;;{user})");
+    set(&format!(
+        "D:P(D;;0x{FILE_LIST_DIRECTORY:x};;;{user}){grant}"
+    ));
+    let listing = list_access();
     let inspected = inspect_absolute_path(&root);
     let opened = open_regular_file_beneath(&root, Path::new("asset"));
     // Test both a restricted ancestor and a restricted immediate parent.
@@ -50,8 +60,9 @@ fn static_open_does_not_require_parent_listing() {
     let created = create_private_directory(&private);
     let exclusive = create_new_exclusive_regular_file_with_ancestors(&secret);
     let replaced = replace_regular_file(&root.join("asset"), &published);
-    set(&format!("D:(A;;FA;;;{user})"));
+    set(&format!("D:P{grant}"));
     assert_eq!(listing.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    list_access().expect("listing must succeed once the explicit deny is removed");
     assert!(inspected.unwrap().target_exists());
     let mut body = String::new();
     opened.unwrap().read_to_string(&mut body).unwrap();
