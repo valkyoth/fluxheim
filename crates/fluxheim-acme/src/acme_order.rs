@@ -1,14 +1,14 @@
 use super::*;
 use acme_order_slot::{Kind, Slot};
 use std::sync::{
-    OnceLock,
+    Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc::{SyncSender, sync_channel},
 };
 
 const MAX_ORDERS: usize = 32;
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-static CLEANER: OnceLock<io::Result<SyncSender<Job>>> = OnceLock::new();
+static CLEANER: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 
 struct Job {
     slots: Vec<Slot>,
@@ -40,29 +40,50 @@ impl Job {
 
 pub(super) struct Order {
     job: Option<Job>,
-    sender: &'static SyncSender<Job>,
+    sender: SyncSender<Job>,
+}
+
+fn cleaner(
+    slot: &Mutex<Option<SyncSender<Job>>>,
+    start: impl FnOnce() -> io::Result<SyncSender<Job>>,
+) -> io::Result<SyncSender<Job>> {
+    let mut slot = slot
+        .lock()
+        .map_err(|_| io::Error::other("cleanup initialization poisoned"))?;
+    if let Some(sender) = slot.as_ref() {
+        return Ok(sender.clone());
+    }
+    let sender = start()?;
+    *slot = Some(sender.clone());
+    Ok(sender)
+}
+
+#[test]
+fn cleaner_retries_only_failed_initialization() {
+    let slot = Mutex::new(None);
+    let fail = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+    assert!(cleaner(&slot, fail).is_err());
+    assert!(cleaner(&slot, || Ok(sync_channel(1).0)).is_ok());
+    assert!(cleaner(&slot, fail).is_ok());
 }
 
 impl Order {
     pub(super) fn new() -> io::Result<Self> {
-        let sender = CLEANER
-            .get_or_init(|| {
-                let (tx, rx) = sync_channel::<Job>(MAX_ORDERS);
-                std::thread::Builder::new()
-                    .name("acme-cleanup".into())
-                    .spawn(move || {
-                        for job in rx {
-                            if job.clean().is_err() {
-                                log::error!(
-                                    "ACME challenge cleanup incomplete; retained for reconciliation"
-                                );
-                            }
+        let sender = cleaner(&CLEANER, || {
+            let (tx, rx) = sync_channel::<Job>(MAX_ORDERS);
+            std::thread::Builder::new()
+                .name("acme-cleanup".into())
+                .spawn(move || {
+                    for job in rx {
+                        if job.clean().is_err() {
+                            log::error!(
+                                "ACME challenge cleanup incomplete; retained for reconciliation"
+                            );
                         }
-                    })?;
-                Ok(tx)
-            })
-            .as_ref()
-            .map_err(|e| io::Error::from(e.kind()))?;
+                    }
+                })?;
+            Ok(tx)
+        })?;
         IN_FLIGHT
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_ORDERS).then(|| n + 1)

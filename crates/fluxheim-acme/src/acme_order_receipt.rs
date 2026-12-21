@@ -85,7 +85,7 @@ fn retire_file(dir: &Path, index: usize, kind: Kind) -> io::Result<()> {
         }
         let mut contents = SecretVec::from_fn(size, |_| 0);
         contents.with_secret_mut(|buf| file.read_exact(buf))?;
-        if file.read(&mut [0])? != 0
+        if file.read(&mut [0_u8; 1])? != 0
             || !contents.with_secret(|buf| &Sha256::digest(buf)[..] == digest)
         {
             return Err(io::ErrorKind::InvalidData.into());

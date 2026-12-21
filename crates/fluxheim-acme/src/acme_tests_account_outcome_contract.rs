@@ -8,6 +8,11 @@ use std::time::Instant;
 enum Outcome {
     Accepted,
     Revoked,
+    RevocationDenied,
+    CompromisedDenied,
+    RevocationOffline,
+    AlreadyRevoked,
+    RevocationUncertain,
     Rejected,
     AcceptedWithTruncatedReply,
     Malformed,
@@ -60,16 +65,41 @@ fn serve_outcome(
             });
             reply(&mut stream, "200 OK", &directory.to_string());
         } else if request.starts_with("HEAD /nonce ") {
+            if matches!(outcome, Outcome::RevocationOffline) {
+                drop(listener);
+                reply(&mut stream, "200 OK", "");
+                return true;
+            }
             reply(&mut stream, "200 OK", "");
-        } else if matches!(outcome, Outcome::Revoked) {
-            assert!(request.starts_with("POST /revoke "));
+        } else if request.starts_with("POST /revoke ") {
             let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let payload = base64_ng::URL_SAFE_NO_PAD
                 .decode_vec(envelope["payload"].as_str().unwrap().as_bytes())
                 .unwrap();
             let object: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             assert!(object["certificate"].is_string());
-            reply(&mut stream, "200 OK", "");
+            match outcome {
+                Outcome::Revoked => {
+                    assert_eq!(object["reason"], 1);
+                    reply(&mut stream, "200 OK", "");
+                }
+                Outcome::RevocationDenied | Outcome::CompromisedDenied => reply(
+                    &mut stream,
+                    "403 Forbidden",
+                    r#"{"type":"urn:ietf:params:acme:error:unauthorized"}"#,
+                ),
+                Outcome::AlreadyRevoked => reply(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"type":"urn:ietf:params:acme:error:alreadyRevoked"}"#,
+                ),
+                Outcome::RevocationUncertain => reply(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    r#"{"type":"urn:ietf:params:acme:error:unauthorized"}"#,
+                ),
+                _ => panic!("unexpected revocation"),
+            }
             stream.conn.send_close_notify();
             stream.flush().unwrap();
             return true;
@@ -110,7 +140,12 @@ fn serve_outcome(
                 Outcome::UnexpectedStatus => reply(&mut stream, "200 OK", r#"{"status":"valid"}"#),
                 Outcome::Redirect => reply(&mut stream, "302 Found", r#"{"status":"deactivated"}"#),
                 Outcome::Accepted => reply(&mut stream, "200 OK", r#"{"status":"deactivated"}"#),
-                Outcome::Revoked => unreachable!(),
+                Outcome::Revoked
+                | Outcome::RevocationDenied
+                | Outcome::CompromisedDenied
+                | Outcome::RevocationOffline
+                | Outcome::AlreadyRevoked
+                | Outcome::RevocationUncertain => unreachable!(),
                 Outcome::Rejected => reply(
                     &mut stream,
                     "503 Service Unavailable",
@@ -276,7 +311,15 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
     let (notify, applied) = tokio::sync::oneshot::channel();
     let worker =
         std::thread::spawn(move || serve_outcome(listener, Arc::new(tls), outcome, notify));
-    if matches!(outcome, Outcome::Revoked) {
+    if matches!(
+        outcome,
+        Outcome::Revoked
+            | Outcome::RevocationDenied
+            | Outcome::CompromisedDenied
+            | Outcome::RevocationOffline
+            | Outcome::AlreadyRevoked
+            | Outcome::RevocationUncertain
+    ) {
         config.tls.enabled = true;
         config.tls.acme.enabled = true;
         config.tls.acme.default_issuer = "fixture".into();
@@ -289,10 +332,36 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             &["example.test".into()],
         )
         .unwrap();
-        let result = runtime
-            .block_on(crate::revoke_instant_acme_certificate(&config, "example"))
-            .unwrap();
+        let reason = matches!(outcome, Outcome::Revoked | Outcome::CompromisedDenied)
+            .then_some(crate::RevocationReason::KeyCompromise);
+        let result = runtime.block_on(crate::revoke_with_reason(&config, "example", reason));
         assert!(worker.join().unwrap());
+        if matches!(
+            outcome,
+            Outcome::RevocationDenied | Outcome::RevocationOffline
+        ) {
+            assert!(result.unwrap_err().to_string().contains("restored"));
+            recover_managed_certificate_transaction(&storage, "example").unwrap();
+            assert_eq!(
+                std::fs::read(paths.cert_path).unwrap(),
+                test_certificate_pem()
+            );
+            assert_eq!(
+                std::fs::read(paths.key_path).unwrap(),
+                test_private_key_pem()
+            );
+            return;
+        }
+        if matches!(
+            outcome,
+            Outcome::RevocationUncertain | Outcome::CompromisedDenied
+        ) {
+            assert!(result.unwrap_err().to_string().contains("quarantined"));
+            assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+            assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+            return;
+        }
+        let result = result.unwrap();
         assert!(result.replacement_required);
         assert_eq!(
             std::fs::read(result.quarantined_certificate).unwrap(),
@@ -449,6 +518,15 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
 #[test]
 fn confirmed_certificate_revocation_stays_quarantined_after_recovery() {
     check_outcome(Outcome::Revoked);
+    check_outcome(Outcome::AlreadyRevoked);
+}
+
+#[test]
+fn revocation_restores_only_definite_failures_with_uncompromised_keys() {
+    check_outcome(Outcome::RevocationDenied);
+    check_outcome(Outcome::RevocationOffline);
+    check_outcome(Outcome::CompromisedDenied);
+    check_outcome(Outcome::RevocationUncertain);
 }
 
 #[test]

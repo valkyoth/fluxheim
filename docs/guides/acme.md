@@ -212,7 +212,7 @@ decision. Choose the policy under `[tls.acme.renewal]`:
 | Goal | Settings | What happens |
 | --- | --- | --- |
 | Normal renewal (default) | `enabled = true`, no `renew_after` | Use the local schedule and issuer renewal information (ARI). |
-| Delay routine renewals | Future `renew_after`, `hold_mode = "elective"` (default) | Missing certificates, expiry within seven days (inclusive), or a due issuer-advised renewal can override the date. |
+| Delay routine renewals | Future `renew_after`, `hold_mode = "elective"` (default) | Missing certificates, entry into the emergency window, or a due issuer-advised renewal can override the date. |
 | Freeze automatic issuance | Future `renew_after`, `hold_mode = "absolute"` | No unforced order or ARI lookup until the deadline. Explicit force still works. A missing certificate can stay missing. |
 | Turn renewal off | `enabled = false` | No background or CLI renewal targets, even with force. Existing certificates stay installed. Re-enable explicitly; no date re-enables renewal. |
 
@@ -255,10 +255,16 @@ Unix seconds. A successful inventory checks dates only: it does not prove that
 the live listener serves the leaf or that a client trusts the chain.
 
 Other scheduling considerations:
+- Both the routine lead time (`renew_before_secs`) and the seven-day emergency
+  window are capped at one third of the installed leaf's validity period.
+  A fresh 24-hour certificate therefore enters its emergency window with eight
+  hours left, not immediately. Disabled-renewal inventory still warns at seven days.
+- A batch can renew through up to four issuers concurrently. Work for one
+  issuer stays serial; completion order across issuers can vary.
 - After a failed background issuance, only that vhost waits: the delay starts at
   `retry_initial_secs`, doubles after consecutive failures up to `retry_max_secs`,
-  and resets on success. If the certificate is missing or has seven days or less
-  left, the cooldown is capped at one hour. The worker retries on a normal check,
+  and resets on success. If the certificate is missing or in the emergency
+  window, the cooldown is capped at one hour. The worker retries on a normal check,
   not on a separate timer; an absolute hold still takes precedence.
   CLI invocations do not share this history. See the [retry example](certificate-renewal.md#retry-policy).
 - Background and companion renewals install on disk before attempting activation.
@@ -275,7 +281,7 @@ the TOML alone does not update a running process. Monitor expiry during any paus
 
 ARI is an advisory CA renewal window. The implementation uses bounded lookups
 and a process-local cache, with expiry-based fallback and an emergency
-seven-day window. It is separate from failed-issuance backoff. A fresh companion
+window of at most seven days. It is separate from failed-issuance backoff. A fresh companion
 process does not inherit a previous process's ARI cache.
 
 For an external workflow on Unix:

@@ -274,6 +274,14 @@ pub async fn revoke_instant_acme_certificate(
     config: &Config,
     vhost_name: &str,
 ) -> Result<AcmeRevocationOutcome, AcmeInstantClientError> {
+    revoke_with_reason(config, vhost_name, None).await
+}
+
+pub async fn revoke_with_reason(
+    config: &Config,
+    vhost_name: &str,
+    reason: Option<instant_acme::RevocationReason>,
+) -> Result<AcmeRevocationOutcome, AcmeInstantClientError> {
     let target = managed_acme_targets(config)
         .into_iter()
         .find(|target| target.vhost_name == vhost_name)
@@ -283,7 +291,32 @@ pub async fn revoke_instant_acme_certificate(
                 format!("unknown ACME vhost target {vhost_name:?}"),
             )
         })?;
-    let account = load_or_create_instant_acme_account(config, &target.issuer).await?;
+    let acme = &config.tls.acme;
+    let storage = acme
+        .storage
+        .as_deref()
+        .ok_or(AcmeInstantClientError::MissingStorage)?;
+    let issuer = acme
+        .issuers
+        .iter()
+        .find(|i| i.name == target.issuer)
+        .ok_or_else(|| account_error(&target.issuer, "unknown issuer"))?;
+    let credentials = acme_account_async::load_account_credentials_async(storage, &target.issuer)
+        .await?
+        .filter(|c| matches_directory(c, issuer))
+        .ok_or_else(|| {
+            account_error(
+                &target.issuer,
+                "revocation requires an existing account for this directory",
+            )
+        })?;
+    let status = acme_instant_http::RevocationStatus::default();
+    let account = status
+        .builder(issuer)
+        .await?
+        .from_credentials(credentials)
+        .await
+        .map_err(|e| account_error(&target.issuer, acme_diagnostic::bounded(e)))?;
     let certificate = target.certificate.clone();
     let issuer = target.issuer.clone();
     // Early errors restore the pair on this worker. Only RemotePending can
@@ -325,24 +358,57 @@ pub async fn revoke_instant_acme_certificate(
     })
     .await
     .map_err(|_| account_error(&target.issuer, "ACME quarantine worker failed"))??;
+    let compromised = matches!(reason, Some(instant_acme::RevocationReason::KeyCompromise));
     let revocation = tokio::time::timeout(
         ACME_ACCOUNT_OPERATION_TIMEOUT,
         account.revoke(&instant_acme::RevocationRequest {
             certificate: &leaf,
-            reason: None,
+            reason,
         }),
     )
-    .await
-    .map_err(|_| account_error(&target.issuer, "ACME certificate revocation timed out"))
-    .and_then(|result| {
-        result.map_err(|error| account_error(&target.issuer, acme_diagnostic::bounded(error)))
-    });
-    if let Err(primary) = revocation {
+    .await;
+    let code = status.code();
+    let problem = match &revocation {
+        Ok(Err(instant_acme::Error::Api(p))) if p.status.is_none_or(|s| s == code) => {
+            p.r#type.as_deref()
+        }
+        _ => None,
+    };
+    let confirmed = (code == 200 && matches!(revocation, Ok(Ok(()))))
+        || (code == 400 && problem == Some("urn:ietf:params:acme:error:alreadyRevoked"));
+    let refused = code == 0
+        || matches!(
+            (code, problem),
+            (400 | 403, Some("urn:ietf:params:acme:error:unauthorized"))
+                | (
+                    400,
+                    Some(
+                        "urn:ietf:params:acme:error:malformed"
+                            | "urn:ietf:params:acme:error:badRevocationReason"
+                    )
+                )
+        );
+    if refused && !compromised {
+        tokio::task::spawn_blocking(move || quarantine.restore_after_refusal())
+            .await
+            .map_err(|_| account_error(&target.issuer, "revocation rollback worker failed"))?
+            .map_err(|_| {
+                account_error(
+                    &target.issuer,
+                    "revocation refused; local restoration incomplete",
+                )
+            })?;
+        return Err(account_error(
+            &target.issuer,
+            "revocation refused or not submitted; local pair restored",
+        ));
+    }
+    if !confirmed {
         let (certificate, private_key) = quarantine.quarantine_paths();
         return Err(account_error(
             &target.issuer,
             format!(
-                "remote revocation outcome is ambiguous ({primary}); certificate remains quarantined at {} and {}; operator resolution is required",
+                "remote revocation not confirmed; certificate remains quarantined at {} and {}; operator resolution is required",
                 certificate.display(),
                 private_key.display()
             ),

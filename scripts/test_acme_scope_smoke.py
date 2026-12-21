@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -139,6 +140,33 @@ class AcmeSmokeTests(unittest.TestCase):
         self.assertEqual(len(host_mounts), len(sources))
         self.assertTrue(all(arg.endswith(":ro,z") for arg in host_mounts))
         self.assertEqual(instance.volumes, [instance.volume, instance.control_volume])
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires the local CA fixture's OpenSSL")
+    def test_due_pair_is_routine_not_emergency_and_staged_offline(self):
+        instance = self.instance()
+        with tempfile.TemporaryDirectory() as temporary:
+            instance.control = smoke.fixtures(Path(temporary))
+            cert = instance.control / "fullchain.pem"
+            key = instance.control / "privkey.pem"
+            smoke.command(["openssl", "verify", "-CAfile", str(instance.control / "ca.pem"),
+                           "-verify_hostname", "scope.example.test", str(cert)])
+            inspect = ["openssl", "x509", "-in", str(cert), "-noout"]
+            smoke.command([*inspect, "-checkend", str(7 * 86400)])
+            self.assertNotEqual(smoke.command([*inspect, "-checkend", str(30 * 86400)],
+                                              check=False).returncode, 0)
+            self.assertEqual(smoke.command([*inspect, "-pubkey"]).stdout,
+                             smoke.command(["openssl", "pkey", "-in", str(key), "-pubout"]).stdout)
+            with patch.object(smoke, "command") as run:
+                self.assertEqual(instance.stage_due_pair("candidate", "/fh-acme/fixture"),
+                                 cert.read_text())
+            args = run.call_args.args[0]
+            for flag in ("--network=none", "--read-only", "--user=65532:65532",
+                         "no-new-privileges", "--entrypoint=/bin/install"):
+                self.assertIn(flag, args)
+            self.assertEqual(args[-6:-3], ["-m", "0600", "--"])
+            mounts = [arg for arg in args if arg.startswith(str(instance.control))]
+            self.assertEqual(len(mounts), 2)
+            self.assertTrue(all(arg.endswith(":ro,z") for arg in mounts))
 
     def test_server_uses_read_only_control_volume_and_non_root_identity(self):
         instance = self.instance("docker")

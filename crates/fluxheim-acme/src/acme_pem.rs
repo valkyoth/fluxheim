@@ -1,7 +1,6 @@
 use super::*;
 use std::collections::HashSet;
 
-use rcgen::PublicKeyData as _;
 use x509_parser::extensions::GeneralName;
 
 pub(super) fn validate_issued_material(
@@ -20,9 +19,9 @@ pub(super) fn validate_issued_material(
     let key_text = std::str::from_utf8(key_pem).map_err(|_| {
         AcmeCertificateInstallError::InvalidPrivateKeyPem("private key is not UTF-8 PEM")
     })?;
-    let key = rcgen::KeyPair::from_pem(key_text).map_err(|_| {
-        AcmeCertificateInstallError::InvalidPrivateKeyPem("private key cannot be parsed")
-    })?;
+    let public = acme_key::public_key(key_text).ok_or(
+        AcmeCertificateInstallError::InvalidPrivateKeyPem("private key cannot be parsed"),
+    )?;
 
     let mut certificates = x509_parser::pem::Pem::iter_from_buffer(chain_pem);
     let leaf_pem = certificates
@@ -42,7 +41,7 @@ pub(super) fn validate_issued_material(
         AcmeCertificateInstallError::InvalidCertificatePem("leaf X.509 certificate is invalid")
     })?;
 
-    if leaf.public_key().raw != key.subject_public_key_info() {
+    if leaf.public_key().raw != public {
         return Err(AcmeCertificateInstallError::InvalidPrivateKeyPem(
             "certificate public key does not match private key",
         ));
@@ -81,11 +80,13 @@ pub(super) fn validate_issued_material(
         .value
         .general_names
         .iter()
-        .filter_map(|name| match name {
-            GeneralName::DNSName(name) => Some(normalized_domain(name)),
-            _ => None,
+        .map(|name| match name {
+            GeneralName::DNSName(name) => Ok(normalized_domain(name)),
+            _ => Err(AcmeCertificateInstallError::InvalidCertificatePem(
+                "unexpected non-DNS subjectAltName",
+            )),
         })
-        .collect::<HashSet<_>>();
+        .collect::<Result<HashSet<_>, _>>()?;
     let expected_names = expected_domains
         .iter()
         .map(|name| normalized_domain(name))
@@ -96,17 +97,33 @@ pub(super) fn validate_issued_material(
         ));
     }
 
+    // Validate the links supplied by the issuer, not trust in a client root store.
+    let mut previous = leaf_pem;
     for certificate in certificates {
         let certificate = certificate.map_err(|_| {
             AcmeCertificateInstallError::InvalidCertificatePem(
                 "certificate chain contains malformed PEM",
             )
         })?;
-        if certificate.label != "CERTIFICATE" || certificate.parse_x509().is_err() {
+        let invalid =
+            || AcmeCertificateInstallError::InvalidCertificatePem("invalid certificate chain link");
+        let child = previous.parse_x509().map_err(|_| invalid())?;
+        let issuer = certificate.parse_x509().map_err(|_| invalid())?;
+        if certificate.label != "CERTIFICATE"
+            || !issuer.is_ca()
+            || !issuer.validity().is_valid()
+            || child.issuer() != issuer.subject()
+            || issuer
+                .key_usage()
+                .map_err(|_| invalid())?
+                .is_some_and(|ku| !ku.value.key_cert_sign())
+            || child.verify_signature(Some(issuer.public_key())).is_err()
+        {
             return Err(AcmeCertificateInstallError::InvalidCertificatePem(
                 "certificate chain contains an invalid X.509 certificate",
             ));
         }
+        previous = certificate;
     }
 
     Ok(())

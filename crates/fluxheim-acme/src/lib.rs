@@ -56,6 +56,7 @@ pub struct AcmeRevocationOutcome {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct CertificateObservation {
     pub vhost_name: String,
+    pub not_before: SystemTime,
     pub not_after: SystemTime,
 }
 
@@ -63,6 +64,8 @@ pub struct CertificateObservation {
 pub struct AcmeRenewalItem {
     pub target: AcmeRenewalTarget,
     pub not_after: Option<SystemTime>,
+    pub routine_at: SystemTime,
+    pub emergency_at: SystemTime,
     pub due_at: SystemTime,
     pub due_now: bool,
 }
@@ -229,6 +232,7 @@ mod acme_instant_account;
 #[cfg(feature = "acme-client")]
 #[path = "acme_instant_http.rs"]
 mod acme_instant_http;
+mod acme_key;
 #[path = "acme_names.rs"]
 mod acme_names;
 #[path = "acme_pem.rs"]
@@ -315,7 +319,11 @@ mod acme_background;
 #[cfg(feature = "acme-client")]
 pub use acme_background::BackgroundRenewals;
 #[cfg(feature = "acme-client")]
+pub use acme_certificate_install::{RevocationAction, resolve_revocation};
+#[cfg(feature = "acme-client")]
 use acme_instant_account::ACME_ACCOUNT_OPERATION_TIMEOUT;
+#[cfg(feature = "acme-client")]
+pub use acme_instant_account::revoke_with_reason;
 #[cfg(feature = "acme-client")]
 pub use acme_instant_account::{
     ReconciledAccountStatus, deactivate_instant_acme_account, load_or_create_instant_acme_account,
@@ -337,6 +345,8 @@ pub use acme_targets::{managed_acme_targets, observe_configured_certificates, re
 use acme_tls_alpn::tls_alpn_01_certificate;
 pub use acme_transaction::{AcmeCertificateReadLock, lock_managed_certificate_pair};
 use acme_transaction::{AcmeMutationLock, unique_transaction_id};
+#[cfg(feature = "acme-client")]
+pub use instant_acme::RevocationReason;
 
 pub fn execute_renewal<Client: AcmeIssuerClient>(
     config: &Config,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise packaged renewal against Pebble with real HTTP-01 validation."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
@@ -26,10 +27,10 @@ RENEWAL_CONFIGS = tuple(f"renew-{index}.toml" for index in range(4))
 PAUSE_CONFIGS = tuple(f"pause-{phase}.toml" for phase in PAUSE_PHASES)
 
 
-def command(args, *, check=True, data=None, timeout=180):
+def command(args, *, check=True, data=None, timeout=180, cwd=None):
     executable = {"podman": "podman", "docker": "docker", "openssl": "openssl"}[args[0]]
     result = subprocess.run([executable, *args[1:]], input=data, text=True,
-                            capture_output=True, timeout=timeout)
+                            capture_output=True, timeout=timeout, cwd=cwd)
     if check and result.returncode:
         raise RuntimeError(f"command failed ({result.returncode}): {result.stdout}\n{result.stderr}")
     return result
@@ -39,9 +40,9 @@ def configuration(extra="", *, renewal=True, issuer="pebble", held=False, releas
                   elective=False, off=False, process='certificate_reload_sock = "/fh-run/reload.sock"'):
     hold = 'renew_after = 2099-01-01T00:00:00Z\nhold_mode = "absolute"\ncheck_interval_secs = 1' if held else ""
     if released:
-        hold = "renew_after = 2000-01-01T00:00:00Z\nrenew_before_secs = 315360000"
+        hold = "renew_after = 2000-01-01T00:00:00Z\nrenew_before_secs = 2592000"
     if elective:
-        hold = "renew_after = 2099-01-01T00:00:00Z\nrenew_before_secs = 315360000"
+        hold = "renew_after = 2099-01-01T00:00:00Z\nrenew_before_secs = 2592000"
     tls_listener = 'tls_listen = ["0.0.0.0:5443"]' if held or released else ""
     return f'''[server]
 listen = ["0.0.0.0:5002"]
@@ -88,15 +89,49 @@ enabled = true
 ''' if renewal else "") + extra
 
 
+def due_pair(control):
+    # A 90-day leaf with 15 days left is routinely due but not an emergency.
+    # Use openssl ca for backdating on runners with OpenSSL 3.0.
+    now = datetime.now(timezone.utc)
+    (control / "index").touch()
+    (control / "serial").write_text("03\n")
+    (control / "issue.cnf").write_text("""[ca]
+default_ca = fixture
+[fixture]
+database = index
+serial = serial
+new_certs_dir = .
+certificate = ca.pem
+private_key = ca.key
+default_md = sha256
+policy = policy
+x509_extensions = leaf
+[policy]
+commonName = supplied
+[leaf]
+subjectAltName = DNS:scope.example.test
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+""")
+    command(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=scope.example.test",
+             "-keyout", "privkey.pem", "-out", "due.csr"], cwd=control)
+    command(["openssl", "ca", "-batch", "-notext", "-config", "issue.cnf",
+             "-startdate", (now - timedelta(days=75)).strftime("%Y%m%d%H%M%SZ"),
+             "-enddate", (now + timedelta(days=15)).strftime("%Y%m%d%H%M%SZ"),
+             "-in", "due.csr", "-out", "fullchain.pem"], cwd=control)
+
+
 def fixtures(root):
     # All host-written control files are completed before any container runs.
     control = root / "control"
     control.mkdir()
-    command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+    command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
              "-addext", "basicConstraints=critical,CA:TRUE",
              "-addext", "keyUsage=critical,keyCertSign,cRLSign",
              "-subj", "/CN=Fluxheim test CA", "-keyout", str(control / "ca.key"),
              "-out", str(control / "ca.pem")])
+    due_pair(control)
     command(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
              "-keyout", str(control / "server.key"), "-out", str(control / "server.csr")])
     (control / "extensions").write_text(
@@ -170,6 +205,18 @@ class Smoke:
                  "--security-opt", "no-new-privileges", "--entrypoint=/bin/cp",
                  *mounts, "-v", f"{self.control_volume}:/control", image, "--",
                  *["/input/" + source for source in sources], "/control/"])
+
+    def stage_due_pair(self, image, directory):
+        # All gateways are stopped. Set the private mode explicitly: BusyBox
+        # cp can replace the existing destination's permissions.
+        name = self.prefix + "-due-" + secrets.token_hex(4)
+        self.names.append(name)
+        command([self.runtime, "run", "--name", name, "--network=none", "--read-only",
+                 "--user=65532:65532", "--security-opt", "no-new-privileges",
+                 "--entrypoint=/bin/install", *self.mount("fullchain.pem", "/input/fullchain.pem"),
+                 *self.mount("privkey.pem", "/input/privkey.pem"), "-v", f"{self.volume}:/fh-acme",
+                 image, "-m", "0600", "--", "/input/fullchain.pem", "/input/privkey.pem", directory + "/"])
+        return (self.control / "fullchain.pem").read_text()
 
     def image(self, value):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_:@-]{0,255}", value):
@@ -380,17 +427,17 @@ def qualify(smoke, full, php, legacy):
                               entry="/usr/local/bin/fluxheim-acme", config="off.toml")
     if code or "target: scope status=valid renewal=off not_after=" not in logs or order_count() != 4:
         raise AssertionError(f"off status did not recognize the issued certificate: {code}\n{logs}")
-    code, logs = smoke.launch("elective-routine", full, ["acme-renew"], config="elective.toml")
-    if code or "acme attempted: 0" not in logs or order_count() != 4:
-        raise AssertionError("elective hold did not defer an otherwise locally due certificate")
     code, logs = smoke.launch("not-due", full, ["acme-renew"])
     if code or "acme attempted: 0" not in logs:
         raise AssertionError("installed certificate was not observed as valid")
     ca_logs = command([smoke.runtime, "logs", smoke.anchor])
     verify_ca_validations(ca_logs.stdout + ca_logs.stderr)
-    # Installation does not imply activation. Restart on the same volume and pin
-    # the issued leaf, retaining hostname and certificate verification.
     command([smoke.runtime, "stop", gateway])
+    certificate = smoke.stage_due_pair(full, certificate_dir)
+    code, logs = smoke.launch("elective-routine", full, ["acme-renew"], config="elective.toml")
+    if code or "acme attempted: 0" not in logs or order_count() != 4:
+        raise AssertionError("elective hold did not defer an otherwise locally due certificate")
+    # Release the hold, then verify the newly issued leaf on the listener.
     activated = smoke.launch("served", full, [], config="served.toml", wait=False)
     for _ in range(120):
         current = command([smoke.runtime, "exec", activated, "cat", certificate_dir + "/fullchain.pem"],
@@ -422,9 +469,10 @@ def qualify(smoke, full, php, legacy):
             time.sleep(0.1)
     else:
         raise AssertionError("issued certificate was not served after restart")
-    certificate = companion_matrix(smoke, full, activated, tls_port, certificate_dir, certificate, command)
-    tls, _ = pinned_tls(certificate)
+    companion_matrix(smoke, full, activated, tls_port, certificate_dir, certificate, command)
     command([smoke.runtime, "stop", activated])
+    certificate = smoke.stage_due_pair(full, certificate_dir)
+    tls, _ = pinned_tls(certificate)
     qualify_backoff(smoke, full, frontend, tls_port, tls, certificate_dir, certificate, command)
     command([smoke.runtime, "stop", smoke.prefix + "-retry"])
     for phase in PAUSE_PHASES:
@@ -460,6 +508,17 @@ def qualify(smoke, full, php, legacy):
     if ("fullchain.pem" in names or "privkey.pem" in names or
             sum(name.startswith(".revoked-") for name in names) < 2 or order_count() != before):
         raise AssertionError("revocation did not quarantine the pair without a replacement order")
+    transactions = [match[1] for name in names
+                    if (match := re.fullmatch(r"\.revoked-([0-9a-f]{32})-privkey\.pem", name))]
+    if len(transactions) != 1:
+        raise AssertionError("expected one retired key for the confirmed revocation")
+    transaction = transactions[0]
+    incident_cmd("off.toml", "purge-revoked-key", "--vhost", "scope",
+                 "--transaction", transaction, "--confirm")
+    remaining = command([smoke.runtime, "exec", incident, "ls", "-a", certificate_dir]).stdout.splitlines()
+    if (set(remaining) != set(names) - {f".revoked-{transaction}-privkey.pem"} or
+            f".revoked-{transaction}-fullchain.pem" not in remaining or order_count() != before):
+        raise AssertionError("retired key purge changed unrelated state or requested a new order")
     assert_served(tls_port, cert)
     command([smoke.runtime, "stop", incident])
     alpn.qualify(smoke, full, tls_port, segment, command)

@@ -76,8 +76,8 @@ pub fn tls_alpn_01_certificate(
         .push(rcgen::CustomExtension::new_acme_identifier(
             key_authorization_digest,
         ));
-    let signing_key =
-        rcgen::KeyPair::generate().map_err(|error| AcmeRenewalError::TlsAlpnCertificate {
+    let (signing_key, pem) =
+        crate::acme_key::generate().map_err(|error| AcmeRenewalError::TlsAlpnCertificate {
             domain: normalized_domain.clone(),
             message: error.to_string(),
         })?;
@@ -89,8 +89,5 @@ pub fn tls_alpn_01_certificate(
                 message: error.to_string(),
             })?;
 
-    Ok((
-        certificate.pem().into_bytes(),
-        SecretVec::from_vec(signing_key.serialize_pem().into_bytes()),
-    ))
+    Ok((certificate.pem().into_bytes(), pem))
 }

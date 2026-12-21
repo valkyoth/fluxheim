@@ -95,7 +95,33 @@ pub enum AcmeCompanionCommand {
         /// Configured ACME vhost name.
         #[arg(long)]
         vhost: String,
+        #[arg(long, value_enum)]
+        reason: Option<RevokeReason>,
         /// Confirm this destructive certificate mutation.
+        #[arg(long)]
+        confirm: bool,
+    },
+
+    /// Resolve a pending local revocation only after independently verifying the CA outcome.
+    #[cfg(feature = "acme-client")]
+    RevokeReconcile {
+        #[arg(long)]
+        vhost: String,
+        #[arg(long)]
+        transaction: String,
+        #[arg(long, value_enum)]
+        outcome: VerifiedOutcome,
+        #[arg(long)]
+        confirm: bool,
+    },
+
+    /// Unlink one retired private key, retaining the quarantined certificate.
+    #[cfg(feature = "acme-client")]
+    PurgeRevokedKey {
+        #[arg(long)]
+        vhost: String,
+        #[arg(long)]
+        transaction: String,
         #[arg(long)]
         confirm: bool,
     },
@@ -106,6 +132,21 @@ pub enum AcmeCompanionCommand {
         #[arg(long)]
         online: bool,
     },
+}
+
+#[derive(Clone, Debug, clap::ValueEnum)]
+pub enum RevokeReason {
+    KeyCompromise,
+    Superseded,
+    CessationOfOperation,
+    AffiliationChanged,
+}
+
+#[cfg(feature = "acme-client")]
+#[derive(Clone, Debug, clap::ValueEnum)]
+pub enum VerifiedOutcome {
+    Revoked,
+    NotRevoked,
 }
 
 pub fn run_from_env() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -175,15 +216,51 @@ where
                 Err("account reconciliation requires the acme-client feature".into())
             }
         }
-        AcmeCompanionCommand::Revoke { vhost, confirm } => {
+        #[cfg(feature = "acme-client")]
+        AcmeCompanionCommand::RevokeReconcile {
+            vhost,
+            transaction,
+            outcome,
+            confirm,
+        } => {
+            use fluxheim_acme::RevocationAction::*;
+            let action = match outcome {
+                VerifiedOutcome::Revoked => ConfirmRevoked,
+                VerifiedOutcome::NotRevoked => ConfirmNotRevoked,
+            };
+            commands::resolve_revocation(
+                cli.config.as_deref(),
+                &vhost,
+                &transaction,
+                action,
+                confirm,
+            )
+        }
+        #[cfg(feature = "acme-client")]
+        AcmeCompanionCommand::PurgeRevokedKey {
+            vhost,
+            transaction,
+            confirm,
+        } => commands::resolve_revocation(
+            cli.config.as_deref(),
+            &vhost,
+            &transaction,
+            fluxheim_acme::RevocationAction::PurgeRetiredKey,
+            confirm,
+        ),
+        AcmeCompanionCommand::Revoke {
+            vhost,
+            reason,
+            confirm,
+        } => {
             if !confirm {
                 return Err("certificate revocation requires --confirm".into());
             }
             #[cfg(feature = "acme-client")]
-            return run_revoke(cli.config.as_deref(), &vhost);
+            return run_revoke(cli.config.as_deref(), &vhost, reason);
             #[cfg(not(feature = "acme-client"))]
             {
-                let _ = vhost;
+                let _ = (vhost, reason);
                 Err("certificate revocation requires the acme-client feature".into())
             }
         }
@@ -256,6 +333,26 @@ mod tests {
 
         let revoke = run_from_args(["fluxheim-acme", "revoke", "--vhost", "example"]).unwrap_err();
         assert!(revoke.to_string().contains("requires --confirm"));
+        for mut args in [
+            vec!["fluxheim-acme", "revoke", "--reason", "key-compromise"],
+            vec![
+                "fluxheim-acme",
+                "revoke-reconcile",
+                "--transaction",
+                "id",
+                "--outcome",
+                "revoked",
+            ],
+            vec!["fluxheim-acme", "purge-revoked-key", "--transaction", "id"],
+        ] {
+            args.extend(["--vhost", "example"]);
+            assert!(
+                run_from_args(args)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires --confirm")
+            );
+        }
     }
 
     #[cfg(feature = "acme-client")]

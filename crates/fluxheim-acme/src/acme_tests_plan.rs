@@ -133,6 +133,7 @@ fn uses_later_of_renew_window_and_operator_date() {
         Some("1970-01-01T00:18:20Z".parse().expect("valid TOML datetime"));
     let observations = vec![CertificateObservation {
         vhost_name: "example".to_owned(),
+        not_before: UNIX_EPOCH - Duration::from_secs(90 * 86400),
         not_after: UNIX_EPOCH + Duration::from_secs(865_150),
     }];
 
@@ -151,10 +152,12 @@ fn sorts_queue_by_due_time() {
     let observations = vec![
         CertificateObservation {
             vhost_name: "later".to_owned(),
+            not_before: UNIX_EPOCH,
             not_after: UNIX_EPOCH + Duration::from_secs(1_400),
         },
         CertificateObservation {
             vhost_name: "earlier".to_owned(),
+            not_before: UNIX_EPOCH,
             not_after: UNIX_EPOCH + Duration::from_secs(1_200),
         },
     ];
@@ -163,6 +166,45 @@ fn sorts_queue_by_due_time() {
 
     assert_eq!(queue[0].target.vhost_name, "earlier");
     assert_eq!(queue[1].target.vhost_name, "later");
+}
+
+#[test]
+fn fresh_short_lived_leaves_do_not_loop_and_emergency_still_overrides_holds() {
+    let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    for hours in [24, 144, 160, 169, 30 * 24, 90 * 24] {
+        let lifetime = Duration::from_secs(hours * 3600);
+        let end = start + lifetime;
+        let obs = [CertificateObservation {
+            vhost_name: "example".into(),
+            not_before: start,
+            not_after: end,
+        }];
+        for before in [3600, 30 * 86400] {
+            config.tls.acme.renewal.renew_before_secs = before;
+            let first = &plan_renewal_queue(&config, &obs, start)[0];
+            assert!(!first.due_now);
+            assert_eq!(
+                first.routine_at,
+                end - Duration::from_secs(before).min(lifetime / 3)
+            );
+            assert_eq!(
+                first.emergency_at,
+                end - Duration::from_secs(7 * 86400).min(lifetime / 3)
+            );
+            for now in [
+                first.due_at - Duration::from_secs(1),
+                first.due_at,
+                end,
+                end + Duration::from_secs(1),
+            ] {
+                assert_eq!(
+                    plan_renewal_queue(&config, &obs, now)[0].due_now,
+                    now >= first.due_at
+                );
+            }
+        }
+    }
 }
 
 #[test]

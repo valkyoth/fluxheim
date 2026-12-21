@@ -197,6 +197,60 @@ pub(crate) async fn bounded_acme_account_builder(
     Ok(instant_acme::Account::builder_with_http(Box::new(client)))
 }
 
+// A dedicated account client issues only directory/nonce reads and the
+// revocation POST. A problem document alone cannot attest its HTTP status.
+#[derive(Clone, Default)]
+pub(super) struct RevocationStatus(std::sync::Arc<std::sync::atomic::AtomicU16>);
+
+impl RevocationStatus {
+    pub(super) fn code(&self) -> u16 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) async fn builder(
+        &self,
+        issuer: &fluxheim_config::AcmeIssuerConfig,
+    ) -> Result<instant_acme::AccountBuilder, AcmeInstantClientError> {
+        let client = BoundedAcmeHttpClient::for_issuer(issuer).await?;
+        Ok(instant_acme::Account::builder_with_http(Box::new(
+            RevocationClient(client, self.clone()),
+        )))
+    }
+}
+
+struct RevocationClient(BoundedAcmeHttpClient, RevocationStatus);
+
+impl HttpClient for RevocationClient {
+    fn request(
+        &self,
+        request: http::Request<BodyWrapper<Bytes>>,
+    ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, instant_acme::Error>> + Send>> {
+        let post = request.method() == http::Method::POST;
+        let response = self.0.request(request);
+        if !post {
+            return response;
+        }
+        let status = self.1.0.clone();
+        Box::pin(async move {
+            use std::sync::atomic::Ordering;
+            // 0 = not sent, 1 = possibly sent without a complete response.
+            status.store(1, Ordering::Release);
+            let result = response.await;
+            match &result {
+                Ok(r) => status.store(r.parts.status.as_u16(), Ordering::Release),
+                Err(instant_acme::Error::Other(e))
+                    if e.downcast_ref::<hyper_util::client::legacy::Error>()
+                        .is_some_and(|e| e.is_connect()) =>
+                {
+                    status.store(0, Ordering::Release)
+                }
+                _ => {}
+            }
+            result
+        })
+    }
+}
+
 pub(crate) async fn probe_acme_directory(
     issuer: &fluxheim_config::AcmeIssuerConfig,
 ) -> Result<(), AcmeInstantClientError> {

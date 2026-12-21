@@ -135,10 +135,32 @@ pub fn certificate_reload_generation_blocking(
     };
     let mut id = [0; 32];
     file.read_exact(&mut id)?;
-    if !id.iter().all(u8::is_ascii_hexdigit) || file.read(&mut [0])? != 0 {
+    if !id.iter().all(u8::is_ascii_hexdigit) || file.read(&mut [0_u8; 1])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Some(id))
+}
+
+#[cfg(all(test, feature = "acme-client"))]
+#[test]
+fn generation_marker_rejects_even_one_trailing_byte() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-marker-size");
+    let paths = crate::managed_certificate_paths(&storage, "example");
+    let dir = paths.cert_path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(GENERATION), [b'a'; 32]).unwrap();
+    assert_eq!(
+        certificate_reload_generation_blocking(&paths).unwrap(),
+        Some([b'a'; 32])
+    );
+    std::fs::write(dir.join(GENERATION), [b'a'; 33]).unwrap();
+    assert_eq!(
+        certificate_reload_generation_blocking(&paths)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    std::fs::remove_dir_all(storage).unwrap();
 }
 
 #[cfg(all(test, feature = "acme-client"))]

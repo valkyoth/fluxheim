@@ -34,6 +34,8 @@ pub(crate) use revocation::begin_managed_certificate_quarantine;
 use revocation::recover_interrupted_revocation;
 #[cfg(all(feature = "acme-client", test))]
 pub(crate) use revocation::simulate_prepared_revocation_crash;
+#[cfg(feature = "acme-client")]
+pub use revocation::{RevocationAction, resolve_revocation};
 #[cfg(all(feature = "acme-client", test))]
 pub(crate) use revocation_fs::revocation_file_names_valid;
 

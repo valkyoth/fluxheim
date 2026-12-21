@@ -217,20 +217,22 @@ async fn prepare_renewal(
             message: "TLS-ALPN removal not acknowledged".into(),
         })?;
     }
-    let private_key_pem = SecretVec::from_vec(
-        order
-            .finalize()
-            .await
-            .map_err(|error| AcmeRenewalError::Client {
-                issuer: item.target.issuer.clone(),
-                message: acme_client_error_message_with_http_01_context(
-                    error,
-                    &item.target.domains,
-                    &published,
-                ),
-            })?
-            .into_bytes(),
-    );
+    let (csr, private_key_pem) =
+        acme_key::request(&item.target.domains).map_err(|_| AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: "certificate signing request generation failed".into(),
+        })?;
+    order
+        .finalize_csr(&csr)
+        .await
+        .map_err(|error| AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: acme_client_error_message_with_http_01_context(
+                error,
+                &item.target.domains,
+                &published,
+            ),
+        })?;
     let fullchain_pem = order
         .poll_certificate(&retry_policy)
         .await
@@ -305,36 +307,64 @@ async fn execute_instant_acme_queue(
     config: &Config,
     queue: &[AcmeRenewalItem],
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
+    Ok(execute_by_issuer(config, queue.iter().collect(), |_, _| {}).await)
+}
+
+pub(super) async fn execute_by_issuer(
+    config: &Config,
+    queue: Vec<&AcmeRenewalItem>,
+    mut completed: impl FnMut(&str, bool),
+) -> AcmeRenewalRun {
+    use futures::{StreamExt, stream::FuturesUnordered};
+    const MAX_ACTIVE_ISSUERS: usize = 4;
     let mut run = AcmeRenewalRun {
         attempted: 0,
         renewed: Vec::with_capacity(queue.len()),
         failed: Vec::new(),
     };
+    // Keep each account serial and preserve first-due order across issuers.
+    let mut indices = std::collections::HashMap::new();
+    let mut groups = Vec::<Vec<&AcmeRenewalItem>>::new();
     for item in queue {
-        execute_instant_acme_item(config, item, &mut run).await;
+        let index = *indices.entry(&item.target.issuer).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(item);
     }
-    Ok(run)
-}
-
-pub(super) async fn execute_instant_acme_item(
-    config: &Config,
-    item: &AcmeRenewalItem,
-    run: &mut AcmeRenewalRun,
-) -> bool {
-    run.attempted = run.attempted.saturating_add(1);
-    match execute_instant_acme_renewal(config, item).await {
-        Ok(outcome) => {
-            run.renewed.push(outcome);
-            true
+    let mut pending = groups.into_iter().map(Vec::into_iter);
+    let mut results = FuturesUnordered::new();
+    let renew = |item, remaining| async move {
+        (
+            item,
+            remaining,
+            execute_instant_acme_renewal(config, item).await,
+        )
+    };
+    for mut group in pending.by_ref().take(MAX_ACTIVE_ISSUERS) {
+        if let Some(item) = group.next() {
+            results.push(renew(item, group));
         }
-        Err(error) => {
-            run.failed.push(AcmeRenewalFailure {
+    }
+    while let Some((item, mut group, result)) = results.next().await {
+        if let Some(next) = group.next() {
+            results.push(renew(next, group));
+        } else if let Some(mut pending_group) = pending.next()
+            && let Some(next) = pending_group.next()
+        {
+            results.push(renew(next, pending_group));
+        }
+        run.attempted = run.attempted.saturating_add(1);
+        completed(&item.target.vhost_name, result.is_ok());
+        match result {
+            Ok(outcome) => run.renewed.push(outcome),
+            Err(error) => run.failed.push(AcmeRenewalFailure {
                 vhost_name: item.target.vhost_name.clone(),
                 issuer: item.target.issuer.clone(),
                 domains: item.target.domains.clone(),
                 error: acme_diagnostic::bounded(error),
-            });
-            false
+            }),
         }
     }
+    run
 }

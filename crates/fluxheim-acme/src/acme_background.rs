@@ -43,7 +43,7 @@ impl<'a> BackgroundRenewals<'a> {
                 .get(&item.target.vhost_name)
                 .is_none_or(|failure| {
                     // Reevaluate expiry each tick: a routine failure can become urgent.
-                    let delay = if acme_queue::emergency_at(item.not_after, now) <= now {
+                    let delay = if item.emergency_at <= now {
                         failure.delay.min(EMERGENCY_RETRY_MAX)
                     } else {
                         failure.delay

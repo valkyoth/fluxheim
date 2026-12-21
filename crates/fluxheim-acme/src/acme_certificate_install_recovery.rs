@@ -262,7 +262,7 @@ fn pair_identity(
             }
             let mut bytes = SecretVec::from_fn(size, |_| 0);
             bytes.with_secret_mut(|buf| file.read_exact(buf))?;
-            if file.read(&mut [0])? != 0 {
+            if file.read(&mut [0_u8; 1])? != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             Ok(Some(bytes.with_secret(|buf| Sha256::digest(buf).into())))

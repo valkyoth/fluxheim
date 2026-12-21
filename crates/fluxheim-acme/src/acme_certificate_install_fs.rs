@@ -99,16 +99,10 @@ pub(crate) fn managed_certificate_ownership(
                         path: current.to_path_buf(),
                         error,
                     })?;
-                let metadata = rustix::fs::fstat(&boundary_directory).map_err(|error| {
-                    AcmeCertificateInstallError::Io {
-                        path: current.to_path_buf(),
-                        error: error.into(),
-                    }
-                })?;
                 return Ok(ManagedCertificateOwnership {
                     owner: Some(UnixFileOwner {
-                        uid: metadata.st_uid,
-                        gid: metadata.st_gid,
+                        uid: rustix::process::geteuid().as_raw(),
+                        gid: rustix::process::getegid().as_raw(),
                     }),
                     boundary: Some(current.to_path_buf()),
                     boundary_directory: Some(boundary_directory),

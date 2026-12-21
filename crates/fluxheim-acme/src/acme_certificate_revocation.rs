@@ -144,7 +144,17 @@ impl ManagedCertificateQuarantine {
         Ok(self.quarantine_paths())
     }
 
-    #[cfg(test)]
+    pub(crate) fn restore_after_refusal(mut self) -> Result<(), AcmeCertificateInstallError> {
+        if self.journal.phase != RevocationPhase::RemotePending {
+            return Err(AcmeCertificateInstallError::Transaction(
+                "no pending revocation".into(),
+            ));
+        }
+        // Make restoration crash-recoverable before moving either file.
+        self.update_phase(RevocationPhase::PairQuarantined)?;
+        self.rollback()
+    }
+
     pub(crate) fn rollback(mut self) -> Result<(), AcmeCertificateInstallError> {
         if !matches!(
             self.journal.phase,
@@ -269,6 +279,72 @@ pub(super) fn recover_interrupted_revocation(
             clear_revocation_journal(directory, directory_fd)
         }
     }
+}
+
+#[cfg(feature = "acme-client")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevocationAction {
+    ConfirmRevoked,
+    ConfirmNotRevoked,
+    PurgeRetiredKey,
+}
+
+/// Local operator attestation only. Never sends or retries a CA mutation.
+#[cfg(feature = "acme-client")]
+pub fn resolve_revocation(
+    storage: &Path,
+    vhost: &str,
+    transaction: &str,
+    action: RevocationAction,
+) -> Result<(), AcmeCertificateInstallError> {
+    let invalid = || {
+        AcmeCertificateInstallError::Transaction("revocation transaction or phase mismatch".into())
+    };
+    if transaction.len() != 32 || !transaction.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let paths = managed_certificate_paths(storage, vhost);
+    let directory = certificate_directory(&paths)?;
+    let owner = managed_certificate_owner(&directory)?;
+    let _lock =
+        AcmeMutationLock::acquire(&directory).map_err(|error| AcmeCertificateInstallError::Io {
+            path: directory.clone(),
+            error,
+        })?;
+    #[cfg(unix)]
+    let handle = open_safe_certificate_directory(&directory)?;
+    #[cfg(unix)]
+    let fd = Some(&handle);
+    #[cfg(not(unix))]
+    let fd = None;
+    let journal = read_revocation_journal(&directory, fd)?;
+    if action == RevocationAction::PurgeRetiredKey {
+        if journal.is_some() {
+            return Err(invalid());
+        }
+        let key = directory.join(format!(".revoked-{transaction}-privkey.pem"));
+        ensure_existing_regular_file(
+            &directory,
+            &directory.join(format!(".revoked-{transaction}-fullchain.pem")),
+            fd,
+        )?;
+        ensure_existing_regular_file(&directory, &key, fd)?;
+        cleanup_backup(&directory, &key, fd)?;
+        return sync_directory(&directory, fd);
+    }
+    let mut journal = journal.ok_or_else(invalid)?;
+    validate_revocation_journal(&directory, &journal)?;
+    if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
+        return Err(invalid());
+    }
+    ensure_quarantined_pair(&directory, &paths, &journal, fd)?;
+    journal.phase = if action == RevocationAction::ConfirmRevoked {
+        RevocationPhase::RemoteConfirmed
+    } else {
+        RevocationPhase::PairQuarantined
+    };
+    write_revocation_journal(&directory, &journal, owner, fd)?;
+    recover_interrupted_revocation(&directory, &paths, fd)
 }
 
 fn ensure_quarantined_pair(

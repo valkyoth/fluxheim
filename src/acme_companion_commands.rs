@@ -66,9 +66,36 @@ pub(super) fn run_account_operation(
 }
 
 #[cfg(feature = "acme-client")]
+pub(super) fn resolve_revocation(
+    config_path: Option<&std::path::Path>,
+    vhost: &str,
+    transaction: &str,
+    action: fluxheim_acme::RevocationAction,
+    confirm: bool,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if !confirm {
+        return Err("local revocation operation requires --confirm".into());
+    }
+    let config = load_validated_config(config_path)?;
+    require_named_target(fluxheim_acme::managed_acme_targets(&config), vhost)?;
+    let storage = config
+        .tls
+        .acme
+        .storage
+        .as_deref()
+        .ok_or("missing ACME storage")?;
+    fluxheim_acme::resolve_revocation(storage, vhost, transaction, action)?;
+    println!(
+        "acme certificate: vhost={vhost} transaction={transaction} local={action:?} status=ok"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "acme-client")]
 pub(super) fn run_revoke(
     config_path: Option<&std::path::Path>,
     vhost: &str,
+    reason: Option<super::RevokeReason>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     #[cfg(feature = "tls-rustls-backend")]
     crate::tls::install_rustls_crypto_provider()?;
@@ -78,9 +105,14 @@ pub(super) fn run_revoke(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let outcome = runtime.block_on(fluxheim_acme::revoke_instant_acme_certificate(
-        &config, vhost,
-    ))?;
+    use fluxheim_acme::RevocationReason;
+    let reason = reason.map(|r| match r {
+        super::RevokeReason::KeyCompromise => RevocationReason::KeyCompromise,
+        super::RevokeReason::Superseded => RevocationReason::Superseded,
+        super::RevokeReason::AffiliationChanged => RevocationReason::AffiliationChanged,
+        super::RevokeReason::CessationOfOperation => RevocationReason::CessationOfOperation,
+    });
+    let outcome = runtime.block_on(fluxheim_acme::revoke_with_reason(&config, vhost, reason))?;
     println!(
         "acme certificate revoke: vhost={vhost} remote=confirmed status=quarantined replacement_required={}",
         outcome.replacement_required

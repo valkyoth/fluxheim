@@ -70,6 +70,11 @@ fn root_broker_refuses_foreign_owner_without_modifying_storage() {
     let storage = fluxheim_common::test_support::unique_temp_path("alpn-ownership");
     private_dir(&storage);
     rustix::fs::chown(&storage, Some(uid), None).unwrap();
+    assert!(crate::recover_managed_certificate_transaction(&storage, "example").is_err());
+    assert!(crate::AcmeMutationLock::acquire(&storage).is_err());
+    assert!(
+        crate::acme_directory::create_private_directory_all(&storage.join("accounts")).is_err()
+    );
     assert_eq!(rejected(&storage).kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(fs::metadata(&storage).unwrap().uid(), uid.as_raw());
     assert_eq!(fs::read_dir(&storage).unwrap().count(), 0);

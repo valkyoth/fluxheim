@@ -16,6 +16,24 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn revocation_never_bootstraps_a_missing_account() {
+    let config = held_config("acme-revoke-missing");
+    let storage = config.tls.acme.storage.as_ref().unwrap();
+    let error = runtime()
+        .block_on(crate::revoke_instant_acme_certificate(&config, "example"))
+        .unwrap_err();
+    assert!(error.to_string().contains("existing account"), "{error}");
+    assert!(
+        !account_credentials_path(storage, &config.tls.acme.default_issuer)
+            .path
+            .exists()
+    );
+    if storage.exists() {
+        std::fs::remove_dir_all(storage).unwrap();
+    }
+}
+
+#[test]
 fn background_failure_suppresses_the_next_due_attempt() {
     let mut config = held_config("acme-backoff");
     config.tls.acme.renewal.renew_after = None;
@@ -117,7 +135,7 @@ fn background_backoff_is_per_managed_vhost_and_dies_with_the_worker() {
 fn cancelling_mid_tick_keeps_completed_failures_but_not_pending_attempts() {
     let mut config = held_config("acme-backoff-cancel");
     config.tls.acme.renewal.renew_after = None;
-    let mut first = managed_vhost("a");
+    let mut first = managed_vhost("z");
     first.tls.acme.issuer = Some("unknown-test-issuer".into()); // fails before any I/O
     config.vhosts = vec![first, managed_vhost("b")];
     let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
@@ -139,8 +157,8 @@ fn cancelling_mid_tick_keeps_completed_failures_but_not_pending_attempts() {
         }
         release.send(()).unwrap();
         blocker.await.unwrap().unwrap();
-        // Hold the second issuer's actual lifecycle lock. Wait for the first
-        // failure to be recorded instead of assuming a fixed poll count.
+        // Hold the first issuer's lifecycle lock. The later issuer ("z")
+        // must still complete and record its failure before cancellation.
         let acme = &config.tls.acme;
         let issuer = acme
             .issuers
@@ -259,6 +277,7 @@ fn hold_blocks_execution_even_for_expired_emergency_or_advisory_candidates() {
     ] {
         let observations = [CertificateObservation {
             vhost_name: "example".into(),
+            not_before: now - Duration::from_secs(90 * 86400),
             not_after,
         }];
         let mut queue = plan_renewal_queue(&config, &observations, now);
@@ -314,6 +333,7 @@ fn elective_hold_skips_only_routine_renewal_without_issuer_advice() {
             .into_iter()
             .map(|not_after| CertificateObservation {
                 vhost_name: "example".into(),
+                not_before: now - Duration::from_secs(90 * 86400),
                 not_after,
             })
             .collect();
@@ -337,6 +357,7 @@ fn elective_hold_accepts_due_advice_but_not_an_unavailable_lookup() {
     let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let obs = [CertificateObservation {
         vhost_name: "example".into(),
+        not_before: now - Duration::from_secs(90 * 86400),
         not_after: now + Duration::from_secs(14 * 86400),
     }];
     let queue = plan_renewal_queue(&config, &obs, now);

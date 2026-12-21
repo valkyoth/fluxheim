@@ -184,9 +184,38 @@ listener and investigate. The external Windows path cannot use that Unix socket;
 do not interpret a command's reload error as proof that remote revocation did
 not happen. Never blindly repeat a destructive command just because it failed.
 
-There is no safe general command to resolve `remote-pending` by removing its
-journal. Establish the issuer's outcome and intended replacement first. Preserve
-quarantined keys privately; do not put their contents in logs or issue reports.
+Revocation requires the existing account for the configured issuer directory.
+Use `--reason key-compromise` for a compromised key. Other supported reasons
+are `superseded`, `affiliation-changed` and `cessation-of-operation`.
+An already-revoked response confirms revocation. A definite refusal normally
+restores the pair; a key-compromise request that reaches the pending phase
+keeps it quarantined instead. Timeouts and unclear responses are not refusals.
+
+For `remote-pending`, keep the listener isolated. **Independently verify the
+certificate's status with the issuer** before recording the result locally.
+Take the 32 hexadecimal characters from the matching
+`.revoked-<transaction>-fullchain.pem` filename. For example, after confirmation
+of revocation, with `TX` set to that transaction:
+
+```bash
+fluxheim-acme --config /etc/fluxheim/fluxheim.toml revoke-reconcile --vhost site.example.test --transaction "$TX" --outcome revoked --confirm
+```
+
+This permits replacement. Only use `--outcome not-revoked` to restore a pair
+confirmed valid and safe to use. Never restore a compromised key. Reconciliation
+does not query the CA, repeat revocation or reload the listener. If the outcome
+is unknown, leave the journal intact. Verify the replacement on the listener
+before resuming traffic.
+
+After confirming revocation and meeting incident retention requirements, remove
+only that retired key with:
+
+```bash
+fluxheim-acme --config /etc/fluxheim/fluxheim.toml purge-revoked-key --vhost site.example.test --transaction "$TX" --confirm
+```
+
+This unlinks the key, not the certificate. It does not erase backups, snapshots
+or physical media. Keep all retained material private.
 
 ## Account Lifecycle
 

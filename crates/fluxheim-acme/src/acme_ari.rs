@@ -33,14 +33,10 @@ pub(super) async fn execute_due_queue_reporting(
     config: &Config,
     queue: &[AcmeRenewalItem],
     now: SystemTime,
-    mut completed: impl FnMut(&str, bool),
+    completed: impl FnMut(&str, bool),
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
     let started = std::time::Instant::now();
-    let mut run = AcmeRenewalRun {
-        attempted: 0,
-        renewed: Vec::new(),
-        failed: Vec::new(),
-    };
+    let mut due = Vec::new();
     let hold = acme_queue::renewal_deadline(config).filter(|deadline| *deadline > now);
     if let Some(deadline) = hold
         && config.tls.acme.renewal.hold_mode == fluxheim_config::AcmeHoldMode::Absolute
@@ -52,7 +48,11 @@ pub(super) async fn execute_due_queue_reporting(
         if !queue.is_empty() {
             log::warn!(target: "fluxheim::acme", "absolute ACME hold until {deadline:?}: {} targets skipped; {at_risk} missing or expiring by release; CA advice not checked", queue.len());
         }
-        return Ok(run);
+        return Ok(AcmeRenewalRun {
+            attempted: 0,
+            renewed: Vec::new(),
+            failed: Vec::new(),
+        });
     }
     let mut deferred = 0usize;
     for chunk in queue.chunks(LOOKUP_CONCURRENCY) {
@@ -68,14 +68,8 @@ pub(super) async fn execute_due_queue_reporting(
         .await;
         for (item, should_renew) in chunk.iter().zip(decisions) {
             if should_renew {
-                let success = acme_instant::execute_instant_acme_item(config, item, &mut run).await;
-                completed(&item.target.vhost_name, success);
-            } else if hold.is_some()
-                && item.not_after.is_some_and(|expiry| {
-                    expiry.duration_since(now).unwrap_or_default()
-                        <= Duration::from_secs(config.tls.acme.renewal.renew_before_secs)
-                })
-            {
+                due.push(item);
+            } else if hold.is_some() && item.routine_at <= now {
                 deferred += 1;
             }
         }
@@ -83,7 +77,7 @@ pub(super) async fn execute_due_queue_reporting(
     if deferred != 0 {
         log::warn!(target: "fluxheim::acme", "elective ACME hold: {deferred} locally due renewals deferred");
     }
-    Ok(run)
+    Ok(acme_instant::execute_by_issuer(config, due, completed).await)
 }
 
 pub(super) async fn due_decision(
@@ -92,7 +86,7 @@ pub(super) async fn due_decision(
     lookup_allowed: bool,
     advisory: impl std::future::Future<Output = bool>,
 ) -> bool {
-    if acme_queue::emergency_at(item.not_after, now) <= now {
+    if item.emergency_at <= now {
         return true;
     }
     if !lookup_allowed {
@@ -390,20 +384,6 @@ mod tests {
             None
         );
         assert!(safe_ari_schedule(Some(not_after), b"certificate", 29_000, 30_000).is_some());
-    }
-
-    #[test]
-    fn expired_and_emergency_window_certificates_renew_immediately() {
-        use acme_queue::{EMERGENCY_RENEWAL_WINDOW, emergency_at};
-        let now = UNIX_EPOCH + Duration::from_secs(40_000);
-        assert!(emergency_at(Some(now - Duration::from_secs(1)), now) <= now);
-        assert_eq!(emergency_at(Some(now + EMERGENCY_RENEWAL_WINDOW), now), now);
-        assert!(
-            emergency_at(
-                Some(now + EMERGENCY_RENEWAL_WINDOW + Duration::from_secs(1)),
-                now
-            ) > now
-        );
     }
 
     #[test]

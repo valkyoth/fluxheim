@@ -10,8 +10,8 @@ from acme_activation_smoke import assert_served
 
 def backoff_configuration(configuration):
     config = configuration(renewal=False, issuer="retry-issuer", released=True)
-    return config.replace("reload_after_renewal = true", "reload_after_renewal = false").replace("renew_before_secs = 315360000",
-                          "renew_before_secs = 315360000\ncheck_interval_secs = 1\n"
+    return config.replace("reload_after_renewal = true", "reload_after_renewal = false").replace("renew_before_secs = 2592000",
+                          "renew_before_secs = 2592000\ncheck_interval_secs = 1\n"
                           "retry_initial_secs = 3\nretry_max_secs = 6").replace(
         "https://localhost:14000/dir", "https://localhost:14000/retry-dir") + '''
 [[tls.acme.issuers]]

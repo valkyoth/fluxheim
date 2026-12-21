@@ -6,10 +6,16 @@ use super::*;
 
 pub(super) const EMERGENCY_RENEWAL_WINDOW: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-pub(super) fn emergency_at(not_after: Option<SystemTime>, now: SystemTime) -> SystemTime {
-    not_after.map_or(now, |time| {
-        time.checked_sub(EMERGENCY_RENEWAL_WINDOW).unwrap_or(now)
-    })
+impl CertificateObservation {
+    fn deadline(&self, window: Duration) -> SystemTime {
+        let lifetime = self
+            .not_after
+            .duration_since(self.not_before)
+            .unwrap_or_default();
+        self.not_after
+            .checked_sub(window.min(lifetime / 3))
+            .unwrap_or(UNIX_EPOCH)
+    }
 }
 
 pub(super) fn renewal_deadline(config: &Config) -> Option<SystemTime> {
@@ -38,14 +44,12 @@ pub fn plan_renewal_queue(
     let mut items: Vec<AcmeRenewalItem> = renewal_targets(config)
         .into_iter()
         .map(|target| {
-            let not_after = observations
+            let observed = observations
                 .iter()
-                .find(|observation| observation.vhost_name == target.vhost_name)
-                .map(|observation| observation.not_after);
-            let certificate_due_at = not_after
-                .map(|time| time.checked_sub(renew_before).unwrap_or(UNIX_EPOCH))
-                .unwrap_or(now);
-            let emergency = emergency_at(not_after, now);
+                .find(|observation| observation.vhost_name == target.vhost_name);
+            let not_after = observed.map(|o| o.not_after);
+            let certificate_due_at = observed.map_or(now, |o| o.deadline(renew_before));
+            let emergency = observed.map_or(now, |o| o.deadline(EMERGENCY_RENEWAL_WINDOW));
             let due_at = match (renew_after, renewal.hold_mode) {
                 (None, _) => certificate_due_at.min(emergency),
                 (Some(hold), fluxheim_config::AcmeHoldMode::Absolute) => {
@@ -59,6 +63,8 @@ pub fn plan_renewal_queue(
             AcmeRenewalItem {
                 target,
                 not_after,
+                routine_at: certificate_due_at,
+                emergency_at: emergency,
                 due_at,
                 due_now: due_at <= now,
             }

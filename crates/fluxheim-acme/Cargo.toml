@@ -10,8 +10,8 @@ description = "Internal Fluxheim ACME account, challenge, renewal, and certifica
 [features]
 default = []
 acme-client = [
+    "dep:p256",
     "dep:socket2",
-    "dep:base64-ng",
     "dep:bytes",
     "dep:http",
     "dep:http-body-util",
@@ -25,7 +25,7 @@ acme-client = [
 ]
 
 [dependencies]
-base64-ng = { version = "2.1.0", optional = true }
+base64-ng = "2.1.0"
 bytes = { version = "1.12.1", optional = true }
 fluxheim-config = { path = "../fluxheim-config", features = ["acme"] }
 getrandom = "0.4.3"
@@ -37,8 +37,10 @@ hyper-rustls = { version = "0.27.10", default-features = false, features = ["htt
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"], optional = true }
 instant-acme = { version = "0.8.5", default-features = false, features = ["ring", "time", "x509-parser"] }
 log = "0.4.34"
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "arithmetic", "getrandom", "pkcs8"], optional = true }
 rcgen = { version = "0.14.10", default-features = false, features = ["pem", "ring"] }
-rustix = { version = "1.1.5", features = ["fs", "process"] }
+ring = "0.17.14"
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 sanitization = { version = "2.2.0", features = ["alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -46,8 +48,8 @@ serde_json = "1.0.157"
 sha2 = "0.11.1"
 socket2 = { version = "0.6.5", optional = true }
 toml = "1.1.8"
-tokio = { version = "1.54.0", default-features = false, features = ["rt", "sync", "time"], optional = true }
-x509-parser = { version = "0.18.1", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+x509-parser = { version = "0.18.1", default-features = false, features = ["verify"] }
 
 [target.'cfg(windows)'.dependencies]
 fluxheim-windows-security = { path = "../fluxheim-windows-security" }
@@ -56,7 +58,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 fluxheim-common = { path = "../fluxheim-common", features = ["test-support"] }
 proptest = "1.12.0"
-tokio = { version = "1.54.0", default-features = false, features = ["rt", "time", "test-util"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { version = "1.1.5", features = ["mount"] }
+rustix = { version = "1.1.6", features = ["mount"] }

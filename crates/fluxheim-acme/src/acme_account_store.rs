@@ -26,7 +26,7 @@ use fs_ops::{
     write_account_credentials_file,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "acme-client"))]
 use super::UNIX_O_NOFOLLOW;
 use super::{
     AcmeAccountCredentialsPath, AcmeAccountStoreError, AcmeMutationLock,

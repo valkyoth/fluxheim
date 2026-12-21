@@ -127,6 +127,15 @@ fn account_credentials_store_rejects_invalid_json_and_oversized_files() {
     let path = account_credentials_path(&storage, "letsencrypt").path;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{not-json").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            matches!(load_account_credentials(&storage, "letsencrypt"), Err(AcmeAccountStoreError::Io { error, .. }) if error.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let error = match load_account_credentials(&storage, "letsencrypt") {
         Ok(_) => panic!("expected invalid account credentials to be rejected"),
@@ -236,6 +245,49 @@ fn install_managed_certificate_rejects_invalid_pem_without_touching_previous_fil
         std::fs::read(&paths.key_path).unwrap(),
         test_private_key_pem()
     );
+}
+
+#[test]
+fn install_requires_dns_only_and_a_linked_chain_before_replacing_a_pair() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-chain");
+    let domains = vec!["example.test".to_owned()];
+    let issue_ca = || {
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        rcgen::CertifiedIssuer::self_signed(ca, rcgen::KeyPair::generate().unwrap()).unwrap()
+    };
+    let ca = issue_ca();
+    let other = issue_ca();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let issue = |names| {
+        rcgen::CertificateParams::new(names)
+            .unwrap()
+            .signed_by(&key, &ca)
+            .unwrap()
+            .pem()
+    };
+    let leaf = issue(domains.clone());
+    let chain = leaf.clone() + &ca.pem();
+    let install = |chain: &str| {
+        super::install_managed_certificate(
+            &storage,
+            "example",
+            chain.as_bytes(),
+            key.serialize_pem().as_bytes(),
+            &domains,
+        )
+    };
+    let paths = install(&chain).unwrap();
+    for invalid in [
+        leaf + &other.pem(),
+        issue(vec!["example.test".into(), "192.0.2.1".into()]) + &ca.pem(),
+    ] {
+        assert!(matches!(
+            install(&invalid),
+            Err(super::AcmeCertificateInstallError::InvalidCertificatePem(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&paths.cert_path).unwrap(), chain);
+    }
 }
 
 #[test]

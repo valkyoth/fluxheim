@@ -110,7 +110,7 @@ fn load_eab_secret(
                     issuer: issuer.to_owned(),
                     field,
                     env: env_name.to_owned(),
-                    message: error.to_string(),
+                    message: env_error_message(error).into(),
                 }
             })?)
         }
@@ -128,6 +128,26 @@ fn load_eab_secret(
     };
 
     normalize_eab_secret(issuer, field, value)
+}
+
+fn env_error_message(error: std::env::VarError) -> &'static str {
+    match error {
+        std::env::VarError::NotPresent => "variable is not set",
+        std::env::VarError::NotUnicode(_) => "variable is not valid UTF-8",
+    }
+}
+
+#[test]
+fn environment_errors_do_not_disclose_values() {
+    use std::env::VarError;
+    assert_eq!(
+        env_error_message(VarError::NotPresent),
+        "variable is not set"
+    );
+    assert_eq!(
+        env_error_message(VarError::NotUnicode("canary".into())),
+        "variable is not valid UTF-8"
+    );
 }
 
 fn resolve_eab_credential_path(credential_name: &str) -> PathBuf {

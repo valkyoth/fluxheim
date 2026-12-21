@@ -5,8 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use super::AcmeAccountStoreError;
-#[cfg(target_os = "linux")]
-use super::UNIX_O_NOFOLLOW;
 
 #[cfg(not(unix))]
 pub(super) fn reject_existing_symlink_in_account_path(
@@ -121,23 +119,8 @@ pub(super) fn sync_account_directory(path: &Path) -> Result<(), AcmeAccountStore
     crate::sync_directory_io(path).map_err(|error| account_store_io_error(path, error))
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn open_regular_account_credentials_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(UNIX_O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(windows)]
 pub(super) fn open_regular_account_credentials_file(path: &Path) -> io::Result<std::fs::File> {
     fluxheim_config::fs_trust::open_confidential_file(path)
-}
-
-#[cfg(all(not(target_os = "linux"), not(windows)))]
-pub(super) fn open_regular_account_credentials_file(path: &Path) -> io::Result<std::fs::File> {
-    std::fs::File::open(path)
 }
 
 pub(super) fn account_store_io_error(path: &Path, error: io::Error) -> AcmeAccountStoreError {

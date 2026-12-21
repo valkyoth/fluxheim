@@ -40,7 +40,11 @@ pub(crate) fn reconcile_private_directory_subtree(
         })
         .collect::<io::Result<Vec<_>>>()?;
 
-    let boundary_device = rustix::fs::fstat(boundary_directory)?.st_dev;
+    let uid = rustix::process::geteuid().as_raw();
+    if owner.0 != uid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let boundary_device = check_directory(boundary_directory, uid)?.st_dev;
     let mut directory = rustix::io::dup(boundary_directory)?;
     for name in components.into_iter().flatten() {
         match rustix::fs::mkdirat(&directory, name, private_directory_mode()) {
@@ -48,7 +52,7 @@ pub(crate) fn reconcile_private_directory_subtree(
             Err(error) => return Err(error.into()),
         }
         let next = open_reconciliation_descendant(&directory, name)?;
-        if rustix::fs::fstat(&next)?.st_dev != boundary_device {
+        if check_directory(&next, uid)?.st_dev != boundary_device {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "ACME managed directory target crosses a filesystem boundary",
@@ -98,18 +102,29 @@ fn open_reconciliation_descendant(
 }
 
 #[cfg(unix)]
+fn check_directory(directory: &rustix::fd::OwnedFd, uid: u32) -> io::Result<rustix::fs::Stat> {
+    let stat = rustix::fs::fstat(directory)?;
+    if (stat.st_uid != 0 && stat.st_uid != uid) || stat.st_mode & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "ACME storage requires trusted ancestors; run as the service user",
+        ));
+    }
+    Ok(stat)
+}
+
+#[cfg(unix)]
 fn walk_directory(path: &Path, create: bool) -> io::Result<rustix::fd::OwnedFd> {
+    let path = std::path::absolute(path)?;
+    let uid = rustix::process::geteuid().as_raw();
     let mut directory = rustix::fs::openat(
         rustix::fs::CWD,
-        if path.is_absolute() {
-            Path::new("/")
-        } else {
-            Path::new(".")
-        },
+        Path::new("/"),
         directory_open_flags(),
         rustix::fs::Mode::empty(),
     )?;
 
+    check_directory(&directory, uid)?;
     for component in path.components() {
         let name = match component {
             Component::RootDir | Component::CurDir => continue,
@@ -133,6 +148,7 @@ fn walk_directory(path: &Path, create: bool) -> io::Result<rustix::fd::OwnedFd> 
             directory_open_flags(),
             rustix::fs::Mode::empty(),
         )?;
+        check_directory(&directory, uid)?;
     }
 
     if create {
@@ -157,6 +173,21 @@ fn directory_open_flags() -> rustix::fs::OFlags {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writable_ancestor_is_rejected_before_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = fluxheim_common::test_support::unique_temp_path("acme-untrusted");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let child = parent.join("storage");
+        assert_eq!(
+            create_private_directory_all(&child).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(!child.exists());
+        std::fs::remove_dir(parent).unwrap();
+    }
 
     #[test]
     fn directory_walker_rejects_symlinked_component() {
@@ -214,61 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn owned_directory_reconciliation_repairs_interrupted_handoff() {
-        const CHILD_PATH: &str = "FLUXHEIM_ACME_OWNER_TEST_PATH";
-        if let Some(path) = std::env::var_os(CHILD_PATH) {
-            open_directory_no_symlinks(Path::new(&path)).unwrap();
-            return;
-        }
-        if !rustix::process::geteuid().is_root() {
-            eprintln!("root-only ACME ownership recovery test skipped");
-            return;
-        }
-
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        use std::os::unix::process::CommandExt as _;
-
-        let root = fluxheim_common::test_support::unique_temp_path("acme-directory-owner");
-        std::fs::create_dir_all(&root).unwrap();
-        let boundary = root.join("storage");
-        std::fs::create_dir(&boundary).unwrap();
-        let owner = (65_534, 65_534);
-        rustix::fs::chown(
-            &boundary,
-            Some(rustix::fs::Uid::from_raw(owner.0)),
-            Some(rustix::fs::Gid::from_raw(owner.1)),
-        )
-        .unwrap();
-        std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let stranded = boundary.join("one");
-        std::fs::create_dir(&stranded).unwrap();
-        std::fs::set_permissions(&stranded, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let target = stranded.join("two/three");
-        let boundary_directory = open_directory_no_symlinks(&boundary).unwrap();
-        reconcile_private_directory_subtree(&boundary, &boundary_directory, &target, owner)
-            .unwrap();
-
-        for component in [stranded, boundary.join("one/two"), target.clone()] {
-            let metadata = std::fs::symlink_metadata(component).unwrap();
-            assert_eq!((metadata.uid(), metadata.gid()), owner);
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
-        }
-
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "acme_directory::tests::owned_directory_reconciliation_repairs_interrupted_handoff",
-            ])
-            .env(CHILD_PATH, &target)
-            .uid(owner.0)
-            .gid(owner.1)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
-    #[test]
     fn owned_directory_reconciliation_rejects_target_outside_boundary() {
         let root = fluxheim_common::test_support::unique_temp_path("acme-directory-boundary");
         let boundary = root.join("storage");
@@ -320,7 +296,10 @@ mod tests {
         rustix::mount::mount_bind(&outside, &mount_point).unwrap();
         let _mount = BindMount(mount_point.clone());
 
-        let boundary_directory = open_directory_no_symlinks(&boundary).unwrap();
+        // Pin the fixture directly: the user namespace may not map the owner
+        // of /, and this test must reach the NO_XDEV check below the boundary.
+        let boundary_directory =
+            rustix::fs::open(&boundary, directory_open_flags(), rustix::fs::Mode::empty()).unwrap();
         let error = reconcile_private_directory_subtree(
             &boundary,
             &boundary_directory,

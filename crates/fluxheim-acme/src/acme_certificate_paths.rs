@@ -28,28 +28,40 @@ pub fn managed_certificate_paths(storage: &Path, vhost_name: &str) -> AcmeCertif
 pub fn observe_target_certificate(
     target: &AcmeRenewalTarget,
 ) -> io::Result<Option<CertificateObservation>> {
-    load_certificate_not_after(&target.certificate.cert_path).map(|not_after| {
-        not_after.map(|not_after| CertificateObservation {
+    load_validity(&target.certificate.cert_path).map(|validity| {
+        validity.map(|(not_before, not_after)| CertificateObservation {
             vhost_name: target.vhost_name.clone(),
+            not_before,
             not_after,
         })
     })
 }
 
 pub fn load_certificate_not_after(path: &Path) -> io::Result<Option<SystemTime>> {
+    Ok(load_validity(path)?.map(|(_, end)| end))
+}
+
+fn load_validity(path: &Path) -> io::Result<Option<(SystemTime, SystemTime)>> {
     let Some(contents) = read_bounded_certificate_file(path)? else {
         return Ok(None);
     };
 
-    let timestamp = leaf_validity(&contents)?.not_after.timestamp();
-    if timestamp < 0 {
+    let validity = leaf_validity(&contents)?;
+    let start = validity.not_before.timestamp();
+    let end = validity.not_after.timestamp();
+    if start < 0 || end <= start {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "certificate expiration is before the Unix epoch",
+            "invalid certificate validity interval",
         ));
     }
 
-    Ok(Some(UNIX_EPOCH + Duration::from_secs(timestamp as u64)))
+    let timestamp = |seconds| {
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or(io::ErrorKind::InvalidData)
+    };
+    Ok(Some((timestamp(start as u64)?, timestamp(end as u64)?)))
 }
 
 /// Inspect only the installed leaf's validity interval; never read the key or schedule renewal.

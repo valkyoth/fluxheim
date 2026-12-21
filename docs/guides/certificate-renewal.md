@@ -64,18 +64,19 @@ and group/world-accessible ACME storage directories. Config parsing stays
 separate from filesystem checks so configuration can still be validated before
 files are provisioned.
 
-When a root-run renewal or maintenance process installs managed certificates
-below storage owned by the Fluxheim service user, it retains an open no-follow
-descriptor for the nearest existing storage boundary. Every managed descendant
-is reopened relative to that descriptor and reconciled to the selected UID/GID
-and mode `0700`, including descendants left `root:root` by an interrupted prior
-handoff. Paths outside the recorded boundary are rejected before filesystem
-mutation, and ancestors above it are never re-owned. Linux requires
-`openat2(2)` support for root-run reconciliation and uses `RESOLVE_BENEATH`,
-`RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, and `RESOLVE_NO_XDEV`; an older
-kernel fails closed rather than falling back. Other Unix platforms compare the
-opened boundary and descendant device identifiers before changing ownership or
-mode.
+Run the gateway, doctor and renewal commands as the same service user. On Unix,
+provision storage as that user with mode `0700` and account credentials with
+mode `0600`. Use a path without symlinks, with ancestors owned by root or the
+service user and not writable by group or others. Root no longer adopts a
+different storage owner's identity. Running a command as root against another
+user's storage is refused before creating locks or keys. For an existing mixed
+installation, stop all writers, verify ownership and permissions offline and
+correct them before restarting as the service user.
+
+Root-run reconciliation pins the storage boundary and opens descendants
+relative to it. Linux requires `openat2(2)` with `RESOLVE_BENEATH`,
+`RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, and `RESOLVE_NO_XDEV`.
+Other Unix platforms compare directory device identifiers.
 
 The Linux bind-mount regression is deliberately marked ignored in ordinary
 Rust test runs because it requires mount capability and an isolated mount
@@ -228,6 +229,15 @@ behavior. Patch provenance and removal criteria are recorded in
 published upstream files, each intentionally patched file, and the aggregate
 patch set without creating a predictable temporary path.
 
+Certificate issuance and TLS-ALPN challenges use a signing adapter instead of
+keeping another serialized private key in rcgen. P-256 generation uses a
+drop-cleared PKCS#8 document. Fluxheim-owned key buffers use
+`sanitization::SecretVec`; Ring's live key state does not provide a verifiable
+wipe. Restrict core dumps and access to process memory.
+Installation checks the requested DNS identities and the issuer names and
+signatures of supplied chain links. This does not establish client trust in a
+root or require the server to send a root certificate.
+
 The pinned client also owns serialized account PKCS#8 bytes in
 `sanitization::SecretVec` rather than a bare heap vector. Account creation,
 recovery, credential JSON Base64 encoding, and Base64 decoding keep transient
@@ -375,6 +385,9 @@ repeating the mutation, see `account-reconcile` in the
 `fluxheim-acme doctor` reports `account-rollover=unavailable` explicitly so
 operators can see this capability limit before an incident.
 
+See [revocation recovery](acme-recovery.md) for reason codes, refusal handling,
+transaction reconciliation and retired-key removal.
+
 The companion can revoke a managed certificate with renewal disabled. Do not
 enable scheduling to perform incident response. Fluxheim quarantines the certificate and key under
 the same mutation lock used by TLS readers, then reads and submits the exact
@@ -519,9 +532,11 @@ is implemented and produces queue items with:
 - certificate expiration time
 - next renewal time
 
-The local planner uses `renew_before_secs` before expiry. Set `renew_after` to
+The local planner caps both `renew_before_secs` and the seven-day emergency
+window at one third of the leaf's lifetime. Each renewal pass runs up to four
+issuer queues concurrently and serializes work within each queue. Set `renew_after` to
 a TOML offset datetime such as `2027-01-01T00:00:00Z` to defer routine work.
-The default elective hold permits missing, expired, and last-seven-days
+The default elective hold permits missing, expired, and emergency-window
 certificates to renew immediately; a due ARI recommendation can also override
 the date. Use `hold_mode = "absolute"` for a timed freeze that skips ARI and
 all unforced renewal, or `enabled = false` to turn renewal off, including
@@ -618,28 +633,28 @@ renewal loop.
 Preview targets without contacting the issuer:
 
 ```bash
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml targets
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml targets
 ```
 
 Check due/missing/valid state before issuing:
 
 ```bash
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml status
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml status --vhost example.com
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml status
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml status --vhost example.com
 ```
 
 Run renewal and request live certificate activation after successful issuance:
 
 ```bash
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml renew
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml renew --vhost example.com
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml renew
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml renew --vhost example.com
 ```
 
 Request only the live certificate-handle reload, for example after manually
 installing files below `tls.acme.storage`:
 
 ```bash
-sudo fluxheim-acme --config /etc/fluxheim/fluxheim.toml reload
+sudo -u fluxheim fluxheim-acme --config /etc/fluxheim/fluxheim.toml reload
 ```
 
 Enable the packaged timer after ACME config and credentials are installed:
@@ -925,7 +940,7 @@ The delay runs from completion of the failed attempt, using monotonic time
 without jitter. The worker checks eligibility at the start of a tick and sleeps
 `check_interval_secs` after each tick. An elapsed delay permits a due check;
 it does not schedule an immediate order. If the certificate is missing, expired,
-or has seven days or less left, the cooldown is at most one hour from the last
+or is in the emergency window, the cooldown is at most one hour from the last
 failure. Shorter configured delays still apply. The worker checks expiry on
 each tick, so entering the emergency window shortens an existing cooldown too.
 An absolute hold still prevents issuance until the hold ends.
@@ -978,8 +993,7 @@ Cache entries are namespaced by issuer directory plus certificate identifier.
 Refresh deadlines use checked arithmetic, and a poisoned advisory-cache lock
 causes cached decisions to be discarded and rebuilt instead of terminating the
 process.
-ARI can never postpone renewal inside the final seven days of certificate
-validity, and windows extending beyond `notAfter` are rejected. The cache is
+ARI can never postpone renewal inside the emergency window, and windows extending beyond `notAfter` are rejected. The cache is
 process-local: external timer invocations retain the concurrency and time
 budgets but do not retain `Retry-After` state between processes. Persisting ARI
 state would require authenticated, crash-safe storage and is intentionally not

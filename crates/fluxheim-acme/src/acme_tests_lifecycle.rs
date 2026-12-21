@@ -238,6 +238,41 @@ fn pair_quarantined_crash_restores_pair_before_remote_contact() {
 }
 
 #[test]
+fn operator_resolution_is_transaction_bound_and_key_purge_is_separate() {
+    use crate::{RevocationAction::*, resolve_revocation};
+    for action in [ConfirmRevoked, ConfirmNotRevoked] {
+        let (storage, paths) = installed_revocation_test_pair("acme-local-resolution");
+        let mut quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
+        quarantine.mark_remote_pending().unwrap();
+        let (cert, key) = quarantine.abandon();
+        let id = cert
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix(".revoked-")
+            .unwrap()
+            .strip_suffix("-fullchain.pem")
+            .unwrap();
+        let apply = |tx: &str, op| resolve_revocation(&storage, "example", tx, op);
+        assert!(apply("../other", action).is_err());
+        assert!(apply(&"0".repeat(32), action).is_err());
+        assert!(apply(id, PurgeRetiredKey).is_err());
+        assert!(key.exists());
+        apply(id, action).unwrap();
+        assert!(apply(id, action).is_err());
+        if action == ConfirmRevoked {
+            assert!(!paths.key_path.exists() && key.exists());
+            apply(id, PurgeRetiredKey).unwrap();
+            assert!(!key.exists() && cert.exists());
+        } else {
+            assert!(apply(id, PurgeRetiredKey).is_err());
+            assert!(paths.key_path.exists() && paths.cert_path.exists());
+        }
+    }
+}
+
+#[test]
 fn remote_pending_crash_remains_fail_closed() {
     let (storage, paths) = installed_revocation_test_pair("acme-revoke-pending-crash");
     let mut quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
