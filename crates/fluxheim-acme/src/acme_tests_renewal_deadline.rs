@@ -52,6 +52,7 @@ fn preparation_timeout_never_installs_and_releases_the_challenge() {
         .await
         .unwrap_err();
         assert_eq!(started.elapsed(), Duration::from_secs(180));
+        assert!(matches!(error, AcmeRenewalError::Client { .. }));
         assert!(error.to_string().contains("preparation exceeded"));
     });
     assert!(!target.certificate.cert_path.exists());

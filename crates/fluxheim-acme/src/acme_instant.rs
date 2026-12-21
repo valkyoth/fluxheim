@@ -28,16 +28,27 @@ pub async fn execute_instant_acme_renewal(
         .storage
         .as_deref()
         .ok_or(AcmeRenewalError::MissingStorage)?;
+    let issuer = config
+        .tls
+        .acme
+        .issuers
+        .iter()
+        .find(|i| i.name == item.target.issuer)
+        .ok_or_else(|| AcmeRenewalError::UnknownIssuer {
+            issuer: item.target.issuer.clone(),
+        })?;
+    let bundle = issuer.served_ca_bundle_file.clone();
+    tokio::task::spawn_blocking(move || preflight_served_trust(bundle.as_deref()))
+        .await
+        .map_err(|_| AcmeRenewalError::Client {
+            issuer: issuer.name.clone(),
+            message: "served-certificate trust check worker failed".into(),
+        })?
+        .map_err(AcmeRenewalError::CertificateInstall)?;
     renew_with_preparation(
         storage,
         &item.target,
-        config
-            .tls
-            .acme
-            .issuers
-            .iter()
-            .find(|i| i.name == item.target.issuer)
-            .and_then(|i| i.served_ca_bundle_file.as_deref()),
+        issuer.served_ca_bundle_file.as_deref(),
         config.tls.acme.renewal.reload_after_renewal,
         async |ownership| prepare_renewal(config, item, storage, ownership).await,
     )
@@ -56,9 +67,9 @@ pub(super) async fn renew_with_preparation(
     let mut ownership = None;
     let prepared = tokio::time::timeout(PREPARATION_TIMEOUT, prepare(&mut ownership))
         .await
-        .map_err(|_| AcmeRenewalError::IssuerUnavailable {
+        .map_err(|_| AcmeRenewalError::Client {
             issuer: target.issuer.clone(),
-            message: "ACME renewal preparation exceeded its deadline",
+            message: "ACME renewal preparation exceeded its deadline".into(),
         })?;
 
     // A blocking installer may publish even after its waiter is dropped.
@@ -92,11 +103,8 @@ fn order_error(
     published: &[String],
 ) -> AcmeRenewalError {
     let issuer = item.target.issuer.clone();
-    if acme_instant_http::unavailable(&error) {
-        return AcmeRenewalError::IssuerUnavailable {
-            issuer,
-            message: "connection failed or timed out",
-        };
+    if let Some(error) = acme_instant_http::connection_error(&issuer, &error) {
+        return instant_client_error_to_renewal_error(error);
     }
     AcmeRenewalError::Client {
         issuer,
@@ -305,10 +313,18 @@ async fn execute_instant_acme_queue(
     Ok(execute_by_issuer(config, queue.iter().collect(), |_, _| {}).await)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Completion {
+    Success,
+    Failure,
+    TrustRejected,
+    Deferred,
+}
+
 pub(super) async fn execute_by_issuer(
     config: &Config,
     queue: Vec<&AcmeRenewalItem>,
-    completed: impl FnMut(&str, bool),
+    completed: impl FnMut(&str, Completion),
 ) -> AcmeRenewalRun {
     run_queues(queue, completed, |item| {
         execute_instant_acme_renewal(config, item)
@@ -321,7 +337,7 @@ async fn run_queues<
     F: std::future::Future<Output = Result<AcmeRenewalOutcome, AcmeRenewalError>>,
 >(
     queue: Vec<&'a AcmeRenewalItem>,
-    mut completed: impl FnMut(&str, bool),
+    mut completed: impl FnMut(&str, Completion),
     attempt: impl Fn(&'a AcmeRenewalItem) -> F,
 ) -> AcmeRenewalRun {
     use futures::{StreamExt, stream::FuturesUnordered};
@@ -368,12 +384,27 @@ async fn run_queues<
         };
         if streak >= 2 && group.len() != 0 {
             log::warn!(target: "fluxheim::acme", "deferring {} ACME renewals after consecutive issuer transport failures", group.len());
+            for deferred in group {
+                completed(&deferred.target.vhost_name, Completion::Deferred);
+            }
         } else if group.len() != 0 {
             // Return to the tail so a fifth issuer gets the next available slot.
             pending.push_back((group, streak));
         }
         run.attempted = run.attempted.saturating_add(1);
-        completed(&item.target.vhost_name, result.is_ok());
+        completed(
+            &item.target.vhost_name,
+            match &result {
+                Ok(_) => Completion::Success,
+                Err(
+                    AcmeRenewalError::CertificateInstall(AcmeCertificateInstallError::ServedTrust(
+                        _,
+                    ))
+                    | AcmeRenewalError::IssuerTrust { .. },
+                ) => Completion::TrustRejected,
+                Err(_) => Completion::Failure,
+            },
+        );
         match result {
             Ok(outcome) => run.renewed.push(outcome),
             Err(error) => run.failed.push(AcmeRenewalFailure {
@@ -393,36 +424,54 @@ fn rotate_issuers_and_defer_only_repeated_transport_failures() {
     let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
     let mut items = Vec::new();
     for issuer in ["a", "b", "c", "d", "e"] {
-        for _ in 0..5 {
+        for index in 0..5 {
             let mut item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
             item.target.issuer = issuer.into();
+            item.target.vhost_name = format!("{issuer}-{index}");
             items.push(item);
         }
     }
     let starts = std::cell::RefCell::new(Vec::new());
+    let mut postponed = 0;
     let run = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(run_queues(
             items.iter().collect(),
-            |_, _| {},
+            |_, outcome| {
+                if outcome == Completion::Deferred {
+                    postponed += 1;
+                }
+            },
             |item| {
                 let issuer = item.target.issuer.clone();
                 starts.borrow_mut().push(issuer.clone());
-                std::future::ready(Err(if issuer == "e" {
-                    AcmeRenewalError::Client {
+                std::future::ready(match item.target.vhost_name.as_str() {
+                    "e-0" | "e-1" => {
+                        Err(order_error(item, instant_acme::Error::Timeout(None), &[]))
+                    }
+                    "e-2" => Ok(AcmeRenewalOutcome {
+                        issuer,
+                        vhost_name: item.target.vhost_name.clone(),
+                        certificate: item.target.certificate.clone(),
+                        published_challenges: 1,
+                        cleanup_pending: false,
+                    }),
+                    "e-3" | "e-4" => Err(AcmeRenewalError::Client {
                         issuer,
                         message: "one site failed".into(),
-                    }
-                } else {
-                    AcmeRenewalError::IssuerUnavailable {
+                    }),
+                    _ => Err(AcmeRenewalError::IssuerUnavailable {
                         issuer,
                         message: "timeout",
-                    }
-                }))
+                    }),
+                })
             },
         ));
     assert_eq!(&starts.borrow()[..5], ["a", "b", "c", "d", "e"]);
     assert_eq!(run.attempted, 4 * 2 + 5);
-    assert_eq!(run.failed.len(), run.attempted);
+    assert_eq!(postponed, 4 * 3);
+    assert_eq!(run.renewed.len(), 1);
+    assert_eq!(run.renewed[0].vhost_name, "e-2");
+    assert_eq!(run.failed.len(), run.attempted - 1);
 }

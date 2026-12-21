@@ -90,6 +90,7 @@ impl std::error::Error for AcmeSecretLoadError {}
 
 #[derive(Debug)]
 pub enum AcmeCertificateInstallError {
+    ServedTrust(&'static str),
     PublishedCleanupPending,
     InvalidCertificatePem(&'static str),
     InvalidPrivateKeyPem(&'static str),
@@ -101,6 +102,7 @@ pub enum AcmeCertificateInstallError {
 impl fmt::Display for AcmeCertificateInstallError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ServedTrust(message) => formatter.write_str(message),
             Self::PublishedCleanupPending => write!(
                 formatter,
                 "certificate pair published; transaction cleanup was not confirmed"
@@ -183,6 +185,7 @@ impl std::error::Error for AcmeAccountStoreError {}
 #[cfg(feature = "acme-client")]
 #[derive(Debug)]
 pub enum AcmeInstantClientError {
+    IssuerTrust { issuer: String },
     IssuerUnavailable { issuer: String },
     MissingStorage,
     UnknownIssuer { issuer: String },
@@ -197,6 +200,7 @@ pub enum AcmeInstantClientError {
 impl fmt::Display for AcmeInstantClientError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IssuerTrust { issuer } => issuer_trust_error(formatter, issuer),
             Self::IssuerUnavailable { issuer } => write!(
                 formatter,
                 "ACME issuer {issuer:?} connection failed or timed out"
@@ -228,6 +232,9 @@ impl std::error::Error for AcmeInstantClientError {}
 
 #[derive(Debug)]
 pub enum AcmeRenewalError {
+    IssuerTrust {
+        issuer: String,
+    },
     IssuerUnavailable {
         issuer: String,
         message: &'static str,
@@ -258,6 +265,7 @@ pub enum AcmeRenewalError {
 impl fmt::Display for AcmeRenewalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IssuerTrust { issuer } => issuer_trust_error(formatter, issuer),
             Self::IssuerUnavailable { issuer, message } => {
                 write!(formatter, "ACME issuer {issuer:?}: {message}")
             }
@@ -291,11 +299,19 @@ impl fmt::Display for AcmeRenewalError {
 
 impl std::error::Error for AcmeRenewalError {}
 
+fn issuer_trust_error(formatter: &mut fmt::Formatter<'_>, issuer: &str) -> fmt::Result {
+    write!(
+        formatter,
+        "ACME issuer {issuer:?} TLS certificate verification failed; check the directory hostname and ca_bundle_file"
+    )
+}
+
 #[cfg(feature = "acme-client")]
 pub(super) fn instant_client_error_to_renewal_error(
     error: AcmeInstantClientError,
 ) -> AcmeRenewalError {
     match error {
+        AcmeInstantClientError::IssuerTrust { issuer } => AcmeRenewalError::IssuerTrust { issuer },
         AcmeInstantClientError::MissingStorage => AcmeRenewalError::MissingStorage,
         AcmeInstantClientError::IssuerUnavailable { issuer } => {
             AcmeRenewalError::IssuerUnavailable {

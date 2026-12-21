@@ -347,6 +347,7 @@ pub use acme_targets::{managed_acme_targets, observe_configured_certificates, re
 use acme_tls_alpn::tls_alpn_01_certificate;
 pub use acme_transaction::{AcmeCertificateReadLock, lock_managed_certificate_pair};
 use acme_transaction::{AcmeMutationLock, unique_transaction_id};
+pub use acme_trust::preflight_served_trust;
 #[cfg(feature = "acme-client")]
 pub use instant_acme::RevocationReason;
 
@@ -376,6 +377,8 @@ pub fn execute_renewal<Client: AcmeIssuerClient>(
         .ok_or_else(|| AcmeRenewalError::UnknownIssuer {
             issuer: item.target.issuer.clone(),
         })?;
+    preflight_served_trust(issuer.served_ca_bundle_file.as_deref())
+        .map_err(AcmeRenewalError::CertificateInstall)?;
     let eab = load_external_account_binding(config, &item.target.issuer)
         .map_err(AcmeRenewalError::ExternalAccountBinding)?;
     let request = AcmeIssueRequest {

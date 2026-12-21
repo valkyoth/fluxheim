@@ -316,16 +316,25 @@ fn install_requires_dns_only_and_a_linked_chain_before_replacing_a_pair() {
         )
         .is_err()
     );
-    for invalid in [
-        through_intermediate,
-        untrusted.clone(),
-        untrusted + &other.pem(),
-        leaf + &other.pem(),
-        issue(vec!["example.test".into(), "192.0.2.1".into()]) + &ca.pem(),
+    for (invalid, trust_failure) in [
+        (through_intermediate, true),
+        (untrusted.clone(), true),
+        (untrusted + &other.pem(), true),
+        (leaf + &other.pem(), false),
+        (
+            issue(vec!["example.test".into(), "192.0.2.1".into()]) + &ca.pem(),
+            false,
+        ),
     ] {
         assert!(matches!(
-            install(&invalid),
-            Err(super::AcmeCertificateInstallError::InvalidCertificatePem(_))
+            (install(&invalid), trust_failure),
+            (
+                Err(super::AcmeCertificateInstallError::InvalidCertificatePem(_)),
+                false
+            ) | (
+                Err(super::AcmeCertificateInstallError::ServedTrust(_)),
+                true
+            )
         ));
         assert_eq!(std::fs::read_to_string(&paths.cert_path).unwrap(), chain);
         assert_eq!(

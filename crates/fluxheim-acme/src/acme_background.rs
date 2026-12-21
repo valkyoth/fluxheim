@@ -1,14 +1,17 @@
 use super::*;
+use acme_instant::Completion;
 use std::collections::HashMap;
 use std::time::Instant;
 
 const EMERGENCY_RETRY_MAX: Duration = Duration::from_secs(3600);
+const MIN_ACCELERATED_RETRY: Duration = Duration::from_secs(300);
 
 /// Retry state belongs to one worker and its immutable configuration. Vhost
 /// names are unique in that configuration; a replacement worker starts cold.
 pub struct BackgroundRenewals<'a> {
     config: &'a Config,
     failures: HashMap<String, Failure>,
+    deferred: HashMap<String, Instant>,
     next_check: Duration,
     warned_interval: bool,
 }
@@ -17,6 +20,18 @@ struct Failure {
     count: u32,
     finished: Instant,
     delay: Duration,
+    trust_rejected: bool,
+}
+
+impl Failure {
+    fn wait(&self, item: &AcmeRenewalItem, now: SystemTime) -> Duration {
+        // Expiry cannot repair trust. Avoid consuming issuance quota on each tick.
+        if self.trust_rejected {
+            self.delay
+        } else {
+            retry_wait(item, now, self.delay)
+        }
+    }
 }
 
 impl<'a> BackgroundRenewals<'a> {
@@ -24,6 +39,7 @@ impl<'a> BackgroundRenewals<'a> {
         Self {
             config,
             failures: HashMap::new(),
+            deferred: HashMap::new(),
             next_check: Duration::from_secs(config.tls.acme.renewal.check_interval_secs),
             warned_interval: false,
         }
@@ -95,12 +111,13 @@ impl<'a> BackgroundRenewals<'a> {
                 .get(&item.target.vhost_name)
                 .is_none_or(|failure| {
                     // Reevaluate expiry each tick: a routine failure can become urgent.
-                    let delay = retry_wait(item, now, failure.delay);
+                    let delay = failure.wait(item, now);
                     start.saturating_duration_since(failure.finished) >= delay
                 })
         });
-        let run = acme_ari::execute_due_queue_reporting(config, &queue, now, |name, success| {
-            self.record(name, success, clock());
+        self.prioritize_deferred(&mut queue);
+        let run = acme_ari::execute_due_queue_reporting(config, &queue, now, |name, completion| {
+            self.record(name, completion, clock());
         })
         .await?;
         if !run.renewed.is_empty() {
@@ -114,16 +131,35 @@ impl<'a> BackgroundRenewals<'a> {
         self.next_check = self.next_check.saturating_sub(started.elapsed());
         for item in plan_renewal_queue(config, &observed, now) {
             if let Some(failure) = self.failures.get(&item.target.vhost_name) {
-                let retry = retry_wait(&item, now, failure.delay)
+                let retry = failure
+                    .wait(&item, now)
                     .saturating_sub(end.saturating_duration_since(failure.finished));
-                self.next_check = self.next_check.min(retry);
+                if !retry.is_zero() || !self.deferred.contains_key(&item.target.vhost_name) {
+                    self.next_check = self.next_check.min(retry);
+                }
             }
         }
         Ok(run)
     }
 
-    fn record(&mut self, name: &str, success: bool, finished: Instant) {
-        if success {
+    fn prioritize_deferred(&self, queue: &mut [AcmeRenewalItem]) {
+        // Keep first deferral time across passes so a long tail gets a turn
+        // even when earlier targets have already finished their cooldown.
+        if !self.deferred.is_empty() {
+            queue.sort_by_key(|item| {
+                let since = self.deferred.get(&item.target.vhost_name);
+                (since.is_none(), since.copied())
+            });
+        }
+    }
+
+    fn record(&mut self, name: &str, completion: Completion, finished: Instant) {
+        if completion == Completion::Deferred {
+            self.deferred.entry(name.to_owned()).or_insert(finished);
+            return;
+        }
+        self.deferred.remove(name);
+        if completion == Completion::Success {
             self.failures.remove(name);
             return;
         }
@@ -134,11 +170,12 @@ impl<'a> BackgroundRenewals<'a> {
             Failure {
                 count: prior.saturating_add(1),
                 finished,
-                delay: acme_queue::retry_delay(
-                    prior,
-                    policy.retry_initial_secs,
-                    policy.retry_max_secs,
-                ),
+                trust_rejected: completion == Completion::TrustRejected,
+                delay: if completion == Completion::TrustRejected {
+                    Duration::from_secs(policy.retry_max_secs)
+                } else {
+                    acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs)
+                },
             },
         );
     }
@@ -153,7 +190,9 @@ fn retry_wait(item: &AcmeRenewalItem, now: SystemTime, delay: Duration) -> Durat
         .and_then(|end| end.duration_since(now).ok())
         .filter(|time| !time.is_zero());
     remaining
-        .map_or(delay, |time| delay.min(time / 3))
+        .map_or(delay, |time| {
+            delay.min((time / 3).max(MIN_ACCELERATED_RETRY))
+        })
         .min(EMERGENCY_RETRY_MAX)
 }
 
@@ -214,6 +253,47 @@ mod tests {
             retry_wait(&queue[0], emergency, Duration::from_secs(3600)),
             Duration::from_secs(800)
         );
+        for seconds_left in [900, 60, 1] {
+            let near_expiry = obs[0].not_after - Duration::from_secs(seconds_left);
+            for (configured, expected) in [(3600, 300), (30, 30)] {
+                assert_eq!(
+                    retry_wait(&queue[0], near_expiry, Duration::from_secs(configured)),
+                    Duration::from_secs(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_connection_outages_rotate_through_the_entire_issuer_queue() {
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let config = acme_config_with_vhosts(
+            (0..8)
+                .map(|i| managed_vhost(&format!("site-{i}")))
+                .collect(),
+        );
+        let mut worker = BackgroundRenewals::new(&config);
+        let start = Instant::now();
+        let mut attempts = Vec::new();
+        for pass in 0..4 {
+            let now = start + Duration::from_secs(pass * 7200);
+            let mut queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+            worker.prioritize_deferred(&mut queue);
+            for (index, item) in queue.iter().enumerate() {
+                let name = &item.target.vhost_name;
+                let completion = if index < 2 {
+                    attempts.push(name.clone());
+                    Completion::Failure
+                } else {
+                    Completion::Deferred
+                };
+                worker.record(name, completion, now);
+            }
+        }
+        attempts.sort();
+        attempts.dedup();
+        assert_eq!(attempts.len(), 8);
+        assert!(worker.failures.values().all(|failure| failure.count == 1));
     }
 
     #[test]
@@ -222,12 +302,12 @@ mod tests {
         let mut worker = BackgroundRenewals::new(&config);
         let now = Instant::now();
         for name in ["first", "second", "first"] {
-            worker.record(name, false, now);
+            worker.record(name, Completion::Failure, now);
         }
-        worker.record("first", true, now);
+        worker.record("first", Completion::Success, now);
         assert!(!worker.failures.contains_key("first"));
         assert_eq!(worker.failures["second"].count, 1);
-        worker.record("first", false, now);
+        worker.record("first", Completion::Failure, now);
         assert_eq!(
             worker.failures["first"].delay.as_secs(),
             config.tls.acme.renewal.retry_initial_secs

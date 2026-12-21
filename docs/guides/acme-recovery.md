@@ -156,6 +156,10 @@ configuration migration is needed for a gateway that renews its own certificates
 
 ## Revocation
 
+Before downgrading, finish or reconcile pending revocations with the current
+binary. Older versions cannot read the newer `.revocation.transaction`
+format and will stop recovery. Do not delete the journal to force a downgrade.
+
 Revocation tells the issuer to invalidate the installed certificate. It is not
 renewal and does not automatically create a replacement. Only run this command
 after choosing the affected identity and planning traffic isolation/replacement:

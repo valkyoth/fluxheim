@@ -259,34 +259,51 @@ impl HttpClient for RevocationClient {
     }
 }
 
-pub(super) fn unavailable(error: &instant_acme::Error) -> bool {
-    match error {
-        instant_acme::Error::Timeout(_) => true,
-        instant_acme::Error::Other(e) => {
-            e.is::<hyper_util::client::legacy::Error>()
-                || matches!(
-                    e.downcast_ref::<BoundedAcmeHttpError>(),
-                    Some(BoundedAcmeHttpError::RequestTimeout)
-                )
-        }
-        _ => false,
+// Polling and response deadlines are local to the operation, not evidence
+// that the issuer cannot accept connections.
+pub(super) fn connection_error(
+    issuer: &str,
+    error: &instant_acme::Error,
+) -> Option<AcmeInstantClientError> {
+    let instant_acme::Error::Other(error) = error else {
+        return None;
+    };
+    let transport = error.downcast_ref::<hyper_util::client::legacy::Error>()?;
+    if !transport.is_connect() {
+        return None;
     }
+    let mut cause = transport.source();
+    while let Some(error) = cause {
+        if matches!(
+            error.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented)
+        ) {
+            return Some(AcmeInstantClientError::IssuerTrust {
+                issuer: issuer.to_owned(),
+            });
+        }
+        // io::Error::source skips the wrapped TLS error itself.
+        cause = match error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => error.source(),
+        };
+    }
+    Some(AcmeInstantClientError::IssuerUnavailable {
+        issuer: issuer.to_owned(),
+    })
 }
 
 pub(super) fn account_request_error(
     issuer: &str,
     error: instant_acme::Error,
 ) -> AcmeInstantClientError {
-    if unavailable(&error) {
-        AcmeInstantClientError::IssuerUnavailable {
-            issuer: issuer.to_owned(),
-        }
-    } else {
-        AcmeInstantClientError::Account {
-            issuer: issuer.to_owned(),
-            message: bounded(error),
-        }
-    }
+    connection_error(issuer, &error).unwrap_or_else(|| AcmeInstantClientError::Account {
+        issuer: issuer.to_owned(),
+        message: bounded(error),
+    })
 }
 
 pub(crate) async fn probe_acme_directory(
@@ -433,6 +450,16 @@ fn load_ca_bundle(path: &std::path::Path) -> Result<rustls::RootCertStore, Bound
         return Err(BoundedAcmeHttpError::InvalidTrustBundle);
     }
     Ok(roots)
+}
+
+#[cfg(test)]
+#[test]
+fn response_deadlines_do_not_trip_the_issuer_breaker() {
+    let error = instant_acme::Error::Other(Box::new(BoundedAcmeHttpError::RequestTimeout));
+    assert!(matches!(
+        account_request_error("test", error),
+        AcmeInstantClientError::Account { .. }
+    ));
 }
 
 #[cfg(test)]

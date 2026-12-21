@@ -55,6 +55,38 @@ fn background_failure_suppresses_the_next_due_attempt() {
 }
 
 #[test]
+fn served_trust_rejection_waits_the_full_maximum_even_for_a_missing_leaf() {
+    let mut config = held_config("acme-trust-backoff");
+    config.tls.acme.renewal.renew_after = None;
+    config.tls.acme.renewal.retry_initial_secs = 30;
+    config.tls.acme.renewal.retry_max_secs = 7200;
+    let missing = fluxheim_common::test_support::unique_temp_path("absent-roots");
+    config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap()
+        .served_ca_bundle_file = Some(missing);
+    let mut worker = crate::BackgroundRenewals::new(&config);
+    let start = std::time::Instant::now();
+    let rt = runtime();
+    for (secs, expected) in [(0, 1), (30, 0), (3600, 0), (7199, 0), (7200, 1)] {
+        let elapsed = Duration::from_secs(secs);
+        let run = rt
+            .block_on(worker.tick_with_clock(UNIX_EPOCH + elapsed, || start + elapsed))
+            .unwrap();
+        assert_eq!(run.attempted, expected);
+        assert_eq!(run.failed.len(), expected);
+        if expected != 0 {
+            assert!(run.failed[0].error.contains("served_ca_bundle_file"));
+        }
+    }
+    assert!(!config.tls.acme.storage.unwrap().exists());
+}
+
+#[test]
 fn entering_emergency_window_shortens_an_existing_week_long_cooldown() {
     let mut config = held_config("acme-backoff-enter-emergency");
     let week = Duration::from_secs(7 * 86400);

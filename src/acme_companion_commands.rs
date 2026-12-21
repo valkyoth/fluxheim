@@ -150,6 +150,29 @@ pub(super) fn run_doctor(
     if targets.is_empty() {
         return Err("ACME doctor: no enabled ACME vhost targets are configured".into());
     }
+    let used_issuers = targets
+        .iter()
+        .map(|target| target.issuer.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let issuers = config
+        .tls
+        .acme
+        .issuers
+        .iter()
+        .filter(|issuer| used_issuers.contains(issuer.name.as_str()))
+        .collect::<Vec<_>>();
+    for issuer in &issuers {
+        if issuer.served_ca_bundle_file.is_none()
+            && (issuer.ca_bundle_file.is_some() || issuer.name.ends_with("-staging"))
+        {
+            eprintln!(
+                "ACME doctor: issuer {:?} uses system roots for issued certificates; ca_bundle_file only authenticates the API. Set served_ca_bundle_file for private or staging signing roots.",
+                issuer.name
+            );
+        }
+        fluxheim_acme::preflight_served_trust(issuer.served_ca_bundle_file.as_deref())
+            .map_err(|error| format!("ACME doctor: issuer {:?}: {error}", issuer.name))?;
+    }
     if cfg!(unix) && config.tls.acme.challenge == fluxheim_config::AcmeChallenge::TlsAlpn01 {
         fluxheim_acme::alpn_control::prepare_directory(storage)?;
     } else {
@@ -197,17 +220,7 @@ pub(super) fn run_doctor(
         // One gateway endpoint per root; this does not test public reachability.
         runtime.block_on(fluxheim_acme::alpn_control::probe(storage))?;
     }
-    let used_issuers = targets
-        .iter()
-        .map(|target| target.issuer.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    for issuer in config
-        .tls
-        .acme
-        .issuers
-        .iter()
-        .filter(|issuer| used_issuers.contains(issuer.name.as_str()))
-    {
+    for issuer in issuers {
         let credentials = fluxheim_acme::load_account_credentials(storage, &issuer.name)?;
         if credentials.is_none()
             && (!issuer.terms_of_service_agreed || issuer.terms_of_service_url.is_none())

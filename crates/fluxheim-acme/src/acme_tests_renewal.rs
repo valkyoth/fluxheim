@@ -70,6 +70,41 @@ fn direct_renewal_rejects_tls_alpn_before_storage_or_issuer_access() {
 }
 
 #[test]
+fn invalid_served_roots_stop_renewal_before_order_creation() {
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(fluxheim_common::test_support::unique_temp_path("preflight"));
+    let item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
+    let mut client = FakeAcmeIssuerClient::new();
+    let path = fluxheim_common::test_support::unique_temp_path("preflight-roots");
+    config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == item.target.issuer)
+        .unwrap()
+        .served_ca_bundle_file = Some(path.clone());
+    for data in [
+        None,
+        Some(Vec::new()),
+        Some(b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n".to_vec()),
+        Some([test_certificate_pem(), &vec![b' '; 1024 * 1024]].concat()),
+    ] {
+        if let Some(data) = data {
+            std::fs::write(&path, data).unwrap();
+        }
+        assert!(matches!(
+            execute_renewal(&config, &item, &mut client),
+            Err(AcmeRenewalError::CertificateInstall(
+                AcmeCertificateInstallError::ServedTrust(_)
+            ))
+        ));
+        assert_eq!((client.prepare_calls, client.finalize_calls), (0, 0));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn execute_renewal_publishes_finalizes_installs_and_cleans_http_01() {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-execute-renewal");
     let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
@@ -83,11 +118,14 @@ fn execute_renewal_publishes_finalizes_installs_and_cleans_http_01() {
         .iter_mut()
         .find(|i| i.name == "letsencrypt")
         .unwrap();
-    issuer.served_ca_bundle_file = Some(test_roots(test_certificate_pem()));
+    // A system-sized bundle can contain more than 128 certificates.
+    let roots = test_roots(&test_certificate_pem().repeat(129));
+    issuer.served_ca_bundle_file = Some(roots.clone());
     let item = plan_renewal_queue(&config, &[], UNIX_EPOCH + Duration::from_secs(1_000)).remove(0);
     let mut client = FakeAcmeIssuerClient::new();
 
     let outcome = execute_renewal(&config, &item, &mut client).unwrap();
+    std::fs::remove_file(roots).unwrap();
 
     assert_eq!(outcome.vhost_name, "example");
     assert_eq!(outcome.issuer, "letsencrypt");

@@ -168,7 +168,8 @@ directory mappings, not guarantees of current CA availability or eligibility.
 Custom issuers require a unique name and HTTPS directory URL. Use a private
 `ca_bundle_file` for the issuer's HTTPS API. Independently, set
 `served_ca_bundle_file` for private or staging signing roots that the host
-does not trust. An issued chain must verify before installation. See the
+does not trust. Run `fluxheim-acme doctor` to check the signing roots locally.
+The actual chain must still verify before installation. See the
 [two-bundle example](certificate-renewal.md) before upgrading a private CA.
 
 All ACME requests, including renewal information (ARI), must use the directory's
@@ -266,13 +267,16 @@ Other scheduling considerations:
   80 minutes. External timers must be scheduled separately, more frequently
   than the shortest renewal window, leaving time for retries.
 - A batch can renew through up to four issuers concurrently. Work for one
-  issuer stays serial. After two consecutive connection failures or timeouts
-  that issuer's remaining work waits for a later pass.
+  issuer stays serial. After two consecutive failures to connect, the background
+  worker gives the deferred sites priority next pass. A slow order alone does
+  not defer other sites.
 - After a failed background issuance, only that vhost waits: the delay starts at
   `retry_initial_secs`, doubles after consecutive failures up to `retry_max_secs`,
   and resets on success. If the certificate is missing or in the emergency
   window, the cooldown is capped at one hour and shortened further for
-  short-lived certificates. An absolute hold still takes precedence.
+  short-lived certificates. Expiry alone cannot shorten it below five minutes.
+  Trust rejections instead wait `retry_max_secs` immediately, even in the
+  emergency window. An absolute hold still takes precedence.
   CLI invocations do not share this history. See the [retry example](certificate-renewal.md#retry-policy).
 - Background and companion renewals install on disk before attempting activation.
   Set `reload_after_renewal = false` to leave the current listener unchanged.

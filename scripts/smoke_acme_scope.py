@@ -165,6 +165,10 @@ def fixtures(root):
         for run in (1, 2):
             (control / f"alpn-{mode}-{run}.toml").write_text(alpn.config(configuration, mode, run))
     (control / "renew.toml").write_text(configuration())
+    (control / "invalid-roots.toml").write_text(configuration().replace(
+        '/fh-control/served.pem', '/fh-control/renew.toml'))
+    (control / "wrong-api.toml").write_text(configuration().replace(
+        '/fh-control/ca.pem', '/fh-control/served.pem'))
     (control / "legacy.toml").write_text(configuration().replace(
         'served_ca_bundle_file = "/fh-control/served.pem"\n', ''))
     # Pebble can reuse an authorization even with AUTHZREUSE=0. Distinct
@@ -215,7 +219,7 @@ class Smoke:
         # preserving ownership) into an engine volume, then mount it read-only.
         name = self.prefix + "-fixtures"
         self.names.append(name)
-        sources = ("renew.toml", "legacy.toml", "server.toml", "served.toml", "backoff.toml", *PAUSE_CONFIGS, *alpn.CONFIGS, "unsupported-alpn.toml", "cache.toml", "elective.toml", "off.toml", *RENEWAL_CONFIGS, "ca.pem")
+        sources = ("invalid-roots.toml", "wrong-api.toml", "renew.toml", "legacy.toml", "server.toml", "served.toml", "backoff.toml", *PAUSE_CONFIGS, *alpn.CONFIGS, "unsupported-alpn.toml", "cache.toml", "elective.toml", "off.toml", *RENEWAL_CONFIGS, "ca.pem")
         mounts = [argument for source in sources
                   for argument in self.mount(source, "/input/" + source)]
         command([self.runtime, "run", "--name", name, "--network=none", "--user=0",
@@ -388,6 +392,19 @@ def qualify(smoke, full, php, legacy):
     def order_count():
         log = command([smoke.runtime, "logs", frontend])
         return (log.stdout + log.stderr).splitlines().count("order request")
+
+    companion = "/usr/local/bin/fluxheim-acme"
+    for action in ("doctor", "renew"):
+        expect_failure(smoke.launch("invalid-roots-" + action, full, [action],
+                                    entry=companion, config="invalid-roots.toml"),
+                       "invalid or empty served-certificate trust bundle")
+    code, logs = smoke.launch("native-roots", full, ["doctor"], entry=companion, config="legacy.toml")
+    if code or "ca_bundle_file only authenticates the API" not in logs:
+        raise AssertionError("missing served trust warning: " + logs)
+    expect_failure(smoke.launch("wrong-api", full, ["renew"], entry=companion,
+                                config="wrong-api.toml"), "TLS certificate verification failed")
+    if order_count():
+        raise AssertionError("trust checks must precede order creation")
 
     for label, entry, args in (
         ("startup", "/usr/local/bin/fluxheim", []),

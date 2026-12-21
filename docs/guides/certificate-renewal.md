@@ -277,8 +277,9 @@ snapshot or expose its second response for comparison.
 
 The issuer's HTTPS connection and the certificate served to visitors have
 separate trust settings. Both default to platform roots. Each override replaces
-only its own trust store with a no-follow PEM bundle (1 MiB, 128 certificates
-maximum). For example:
+only its own trust store with a no-follow PEM bundle of at most 1 MiB.
+The API bundle (`ca_bundle_file`) also has a 128-certificate limit. The
+signing bundle (`served_ca_bundle_file`) has no separate count limit. For example:
 
 ```toml
 [[tls.acme.issuers]]
@@ -293,6 +294,13 @@ served_ca_bundle_file = "/etc/fluxheim/acme/site-signing-roots.pem"
 **Migration for private and staging CAs:** provision the signing roots from
 an independent trusted source before renewing. Do not copy trust anchors from
 an order response. `ca_bundle_file` alone never authorizes a served certificate.
+Run `fluxheim-acme --config /etc/fluxheim/fluxheim.toml doctor` before rollout.
+Both doctor and renewal check that the signing roots load before opening an
+order. Doctor warns when a custom API bundle or built-in staging issuer relies
+on system signing roots. A successful check cannot tell whether the CA will
+actually issue under those roots. Avoid chains requiring ECDSA P-521 signature
+verification; the ACME verifier built with ring does not support them.
+
 Fluxheim checks the server-auth chain, validity and every requested DNS name
 before replacing the active files. A leaf without intermediates is acceptable
 only if verification succeeds against a configured anchor. A missing or
@@ -951,18 +959,25 @@ retry_max_secs = 3600
 In this example, consecutive failures wait at least 5, 10, 20, 40 and then
 60 minutes outside the emergency window. A successful renewal clears that
 vhost's streak. Each issuer returns to the back of the queue after an attempt.
-Two consecutive transport failures or timeouts defer its remaining targets
-for this pass only. Deferred targets do not count as attempts. Site-specific
-certificate errors do not trip that limit. Failed issuance does not replace
-the installed certificate.
+Two consecutive failures to connect defer that issuer's remaining targets
+for this pass only. Deferred targets do not count as attempts. The background
+worker tries the longest-deferred eligible targets first on the next pass.
+Order polling, response and preparation deadlines do not defer other sites.
+Failed issuance does not replace the installed certificate.
+
+If the signing roots cannot be loaded, the issued chain fails verification,
+or the issuer's HTTPS certificate is rejected, the background worker waits
+`retry_max_secs` from the first failure, even in an emergency. Fix the trust
+configuration before retrying manually to avoid wasting CA issuance quota.
 
 The delay runs from completion of the failed attempt, using monotonic time
 without jitter. The worker checks eligibility at the start of a tick.
 An elapsed delay permits a due check;
-it does not schedule an immediate order. If the certificate is missing, expired,
+it does not schedule an immediate order. For other failures, if the certificate is missing, expired,
 or is in the emergency window, the cooldown is at most one hour from the last
-failure. For an unexpired leaf in that window the delay is also capped at
-one third of the remaining validity. Shorter configured delays still apply.
+failure. For an unexpired leaf in that window the worker can shorten the wait
+to one third of the remaining validity, but never below five minutes through
+this adjustment. Shorter configured delays still apply.
 The worker checks expiry on
 each tick, so entering the emergency window shortens an existing cooldown too.
 An absolute hold still prevents issuance until the hold ends.
