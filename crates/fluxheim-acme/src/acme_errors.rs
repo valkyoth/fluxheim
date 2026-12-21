@@ -259,6 +259,7 @@ pub enum AcmeRenewalError {
         domain: String,
         message: String,
     },
+    TrustPreflight(AcmeCertificateInstallError),
     CertificateInstall(AcmeCertificateInstallError),
 }
 
@@ -292,6 +293,7 @@ impl fmt::Display for AcmeRenewalError {
                 formatter,
                 "ACME TLS-ALPN-01 certificate for {domain:?} failed: {message}"
             ),
+            Self::TrustPreflight(error) => write!(formatter, "ACME trust preflight: {error}"),
             Self::CertificateInstall(error) => write!(formatter, "{error}"),
         }
     }

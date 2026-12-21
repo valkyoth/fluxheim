@@ -378,7 +378,7 @@ pub fn execute_renewal<Client: AcmeIssuerClient>(
             issuer: item.target.issuer.clone(),
         })?;
     preflight_served_trust(issuer.served_ca_bundle_file.as_deref())
-        .map_err(AcmeRenewalError::CertificateInstall)?;
+        .map_err(AcmeRenewalError::TrustPreflight)?;
     let eab = load_external_account_binding(config, &item.target.issuer)
         .map_err(AcmeRenewalError::ExternalAccountBinding)?;
     let request = AcmeIssueRequest {

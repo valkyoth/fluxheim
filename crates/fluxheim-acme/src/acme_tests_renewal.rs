@@ -95,7 +95,7 @@ fn invalid_served_roots_stop_renewal_before_order_creation() {
         }
         assert!(matches!(
             execute_renewal(&config, &item, &mut client),
-            Err(AcmeRenewalError::CertificateInstall(
+            Err(AcmeRenewalError::TrustPreflight(
                 AcmeCertificateInstallError::ServedTrust(_)
             ))
         ));

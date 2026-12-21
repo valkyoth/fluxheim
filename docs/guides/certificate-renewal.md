@@ -965,16 +965,29 @@ worker tries the longest-deferred eligible targets first on the next pass.
 Order polling, response and preparation deadlines do not defer other sites.
 Failed issuance does not replace the installed certificate.
 
-If the signing roots cannot be loaded, the issued chain fails verification,
-or the issuer's HTTPS certificate is rejected, the background worker waits
-`retry_max_secs` from the first failure, even in an emergency. Fix the trust
-configuration before retrying manually to avoid wasting CA issuance quota.
+An unreadable or invalid signing bundle at preflight and a rejected HTTPS
+certificate on the CA API use the ordinary per-site delay. In the example
+above, the first retry is eligible after five minutes. These errors do not
+pause other sites using the same issuer.
+
+If Fluxheim cannot verify the chain **after issuance**, the CA may already
+have counted the order against its quota. The batch skips the remaining
+orders for that configured issuer. The background worker pauses that issuer
+for `retry_max_secs` from the rejection, even in an emergency. For example,
+if three sites use the same incorrect signing bundle, the first rejection
+prevents the other two from wasting orders. Other issuers continue normally.
+Check the signing roots and chain before retrying manually. A manual retry
+does not lift the issuer pause.
 
 The delay runs from completion of the failed attempt, using monotonic time
 without jitter. The worker checks eligibility at the start of a tick.
-An elapsed delay permits a due check;
-it does not schedule an immediate order. For other failures, if the certificate is missing, expired,
-or is in the emergency window, the cooldown is at most one hour from the last
+An elapsed delay permits a due check, not an immediate order. If renewal is
+no longer due or is on hold, the worker resumes its normal check schedule.
+When a manual installation supplies a missing certificate or changes its
+expiry, the next observation clears the site's old failure streak.
+
+For ordinary per-site failures, if the certificate is missing, expired or
+in the emergency window, the cooldown is at most one hour from the last
 failure. For an unexpired leaf in that window the worker can shorten the wait
 to one third of the remaining validity, but never below five minutes through
 this adjustment. Shorter configured delays still apply.
@@ -987,8 +1000,8 @@ not itself a failed issuance.
 Both retry values must be positive when renewal is enabled, with
 `retry_initial_secs <= retry_max_secs <= 604800` (seven days). If an older
 configuration set a higher maximum while these knobs were inactive, lower it
-before upgrading. History is held only by the current worker, keyed by its
-configured vhost names. Replacing the worker or restarting the server clears it;
+before upgrading. Only the current worker remembers per-vhost retry history
+and pauses by configured issuer name. Replacing the worker or restarting the server clears both;
 there is no durable or shared CA-wide rate limit. A graceful stop waits for
 the current tick and does not schedule another. External timers and one-shot
 commands do not consult this state; space those invocations independently.

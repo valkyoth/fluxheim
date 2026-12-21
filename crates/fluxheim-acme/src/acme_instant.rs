@@ -44,7 +44,7 @@ pub async fn execute_instant_acme_renewal(
             issuer: issuer.name.clone(),
             message: "served-certificate trust check worker failed".into(),
         })?
-        .map_err(AcmeRenewalError::CertificateInstall)?;
+        .map_err(AcmeRenewalError::TrustPreflight)?;
     renew_with_preparation(
         storage,
         &item.target,
@@ -317,14 +317,14 @@ async fn execute_instant_acme_queue(
 pub(super) enum Completion {
     Success,
     Failure,
-    TrustRejected,
+    IssuedChainRejected,
     Deferred,
 }
 
 pub(super) async fn execute_by_issuer(
     config: &Config,
     queue: Vec<&AcmeRenewalItem>,
-    completed: impl FnMut(&str, Completion),
+    completed: impl FnMut(&AcmeRenewalItem, Completion),
 ) -> AcmeRenewalRun {
     run_queues(queue, completed, |item| {
         execute_instant_acme_renewal(config, item)
@@ -337,7 +337,7 @@ async fn run_queues<
     F: std::future::Future<Output = Result<AcmeRenewalOutcome, AcmeRenewalError>>,
 >(
     queue: Vec<&'a AcmeRenewalItem>,
-    mut completed: impl FnMut(&str, Completion),
+    mut completed: impl FnMut(&AcmeRenewalItem, Completion),
     attempt: impl Fn(&'a AcmeRenewalItem) -> F,
 ) -> AcmeRenewalRun {
     use futures::{StreamExt, stream::FuturesUnordered};
@@ -382,29 +382,31 @@ async fn run_queues<
         } else {
             0
         };
-        if streak >= 2 && group.len() != 0 {
-            log::warn!(target: "fluxheim::acme", "deferring {} ACME renewals after consecutive issuer transport failures", group.len());
+        // Only a rejection at install time has consumed an issuance. Local
+        // preflight and API TLS failures use the normal per-site retry policy.
+        let completion = match &result {
+            Ok(_) => Completion::Success,
+            Err(AcmeRenewalError::CertificateInstall(
+                AcmeCertificateInstallError::ServedTrust(_),
+            )) => Completion::IssuedChainRejected,
+            Err(_) => Completion::Failure,
+        };
+        run.attempted = run.attempted.saturating_add(1);
+        completed(item, completion);
+        if (streak >= 2 || completion == Completion::IssuedChainRejected) && group.len() != 0 {
+            let reason = if completion == Completion::IssuedChainRejected {
+                "issued chain trust rejection"
+            } else {
+                "consecutive issuer transport failures"
+            };
+            log::warn!(target: "fluxheim::acme", "deferring {} ACME renewals after {reason}", group.len());
             for deferred in group {
-                completed(&deferred.target.vhost_name, Completion::Deferred);
+                completed(deferred, Completion::Deferred);
             }
         } else if group.len() != 0 {
             // Return to the tail so a fifth issuer gets the next available slot.
             pending.push_back((group, streak));
         }
-        run.attempted = run.attempted.saturating_add(1);
-        completed(
-            &item.target.vhost_name,
-            match &result {
-                Ok(_) => Completion::Success,
-                Err(
-                    AcmeRenewalError::CertificateInstall(AcmeCertificateInstallError::ServedTrust(
-                        _,
-                    ))
-                    | AcmeRenewalError::IssuerTrust { .. },
-                ) => Completion::TrustRejected,
-                Err(_) => Completion::Failure,
-            },
-        );
         match result {
             Ok(outcome) => run.renewed.push(outcome),
             Err(error) => run.failed.push(AcmeRenewalFailure {
@@ -416,6 +418,51 @@ async fn run_queues<
         }
     }
     run
+}
+
+#[test]
+fn only_issued_chain_rejection_stops_the_issuer_queue() {
+    use crate::tests::{acme_config_with_vhosts, managed_vhost};
+    let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    let mut items = Vec::new();
+    for issuer in ["wrong-root", "api-tls", "preflight"] {
+        for index in 0..3 {
+            let mut item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
+            item.target.issuer = issuer.into();
+            item.target.vhost_name = format!("{issuer}-{index}");
+            items.push(item);
+        }
+    }
+    let mut deferred = Vec::new();
+    let run = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(run_queues(
+            items.iter().collect(),
+            |item, completion| {
+                let expected = match item.target.vhost_name.as_str() {
+                    "wrong-root-0" => Completion::IssuedChainRejected,
+                    "wrong-root-1" | "wrong-root-2" => {
+                        deferred.push(item.target.vhost_name.clone());
+                        Completion::Deferred
+                    }
+                    _ => Completion::Failure,
+                };
+                assert!(completion == expected);
+            },
+            |item| {
+                let trust = AcmeCertificateInstallError::ServedTrust("test");
+                std::future::ready(Err(match item.target.issuer.as_str() {
+                    "wrong-root" => AcmeRenewalError::CertificateInstall(trust),
+                    "api-tls" => AcmeRenewalError::IssuerTrust {
+                        issuer: item.target.issuer.clone(),
+                    },
+                    _ => AcmeRenewalError::TrustPreflight(trust),
+                }))
+            },
+        ));
+    assert_eq!(deferred, ["wrong-root-1", "wrong-root-2"]);
+    assert_eq!((run.attempted, run.failed.len()), (7, 7));
 }
 
 #[test]

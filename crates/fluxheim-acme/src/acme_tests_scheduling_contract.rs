@@ -55,7 +55,7 @@ fn background_failure_suppresses_the_next_due_attempt() {
 }
 
 #[test]
-fn served_trust_rejection_waits_the_full_maximum_even_for_a_missing_leaf() {
+fn missing_signing_bundle_retries_normally_and_recovers_after_repair() {
     let mut config = held_config("acme-trust-backoff");
     config.tls.acme.renewal.renew_after = None;
     config.tls.acme.renewal.retry_initial_secs = 30;
@@ -68,11 +68,11 @@ fn served_trust_rejection_waits_the_full_maximum_even_for_a_missing_leaf() {
         .iter_mut()
         .find(|i| i.name == config.tls.acme.default_issuer)
         .unwrap()
-        .served_ca_bundle_file = Some(missing);
+        .served_ca_bundle_file = Some(missing.clone());
     let mut worker = crate::BackgroundRenewals::new(&config);
     let start = std::time::Instant::now();
     let rt = runtime();
-    for (secs, expected) in [(0, 1), (30, 0), (3600, 0), (7199, 0), (7200, 1)] {
+    for (secs, expected) in [(0, 1), (29, 0), (30, 1), (89, 0)] {
         let elapsed = Duration::from_secs(secs);
         let run = rt
             .block_on(worker.tick_with_clock(UNIX_EPOCH + elapsed, || start + elapsed))
@@ -83,7 +83,63 @@ fn served_trust_rejection_waits_the_full_maximum_even_for_a_missing_leaf() {
             assert!(run.failed[0].error.contains("served_ca_bundle_file"));
         }
     }
-    assert!(!config.tls.acme.storage.unwrap().exists());
+    let storage = config.tls.acme.storage.as_ref().unwrap();
+    assert!(!storage.exists());
+    std::fs::write(&missing, test_certificate_pem()).unwrap();
+    let elapsed = Duration::from_secs(90);
+    let run = rt
+        .block_on(worker.tick_with_clock(UNIX_EPOCH + elapsed, || start + elapsed))
+        .unwrap();
+    assert_eq!(run.attempted, 1);
+    // The local fixture has no accepted terms. Reaching account setup proves
+    // the repaired bundle passed preflight without contacting an issuer.
+    assert!(
+        run.failed[0].error.contains("terms of service"),
+        "{}",
+        run.failed[0].error
+    );
+    std::fs::remove_file(missing).unwrap();
+    std::fs::remove_dir_all(storage).unwrap();
+}
+
+#[test]
+fn manual_replacement_clears_backoff_and_keeps_normal_check_interval() {
+    let mut config = held_config("acme-manual-renewal");
+    config.tls.acme.renewal.renew_after = None;
+    config.tls.acme.renewal.retry_initial_secs = 300;
+    config.tls.acme.renewal.check_interval_secs = 3600;
+    let storage = config.tls.acme.storage.as_deref().unwrap();
+    let mut worker = crate::BackgroundRenewals::new(&config);
+    let start = std::time::Instant::now();
+    let rt = runtime();
+    let base = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let run = rt.block_on(worker.tick_with_clock(base, || start)).unwrap();
+    assert_eq!(run.failed.len(), 1);
+    let paths = install_managed_certificate(
+        storage,
+        "example",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &["example.test".into()],
+    )
+    .unwrap();
+    for secs in [60, 300, 90_000, 864_000] {
+        let elapsed = Duration::from_secs(secs);
+        let run = rt
+            .block_on(worker.tick_with_clock(base + elapsed, || start + elapsed))
+            .unwrap();
+        assert_eq!(run.attempted, 0);
+        assert!(worker.next_check_delay() >= Duration::from_secs(3590));
+    }
+    // A later failure must start a new streak.
+    std::fs::remove_file(paths.cert_path).unwrap();
+    let elapsed = Duration::from_secs(900_000);
+    let run = rt
+        .block_on(worker.tick_with_clock(base + elapsed, || start + elapsed))
+        .unwrap();
+    assert_eq!(run.failed.len(), 1);
+    assert_eq!(worker.next_check_delay(), Duration::from_secs(300));
+    std::fs::remove_dir_all(storage).unwrap();
 }
 
 #[test]

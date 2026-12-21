@@ -33,7 +33,7 @@ pub(super) async fn execute_due_queue_reporting(
     config: &Config,
     queue: &[AcmeRenewalItem],
     now: SystemTime,
-    completed: impl FnMut(&str, acme_instant::Completion),
+    completed: impl FnMut(&AcmeRenewalItem, acme_instant::Completion),
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
     let started = std::time::Instant::now();
     let mut due = Vec::new();

@@ -11,6 +11,7 @@ const MIN_ACCELERATED_RETRY: Duration = Duration::from_secs(300);
 pub struct BackgroundRenewals<'a> {
     config: &'a Config,
     failures: HashMap<String, Failure>,
+    issuer_pauses: HashMap<String, Instant>,
     deferred: HashMap<String, Instant>,
     next_check: Duration,
     warned_interval: bool,
@@ -20,18 +21,7 @@ struct Failure {
     count: u32,
     finished: Instant,
     delay: Duration,
-    trust_rejected: bool,
-}
-
-impl Failure {
-    fn wait(&self, item: &AcmeRenewalItem, now: SystemTime) -> Duration {
-        // Expiry cannot repair trust. Avoid consuming issuance quota on each tick.
-        if self.trust_rejected {
-            self.delay
-        } else {
-            retry_wait(item, now, self.delay)
-        }
-    }
+    not_after: Option<SystemTime>,
 }
 
 impl<'a> BackgroundRenewals<'a> {
@@ -39,6 +29,7 @@ impl<'a> BackgroundRenewals<'a> {
         Self {
             config,
             failures: HashMap::new(),
+            issuer_pauses: HashMap::new(),
             deferred: HashMap::new(),
             next_check: Duration::from_secs(config.tls.acme.renewal.check_interval_secs),
             warned_interval: false,
@@ -106,18 +97,30 @@ impl<'a> BackgroundRenewals<'a> {
         let mut queue = plan_renewal_queue(config, &observed, now);
         self.schedule(now, &observed, &queue);
         let start = clock();
+        let pause = Duration::from_secs(config.tls.acme.renewal.retry_max_secs);
+        self.issuer_pauses
+            .retain(|_, finished| start.saturating_duration_since(*finished) < pause);
         queue.retain(|item| {
-            self.failures
-                .get(&item.target.vhost_name)
-                .is_none_or(|failure| {
-                    // Reevaluate expiry each tick: a routine failure can become urgent.
-                    let delay = failure.wait(item, now);
-                    start.saturating_duration_since(failure.finished) >= delay
+            let name = &item.target.vhost_name;
+            // A companion may have installed a replacement between ticks.
+            if item.not_after.is_some()
+                && self
+                    .failures
+                    .get(name)
+                    .is_some_and(|f| f.not_after != item.not_after)
+            {
+                self.failures.remove(name);
+                self.deferred.remove(name);
+            }
+            !self.issuer_pauses.contains_key(&item.target.issuer)
+                && self.failures.get(name).is_none_or(|failure| {
+                    start.saturating_duration_since(failure.finished)
+                        >= retry_wait(item, now, failure.delay)
                 })
         });
         self.prioritize_deferred(&mut queue);
-        let run = acme_ari::execute_due_queue_reporting(config, &queue, now, |name, completion| {
-            self.record(name, completion, clock());
+        let run = acme_ari::execute_due_queue_reporting(config, &queue, now, |item, completion| {
+            self.record(item, completion, clock());
         })
         .await?;
         if !run.renewed.is_empty() {
@@ -129,13 +132,22 @@ impl<'a> BackgroundRenewals<'a> {
         }
         let end = clock();
         self.next_check = self.next_check.saturating_sub(started.elapsed());
+        for finished in self.issuer_pauses.values() {
+            self.next_check = self
+                .next_check
+                .min(pause.saturating_sub(end.saturating_duration_since(*finished)));
+        }
         for item in plan_renewal_queue(config, &observed, now) {
-            if let Some(failure) = self.failures.get(&item.target.vhost_name) {
-                let retry = failure
-                    .wait(&item, now)
-                    .saturating_sub(end.saturating_duration_since(failure.finished));
-                if !retry.is_zero() || !self.deferred.contains_key(&item.target.vhost_name) {
-                    self.next_check = self.next_check.min(retry);
+            if !self.issuer_pauses.contains_key(&item.target.issuer)
+                && let Some(failure) = self.failures.get(&item.target.vhost_name)
+            {
+                let wait = retry_wait(&item, now, failure.delay);
+                // Already eligible but skipped by ARI or a hold: the elapsed
+                // retry is not another deadline. Keep the normal cadence.
+                if start.saturating_duration_since(failure.finished) < wait {
+                    self.next_check = self
+                        .next_check
+                        .min(wait.saturating_sub(end.saturating_duration_since(failure.finished)));
                 }
             }
         }
@@ -153,13 +165,18 @@ impl<'a> BackgroundRenewals<'a> {
         }
     }
 
-    fn record(&mut self, name: &str, completion: Completion, finished: Instant) {
+    fn record(&mut self, item: &AcmeRenewalItem, completion: Completion, finished: Instant) {
+        let name = &item.target.vhost_name;
         if completion == Completion::Deferred {
             self.deferred.entry(name.to_owned()).or_insert(finished);
             return;
         }
         self.deferred.remove(name);
-        if completion == Completion::Success {
+        if completion == Completion::IssuedChainRejected {
+            self.issuer_pauses
+                .insert(item.target.issuer.clone(), finished);
+        }
+        if completion != Completion::Failure {
             self.failures.remove(name);
             return;
         }
@@ -170,12 +187,12 @@ impl<'a> BackgroundRenewals<'a> {
             Failure {
                 count: prior.saturating_add(1),
                 finished,
-                trust_rejected: completion == Completion::TrustRejected,
-                delay: if completion == Completion::TrustRejected {
-                    Duration::from_secs(policy.retry_max_secs)
-                } else {
-                    acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs)
-                },
+                not_after: item.not_after,
+                delay: acme_queue::retry_delay(
+                    prior,
+                    policy.retry_initial_secs,
+                    policy.retry_max_secs,
+                ),
             },
         );
     }
@@ -265,6 +282,77 @@ mod tests {
     }
 
     #[test]
+    fn issued_chain_pause_covers_siblings_until_the_exact_deadline() {
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let mut other = managed_vhost("other");
+        other.tls.acme.issuer = Some("separate-issuer".into());
+        let mut config =
+            acme_config_with_vhosts(vec![managed_vhost("first"), managed_vhost("second"), other]);
+        config.tls.acme.storage = Some(fluxheim_common::test_support::unique_temp_path(
+            "issuer-pause",
+        ));
+        config.tls.acme.renewal.retry_initial_secs = 30;
+        config.tls.acme.renewal.retry_max_secs = 7200;
+        // All attempts fail locally, without connecting to a CA.
+        config.tls.acme.issuers.clear();
+        let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+        let start = Instant::now();
+        let mut worker = BackgroundRenewals::new(&config);
+        worker.record(&queue[0], Completion::IssuedChainRejected, start);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (seconds, expected) in [(0, 1), (3600, 1), (7199, 1), (7200, 2)] {
+            let elapsed = Duration::from_secs(seconds);
+            let run = rt
+                .block_on(worker.tick_with_clock(UNIX_EPOCH + elapsed, || start + elapsed))
+                .unwrap();
+            assert_eq!(run.attempted, expected);
+            let names: Vec<_> = run.failed.iter().map(|f| f.vhost_name.as_str()).collect();
+            if seconds < 7200 {
+                assert_eq!(names, ["other"]);
+            } else {
+                assert_eq!(names, ["first", "second"]);
+            }
+            if seconds == 7199 {
+                assert_eq!(worker.next_check_delay(), Duration::from_secs(1));
+            }
+        }
+        assert!(worker.issuer_pauses.is_empty());
+    }
+
+    #[test]
+    fn elapsed_retry_does_not_reschedule_a_held_target_every_second() {
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let mut config = acme_config_with_vhosts(vec![managed_vhost("held")]);
+        config.tls.acme.storage = Some(fluxheim_common::test_support::unique_temp_path(
+            "held-retry",
+        ));
+        let policy = &mut config.tls.acme.renewal;
+        policy.check_interval_secs = 3600;
+        policy.retry_initial_secs = 30;
+        policy.hold_mode = fluxheim_config::AcmeHoldMode::Absolute;
+        policy.renew_after = Some("2099-01-01T00:00:00Z".parse().unwrap());
+        let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+        let mut worker = BackgroundRenewals::new(&config);
+        let start = Instant::now();
+        worker.record(&queue[0], Completion::Failure, start);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for seconds in [30, 60, 86400] {
+            let elapsed = Duration::from_secs(seconds);
+            let run = rt
+                .block_on(worker.tick_with_clock(UNIX_EPOCH + elapsed, || start + elapsed))
+                .unwrap();
+            assert_eq!(run.attempted, 0);
+            assert!(worker.next_check_delay() >= Duration::from_secs(3590));
+        }
+    }
+
+    #[test]
     fn repeated_connection_outages_rotate_through_the_entire_issuer_queue() {
         use crate::tests::{acme_config_with_vhosts, managed_vhost};
         let config = acme_config_with_vhosts(
@@ -287,7 +375,7 @@ mod tests {
                 } else {
                     Completion::Deferred
                 };
-                worker.record(name, completion, now);
+                worker.record(item, completion, now);
             }
         }
         attempts.sort();
@@ -298,16 +386,18 @@ mod tests {
 
     #[test]
     fn success_discards_only_its_own_streak_and_extreme_delays_do_not_wrap() {
-        let config = Config::default();
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let config = acme_config_with_vhosts(vec![managed_vhost("first"), managed_vhost("second")]);
+        let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
         let mut worker = BackgroundRenewals::new(&config);
         let now = Instant::now();
-        for name in ["first", "second", "first"] {
-            worker.record(name, Completion::Failure, now);
+        for item in [&queue[0], &queue[1], &queue[0]] {
+            worker.record(item, Completion::Failure, now);
         }
-        worker.record("first", Completion::Success, now);
+        worker.record(&queue[0], Completion::Success, now);
         assert!(!worker.failures.contains_key("first"));
         assert_eq!(worker.failures["second"].count, 1);
-        worker.record("first", Completion::Failure, now);
+        worker.record(&queue[0], Completion::Failure, now);
         assert_eq!(
             worker.failures["first"].delay.as_secs(),
             config.tls.acme.renewal.retry_initial_secs

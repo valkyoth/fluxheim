@@ -270,13 +270,16 @@ Other scheduling considerations:
   issuer stays serial. After two consecutive failures to connect, the background
   worker gives the deferred sites priority next pass. A slow order alone does
   not defer other sites.
-- After a failed background issuance, only that vhost waits: the delay starts at
+- Ordinary failures, including local signing-root preflight and API TLS
+  verification errors, affect only that vhost. The delay starts at
   `retry_initial_secs`, doubles after consecutive failures up to `retry_max_secs`,
   and resets on success. If the certificate is missing or in the emergency
   window, the cooldown is capped at one hour and shortened further for
   short-lived certificates. Expiry alone cannot shorten it below five minutes.
-  Trust rejections instead wait `retry_max_secs` immediately, even in the
-  emergency window. An absolute hold still takes precedence.
+- If an already issued chain fails trust verification, the batch skips the
+  remaining sites on that issuer. The background worker pauses that issuer
+  for `retry_max_secs`, even in the emergency window, to preserve CA quota.
+  An absolute hold still takes precedence.
   CLI invocations do not share this history. See the [retry example](certificate-renewal.md#retry-policy).
 - Background and companion renewals install on disk before attempting activation.
   Set `reload_after_renewal = false` to leave the current listener unchanged.
