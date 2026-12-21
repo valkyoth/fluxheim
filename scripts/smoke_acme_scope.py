@@ -68,6 +68,7 @@ directory_url = "https://localhost:14000/dir"
 terms_of_service_agreed = true
 terms_of_service_url = "https://localhost:14000/terms"
 ca_bundle_file = "/fh-control/ca.pem"
+served_ca_bundle_file = "/fh-control/served.pem"
 [[vhosts]]
 name = "scope"
 hosts = ["scope.example.test"]
@@ -87,6 +88,20 @@ enabled = true
 [cache.memory]
 enabled = true
 ''' if renewal else "") + extra
+
+
+def served_root(context, port):
+    """Fetch only the ephemeral signing root over the fixture's authenticated management API."""
+    connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=5)
+    try:
+        connection.request("GET", "/roots/0")
+        response = connection.getresponse()
+        data = response.read(65537)
+        if response.status != 200 or len(data) > 65536:
+            raise RuntimeError("local signing root unavailable")
+        return ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(data.decode("ascii")))
+    finally:
+        connection.close()
 
 
 def due_pair(control):
@@ -150,6 +165,8 @@ def fixtures(root):
         for run in (1, 2):
             (control / f"alpn-{mode}-{run}.toml").write_text(alpn.config(configuration, mode, run))
     (control / "renew.toml").write_text(configuration())
+    (control / "legacy.toml").write_text(configuration().replace(
+        'served_ca_bundle_file = "/fh-control/served.pem"\n', ''))
     # Pebble can reuse an authorization even with AUTHZREUSE=0. Distinct
     # issuer names isolate accounts while retaining the same certificate store.
     for index, name in enumerate(RENEWAL_CONFIGS):
@@ -198,7 +215,7 @@ class Smoke:
         # preserving ownership) into an engine volume, then mount it read-only.
         name = self.prefix + "-fixtures"
         self.names.append(name)
-        sources = ("renew.toml", "server.toml", "served.toml", "backoff.toml", *PAUSE_CONFIGS, *alpn.CONFIGS, "unsupported-alpn.toml", "cache.toml", "elective.toml", "off.toml", *RENEWAL_CONFIGS, "ca.pem")
+        sources = ("renew.toml", "legacy.toml", "server.toml", "served.toml", "backoff.toml", *PAUSE_CONFIGS, *alpn.CONFIGS, "unsupported-alpn.toml", "cache.toml", "elective.toml", "off.toml", *RENEWAL_CONFIGS, "ca.pem")
         mounts = [argument for source in sources
                   for argument in self.mount(source, "/input/" + source)]
         command([self.runtime, "run", "--name", name, "--network=none", "--user=0",
@@ -238,7 +255,7 @@ class Smoke:
         cmd += ["--user", "65532:65532"]
         if ca:
             cmd += ["--add-host", "scope.example.test:127.0.0.1", "--add-host", "healthy.example.test:127.0.0.1", "-p", "127.0.0.1::14000",
-                    "-p", "127.0.0.1::5002", "-p", "127.0.0.1::5443", "-e", "PEBBLE_VA_NOSLEEP=1",
+                    "-p", "127.0.0.1::15000", "-p", "127.0.0.1::5002", "-p", "127.0.0.1::5443", "-e", "PEBBLE_VA_NOSLEEP=1",
                     "-e", "PEBBLE_AUTHZREUSE=100", "-e", "PEBBLE_WFE_NONCEREJECT=0"]
             for source in ("server.pem", "server.key", "pebble.json"):
                 cmd += self.mount(source, "/fixture/" + source)
@@ -319,13 +336,22 @@ def qualify(smoke, full, php, legacy):
     else:
         logs = command([smoke.runtime, "logs", smoke.anchor])
         raise RuntimeError(f"local CA did not become ready ({last_error}): " + logs.stdout + logs.stderr)
+    # Keep the new public trust anchor in the isolated control volume, never
+    # the host filesystem or the writable state shared with the gateway.
+    management = int(info["NetworkSettings"]["Ports"]["15000/tcp"][0]["HostPort"])
+    name = smoke.prefix + "-signer"
+    smoke.names.append(name)
+    command([smoke.runtime, "run", "--name", name, "--network=none", "--read-only",
+             "--user=0", "--security-opt", "no-new-privileges", "-i", "--entrypoint=/bin/tee",
+             "-v", f"{smoke.control_volume}:/control", full, "/control/served.pem"],
+            data=served_root(context, management))
     # Detect unexpected CA terms rather than silently accepting changes.
     if directory["meta"]["termsOfService"] != "https://localhost:14000/terms":
         raise AssertionError(f"unexpected test CA terms: {directory['meta']['termsOfService']}")
     if legacy:
-        expect_failure(smoke.launch("legacy-full", full, ["acme-renew"]), "php_fpm_binary")
-        expect_failure(smoke.launch("legacy-php", php, ["acme-renew"]), "cache module not compiled")
-        gateway = smoke.launch("legacy-gateway", php, [], wait=False)
+        expect_failure(smoke.launch("legacy-full", full, ["acme-renew"], config="legacy.toml"), "php_fpm_binary")
+        expect_failure(smoke.launch("legacy-php", php, ["acme-renew"], config="legacy.toml"), "cache module not compiled")
+        gateway = smoke.launch("legacy-gateway", php, [], config="legacy.toml", wait=False)
         http_port = int(info["NetworkSettings"]["Ports"]["5002/tcp"][0]["HostPort"])
         for _ in range(100):
             connection = http.client.HTTPConnection("127.0.0.1", http_port, timeout=2)

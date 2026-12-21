@@ -18,16 +18,22 @@ pub struct AcmeIssuerConfig {
     pub allow_unadvertised_terms_of_service: bool,
     #[serde(default)]
     pub ca_bundle_file: Option<PathBuf>,
+    /// Roots for issued server identities, independent of the directory HTTPS client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_ca_bundle_file: Option<PathBuf>,
     #[serde(default)]
     pub eab: Option<AcmeExternalAccountBindingConfig>,
 }
 
 impl AcmeIssuerConfig {
     pub(crate) fn resolve_relative_paths(&mut self, base_dir: &Path) {
-        if let Some(path) = &mut self.ca_bundle_file
-            && path.is_relative()
+        for path in [&mut self.ca_bundle_file, &mut self.served_ca_bundle_file]
+            .into_iter()
+            .flatten()
         {
-            *path = base_dir.join(&path);
+            if path.is_relative() {
+                *path = base_dir.join(&*path);
+            }
         }
         if let Some(eab) = &mut self.eab {
             eab.resolve_relative_paths(base_dir);
@@ -70,9 +76,14 @@ impl AcmeIssuerConfig {
                 issuer: self.name.clone(),
             });
         }
-        let ca_field = format!("tls.acme.issuers.{}.ca_bundle_file", self.name);
-        validate_path(ca_field.clone(), self.ca_bundle_file.as_deref())?;
-        validate_non_world_writable_parent(ca_field, self.ca_bundle_file.as_deref())?;
+        for (field, path) in [
+            ("ca_bundle_file", &self.ca_bundle_file),
+            ("served_ca_bundle_file", &self.served_ca_bundle_file),
+        ] {
+            let field = format!("tls.acme.issuers.{}.{field}", self.name);
+            validate_path(field.clone(), path.as_deref())?;
+            validate_non_world_writable_parent(field, path.as_deref())?;
+        }
         if let Some(eab) = &self.eab {
             eab.validate(&self.name)?;
         }
@@ -139,6 +150,7 @@ pub(crate) fn default_acme_issuers() -> Vec<AcmeIssuerConfig> {
             terms_of_service_url: None,
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: None,
         },
         AcmeIssuerConfig {
@@ -148,6 +160,7 @@ pub(crate) fn default_acme_issuers() -> Vec<AcmeIssuerConfig> {
             terms_of_service_url: None,
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: None,
         },
         AcmeIssuerConfig {
@@ -157,6 +170,7 @@ pub(crate) fn default_acme_issuers() -> Vec<AcmeIssuerConfig> {
             terms_of_service_url: None,
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: Some(AcmeExternalAccountBindingConfig {
                 key_id_env: Some("FLUXHEIM_ACTALIS_EAB_KID".to_owned()),
                 key_id_file: None,
@@ -173,6 +187,7 @@ pub(crate) fn default_acme_issuers() -> Vec<AcmeIssuerConfig> {
             terms_of_service_url: None,
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: Some(AcmeExternalAccountBindingConfig {
                 key_id_env: Some("FLUXHEIM_GTS_EAB_KID".to_owned()),
                 key_id_file: None,
@@ -189,6 +204,7 @@ pub(crate) fn default_acme_issuers() -> Vec<AcmeIssuerConfig> {
             terms_of_service_url: None,
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: Some(AcmeExternalAccountBindingConfig {
                 key_id_env: Some("FLUXHEIM_GTS_STAGING_EAB_KID".to_owned()),
                 key_id_file: None,

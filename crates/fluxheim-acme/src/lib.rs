@@ -248,6 +248,7 @@ mod acme_targets;
 mod acme_tls_alpn;
 #[path = "acme_transaction.rs"]
 mod acme_transaction;
+mod acme_trust;
 #[cfg(feature = "acme-client")]
 pub mod alpn_control;
 #[cfg(feature = "acme-client")]
@@ -283,7 +284,8 @@ use acme_certificate_install::install_certificate_files;
 #[cfg(not(unix))]
 use acme_certificate_install::reject_existing_symlink_in_path;
 pub use acme_certificate_install::{
-    install_managed_certificate, recover_managed_certificate_transaction,
+    install_managed_certificate, install_managed_certificate_with_roots,
+    recover_managed_certificate_transaction,
 };
 #[cfg(feature = "acme-client")]
 use acme_certificate_paths::read_bounded_certificate_file;
@@ -323,13 +325,13 @@ pub use acme_certificate_install::{RevocationAction, resolve_revocation};
 #[cfg(feature = "acme-client")]
 use acme_instant_account::ACME_ACCOUNT_OPERATION_TIMEOUT;
 #[cfg(feature = "acme-client")]
-pub use acme_instant_account::revoke_with_reason;
-#[cfg(feature = "acme-client")]
 pub use acme_instant_account::{
     ReconciledAccountStatus, deactivate_instant_acme_account, load_or_create_instant_acme_account,
     probe_instant_acme_issuer, reconcile_instant_acme_account, revoke_instant_acme_certificate,
     rollover_instant_acme_account_key,
 };
+#[cfg(feature = "acme-client")]
+pub use acme_instant_account::{retry_key_compromise_revocation, revoke_with_reason};
 #[cfg(feature = "acme-client")]
 use acme_instant_http::bounded_acme_account_builder;
 use acme_names::{
@@ -428,12 +430,13 @@ pub fn execute_renewal<Client: AcmeIssuerClient>(
         let certificate = issued
             .private_key_pem
             .with_secret(|private_key| {
-                install_managed_certificate(
+                install_managed_certificate_with_roots(
                     storage,
                     &item.target.vhost_name,
                     &issued.fullchain_pem,
                     private_key,
                     &item.target.domains,
+                    issuer.served_ca_bundle_file.as_deref(),
                 )
             })
             .map_err(AcmeRenewalError::CertificateInstall)?;

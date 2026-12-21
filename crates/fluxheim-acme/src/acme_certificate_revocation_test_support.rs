@@ -21,6 +21,7 @@ pub(crate) fn simulate_prepared_revocation_crash(
         error,
     })?;
     let journal = RevocationJournal {
+        key_compromise: false,
         certificate_name: format!(".revoked-{transaction}-fullchain.pem"),
         private_key_name: format!(".revoked-{transaction}-privkey.pem"),
         transaction,

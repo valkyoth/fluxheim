@@ -227,6 +227,7 @@ fn validates_acme_eab_secret_files() {
         terms_of_service_url: None,
         allow_unadvertised_terms_of_service: false,
         ca_bundle_file: None,
+        served_ca_bundle_file: None,
         eab: Some(AcmeExternalAccountBindingConfig {
             key_id_env: None,
             key_id_file: Some(key_id.clone()),
@@ -273,6 +274,7 @@ fn rejects_acme_eab_secret_below_world_writable_parent() {
         terms_of_service_url: None,
         allow_unadvertised_terms_of_service: false,
         ca_bundle_file: None,
+        served_ca_bundle_file: None,
         eab: Some(AcmeExternalAccountBindingConfig {
             key_id_env: None,
             key_id_file: Some(key_id.clone()),

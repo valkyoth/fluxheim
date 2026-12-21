@@ -29,13 +29,13 @@ use recovery::{
     CertificateInstallPhase, begin_certificate_install, complete_certificate_install,
     recover_interrupted_install, update_certificate_install_phase,
 };
-#[cfg(feature = "acme-client")]
-pub(crate) use revocation::begin_managed_certificate_quarantine;
 use revocation::recover_interrupted_revocation;
 #[cfg(all(feature = "acme-client", test))]
 pub(crate) use revocation::simulate_prepared_revocation_crash;
 #[cfg(feature = "acme-client")]
 pub use revocation::{RevocationAction, resolve_revocation};
+#[cfg(feature = "acme-client")]
+pub(crate) use revocation::{begin_managed_certificate_quarantine, open_quarantine};
 #[cfg(all(feature = "acme-client", test))]
 pub(crate) use revocation_fs::revocation_file_names_valid;
 
@@ -46,12 +46,31 @@ pub fn install_managed_certificate(
     private_key_pem: &[u8],
     expected_domains: &[String],
 ) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
+    install_managed_certificate_with_roots(
+        storage,
+        vhost_name,
+        fullchain_pem,
+        private_key_pem,
+        expected_domains,
+        None,
+    )
+}
+
+pub fn install_managed_certificate_with_roots(
+    storage: &Path,
+    vhost_name: &str,
+    fullchain_pem: &[u8],
+    private_key_pem: &[u8],
+    expected_domains: &[String],
+    served_roots: Option<&Path>,
+) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
     install_for_renewal(
         storage,
         vhost_name,
         fullchain_pem,
         private_key_pem,
         expected_domains,
+        served_roots,
         false,
     )
 }
@@ -62,9 +81,11 @@ pub(crate) fn install_for_renewal(
     fullchain_pem: &[u8],
     private_key_pem: &[u8],
     expected_domains: &[String],
+    served_roots: Option<&Path>,
     reload: bool,
 ) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
     validate_issued_material(fullchain_pem, private_key_pem, expected_domains)?;
+    acme_trust::verify(fullchain_pem, expected_domains, served_roots)?;
 
     let paths = managed_certificate_paths(storage, vhost_name);
     let ownership = managed_certificate_ownership(storage)?;

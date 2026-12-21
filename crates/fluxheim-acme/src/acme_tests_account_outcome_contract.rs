@@ -11,6 +11,7 @@ enum Outcome {
     RevocationDenied,
     CompromisedDenied,
     RevocationOffline,
+    RevocationOrigin,
     AlreadyRevoked,
     RevocationUncertain,
     Rejected,
@@ -61,7 +62,9 @@ fn serve_outcome(
                 "newNonce": format!("{base}/nonce"),
                 "newAccount": format!("{base}/new-account"),
                 "newOrder": format!("{base}/new-order"),
-                "revokeCert": format!("{base}/revoke"),
+                "revokeCert": if matches!(outcome, Outcome::RevocationOrigin) {
+                    "https://127.0.0.1:1/revoke".to_owned()
+                } else { format!("{base}/revoke") },
             });
             reply(&mut stream, "200 OK", &directory.to_string());
         } else if request.starts_with("HEAD /nonce ") {
@@ -71,6 +74,9 @@ fn serve_outcome(
                 return true;
             }
             reply(&mut stream, "200 OK", "");
+            if matches!(outcome, Outcome::RevocationOrigin) {
+                return true;
+            }
         } else if request.starts_with("POST /revoke ") {
             let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let payload = base64_ng::URL_SAFE_NO_PAD
@@ -82,6 +88,14 @@ fn serve_outcome(
                 Outcome::Revoked => {
                     assert_eq!(object["reason"], 1);
                     reply(&mut stream, "200 OK", "");
+                }
+                Outcome::CompromisedDenied if changed => {
+                    assert_eq!(object["reason"], 1);
+                    reply(
+                        &mut stream,
+                        "400 Bad Request",
+                        r#"{"type":"urn:ietf:params:acme:error:alreadyRevoked"}"#,
+                    );
                 }
                 Outcome::RevocationDenied | Outcome::CompromisedDenied => reply(
                     &mut stream,
@@ -102,6 +116,10 @@ fn serve_outcome(
             }
             stream.conn.send_close_notify();
             stream.flush().unwrap();
+            if matches!(outcome, Outcome::CompromisedDenied) && !changed {
+                changed = true;
+                continue;
+            }
             return true;
         } else {
             assert!(
@@ -144,6 +162,7 @@ fn serve_outcome(
                 | Outcome::RevocationDenied
                 | Outcome::CompromisedDenied
                 | Outcome::RevocationOffline
+                | Outcome::RevocationOrigin
                 | Outcome::AlreadyRevoked
                 | Outcome::RevocationUncertain => unreachable!(),
                 Outcome::Rejected => reply(
@@ -299,6 +318,7 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         name: "fixture".to_owned(),
         directory_url: format!("{base}/directory"),
         ca_bundle_file: Some(trust.clone()),
+        served_ca_bundle_file: None,
         terms_of_service_agreed: false,
         terms_of_service_url: None,
         allow_unadvertised_terms_of_service: false,
@@ -317,6 +337,7 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             | Outcome::RevocationDenied
             | Outcome::CompromisedDenied
             | Outcome::RevocationOffline
+            | Outcome::RevocationOrigin
             | Outcome::AlreadyRevoked
             | Outcome::RevocationUncertain
     ) {
@@ -335,12 +356,58 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         let reason = matches!(outcome, Outcome::Revoked | Outcome::CompromisedDenied)
             .then_some(crate::RevocationReason::KeyCompromise);
         let result = runtime.block_on(crate::revoke_with_reason(&config, "example", reason));
+        if matches!(outcome, Outcome::CompromisedDenied) {
+            assert!(result.unwrap_err().to_string().contains("quarantined"));
+            let journal =
+                std::fs::read(paths.cert_path.with_file_name(".revocation.transaction")).unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&journal).unwrap();
+            let id = record["transaction"].as_str().unwrap();
+            assert!(
+                crate::resolve_revocation(
+                    &storage,
+                    "example",
+                    id,
+                    crate::RevocationAction::ConfirmNotRevoked
+                )
+                .is_err()
+            );
+            assert!(
+                runtime
+                    .block_on(crate::retry_key_compromise_revocation(
+                        &config, "example", "wrong"
+                    ))
+                    .is_err()
+            );
+            assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+            let outcome = runtime
+                .block_on(crate::retry_key_compromise_revocation(
+                    &config, "example", id,
+                ))
+                .unwrap();
+            assert_eq!(
+                std::fs::read(outcome.quarantined_certificate).unwrap(),
+                test_certificate_pem()
+            );
+            assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+            recover_managed_certificate_transaction(&storage, "example").unwrap();
+            assert!(worker.join().unwrap());
+            return;
+        }
         assert!(worker.join().unwrap());
         if matches!(
             outcome,
-            Outcome::RevocationDenied | Outcome::RevocationOffline
+            Outcome::RevocationDenied | Outcome::RevocationOffline | Outcome::RevocationOrigin
         ) {
-            assert!(result.unwrap_err().to_string().contains("restored"));
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("restored"), "{message}");
+            assert!(
+                message.contains(match outcome {
+                    Outcome::RevocationDenied => "unauthorized",
+                    Outcome::RevocationOrigin => "origin policy",
+                    _ => "connection failure",
+                }),
+                "{message}"
+            );
             recover_managed_certificate_transaction(&storage, "example").unwrap();
             assert_eq!(
                 std::fs::read(paths.cert_path).unwrap(),
@@ -352,10 +419,7 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             );
             return;
         }
-        if matches!(
-            outcome,
-            Outcome::RevocationUncertain | Outcome::CompromisedDenied
-        ) {
+        if matches!(outcome, Outcome::RevocationUncertain) {
             assert!(result.unwrap_err().to_string().contains("quarantined"));
             assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
             assert!(!paths.cert_path.exists() && !paths.key_path.exists());
@@ -525,6 +589,7 @@ fn confirmed_certificate_revocation_stays_quarantined_after_recovery() {
 fn revocation_restores_only_definite_failures_with_uncompromised_keys() {
     check_outcome(Outcome::RevocationDenied);
     check_outcome(Outcome::RevocationOffline);
+    check_outcome(Outcome::RevocationOrigin);
     check_outcome(Outcome::CompromisedDenied);
     check_outcome(Outcome::RevocationUncertain);
 }

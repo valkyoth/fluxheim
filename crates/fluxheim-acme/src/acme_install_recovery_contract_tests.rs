@@ -11,12 +11,13 @@ fn published_reload_survives_exit_before_generation_write() {
     let domains = vec!["site.example".into()];
     let pair = rcgen::generate_simple_self_signed(domains.clone()).unwrap();
     let install_only = || {
-        install_managed_certificate(
+        crate::install_managed_certificate_with_roots(
             &storage,
             "example",
             pair.cert.pem().as_bytes(),
             pair.signing_key.serialize_pem().as_bytes(),
             &domains,
+            Some(&crate::tests::test_roots(pair.cert.pem().as_bytes())),
         )
         .unwrap()
     };

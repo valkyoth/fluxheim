@@ -27,13 +27,16 @@ async fn check_activation() {
     let pair = || rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let initial = pair();
     let next = pair();
+    let anchors = root.path().join("anchors.pem");
+    std::fs::write(&anchors, initial.cert.pem() + &next.cert.pem()).unwrap();
     let install = |cert: &rcgen::CertifiedKey<rcgen::KeyPair>| {
-        fluxheim_acme::install_managed_certificate(
+        fluxheim_acme::install_managed_certificate_with_roots(
             root.path(),
             "example",
             cert.cert.pem().as_bytes(),
             cert.signing_key.serialize_pem().as_bytes(),
             &["localhost".to_owned()],
+            Some(&anchors),
         )
         .unwrap();
     };

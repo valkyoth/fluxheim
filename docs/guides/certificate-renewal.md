@@ -275,9 +275,10 @@ does not weaken the explicit configured acceptance, and closing this residual
 fully requires the client to create from the already validated directory
 snapshot or expose its second response for comparison.
 
-Private ACME services can set `ca_bundle_file` on an issuer. Fluxheim then
-trusts only that no-follow, 1 MiB/128-certificate-limited PEM bundle instead of
-platform roots:
+The issuer's HTTPS connection and the certificate served to visitors have
+separate trust settings. Both default to platform roots. Each override replaces
+only its own trust store with a no-follow PEM bundle (1 MiB, 128 certificates
+maximum). For example:
 
 ```toml
 [[tls.acme.issuers]]
@@ -286,10 +287,21 @@ directory_url = "https://acme.internal.example/directory"
 terms_of_service_agreed = true
 terms_of_service_url = "https://acme.internal.example/terms/v2"
 ca_bundle_file = "/etc/fluxheim/acme/internal-ca.pem"
+served_ca_bundle_file = "/etc/fluxheim/acme/site-signing-roots.pem"
 ```
 
-When Fluxheim is built with `acme-client`, it can load existing credentials from
-that path or recoverably create a new issuer account through `instant-acme`.
+**Migration for private and staging CAs:** provision the signing roots from
+an independent trusted source before renewing. Do not copy trust anchors from
+an order response. `ca_bundle_file` alone never authorizes a served certificate.
+Fluxheim checks the server-auth chain, validity and every requested DNS name
+before replacing the active files. A leaf without intermediates is acceptable
+only if verification succeeds against a configured anchor. A missing or
+untrusted chain leaves the installed pair untouched. Clients still need to
+trust the same signing authority. TLS-ALPN challenge certificates are temporary
+proofs, not ordinary served identities.
+
+When Fluxheim is built with `acme-client`, it can load stored credentials
+or recoverably create a new issuer account through `instant-acme`.
 EAB HMAC keys are treated as base64/base64url
 encoded ACME MAC keys before they are passed to the issuer client. The same
 feature implements the HTTP-01 order: publish the challenge, mark it ready,
@@ -547,9 +559,14 @@ nonzero if any selected leaf needs attention. See the
 When Fluxheim is built with `acme-client`, the runtime registers a background
 renewal service when ACME-managed vhosts are configured and
 `tls.acme.automation = "background"`. This is the default for simple
-single-process installs. The service observes managed certificate expiry, sleeps
-for `tls.acme.renewal.check_interval_secs` after each tick, and renews missing or due
-certificates through the same ACME challenge path used by the CLI.
+single-process installs. `tls.acme.renewal.check_interval_secs` sets the normal
+cadence. The worker subtracts time spent on a pass and wakes earlier for due,
+emergency or retry deadlines, including those of newly installed leaves. It
+warns if the configured interval spans an observed leaf's entire lifetime.
+Checks are at least one second apart. An in-progress pass, slow storage or
+an unavailable issuer can still delay issuance. Monitor expiry independently.
+External timers must run often enough for the shortest expected lifetime;
+Fluxheim cannot wake an external scheduler.
 
 After successful background renewal with `reload_after_renewal = true`, Fluxheim reloads the downstream SNI certificate
 resolver or callback so new handshakes can use the freshly installed files
@@ -932,16 +949,21 @@ retry_max_secs = 3600
 ```
 
 In this example, consecutive failures wait at least 5, 10, 20, 40 and then
-60 minutes. A successful renewal clears that vhost's streak. Other due
-vhosts, including those using the same issuer, remain eligible. Failed
-issuance does not replace the installed certificate.
+60 minutes outside the emergency window. A successful renewal clears that
+vhost's streak. Each issuer returns to the back of the queue after an attempt.
+Two consecutive transport failures or timeouts defer its remaining targets
+for this pass only. Deferred targets do not count as attempts. Site-specific
+certificate errors do not trip that limit. Failed issuance does not replace
+the installed certificate.
 
 The delay runs from completion of the failed attempt, using monotonic time
-without jitter. The worker checks eligibility at the start of a tick and sleeps
-`check_interval_secs` after each tick. An elapsed delay permits a due check;
+without jitter. The worker checks eligibility at the start of a tick.
+An elapsed delay permits a due check;
 it does not schedule an immediate order. If the certificate is missing, expired,
 or is in the emergency window, the cooldown is at most one hour from the last
-failure. Shorter configured delays still apply. The worker checks expiry on
+failure. For an unexpired leaf in that window the delay is also capped at
+one third of the remaining validity. Shorter configured delays still apply.
+The worker checks expiry on
 each tick, so entering the emergency window shortens an existing cooldown too.
 An absolute hold still prevents issuance until the hold ends.
 CA renewal advice (ARI) has a separate cache; an unsuccessful advice lookup is

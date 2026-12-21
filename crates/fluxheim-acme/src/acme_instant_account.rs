@@ -64,10 +64,7 @@ pub async fn load_or_create_instant_acme_account(
                 .await?
                 .from_credentials(credentials)
                 .await
-                .map_err(|error| AcmeInstantClientError::Account {
-                    issuer: issuer_name.to_owned(),
-                    message: acme_diagnostic::bounded(error),
-                });
+                .map_err(|error| acme_instant_http::account_request_error(issuer_name, error));
         }
         AccountBootstrap::Pending(bootstrap) => bootstrap,
     };
@@ -117,7 +114,7 @@ pub async fn load_or_create_instant_acme_account(
             Ok(account) => Some(account),
             Err(error) if acme_account_does_not_exist(&error) => None,
             Err(error) => {
-                return Err(account_error(issuer_name, acme_diagnostic::bounded(error)));
+                return Err(acme_instant_http::account_request_error(issuer_name, error));
             }
         }
     } else {
@@ -138,7 +135,7 @@ pub async fn load_or_create_instant_acme_account(
                     eab_key.as_ref(),
                 )
                 .await
-                .map_err(|error| account_error(issuer_name, acme_diagnostic::bounded(error)))?
+                .map_err(|error| acme_instant_http::account_request_error(issuer_name, error))?
         }
     };
     acme_account_async::promote_account_bootstrap_async(bootstrap, credentials, issuer_name)
@@ -282,6 +279,29 @@ pub async fn revoke_with_reason(
     vhost_name: &str,
     reason: Option<instant_acme::RevocationReason>,
 ) -> Result<AcmeRevocationOutcome, AcmeInstantClientError> {
+    revoke(config, vhost_name, reason, None).await
+}
+
+pub async fn retry_key_compromise_revocation(
+    config: &Config,
+    vhost_name: &str,
+    transaction: &str,
+) -> Result<AcmeRevocationOutcome, AcmeInstantClientError> {
+    revoke(
+        config,
+        vhost_name,
+        Some(instant_acme::RevocationReason::KeyCompromise),
+        Some(transaction),
+    )
+    .await
+}
+
+async fn revoke(
+    config: &Config,
+    vhost_name: &str,
+    reason: Option<instant_acme::RevocationReason>,
+    transaction: Option<&str>,
+) -> Result<AcmeRevocationOutcome, AcmeInstantClientError> {
     let target = managed_acme_targets(config)
         .into_iter()
         .find(|target| target.vhost_name == vhost_name)
@@ -311,24 +331,24 @@ pub async fn revoke_with_reason(
             )
         })?;
     let status = acme_instant_http::RevocationStatus::default();
-    let account = status
-        .builder(issuer)
-        .await?
-        .from_credentials(credentials)
-        .await
-        .map_err(|e| account_error(&target.issuer, acme_diagnostic::bounded(e)))?;
+    let builder = status.builder(issuer).await?;
+    let compromised = matches!(reason, Some(instant_acme::RevocationReason::KeyCompromise));
+    let pending = transaction.map(str::to_owned);
     let certificate = target.certificate.clone();
     let issuer = target.issuer.clone();
     // Early errors restore the pair on this worker. Only RemotePending can
     // cross the await boundary, where cancellation must leave it quarantined.
     let (mut quarantine, leaf) = tokio::task::spawn_blocking(move || {
-        let mut quarantine =
-            begin_managed_certificate_quarantine(&certificate).map_err(|error| {
-                account_error(
-                    &issuer,
-                    format!("failed to quarantine certificate before revocation: {error}"),
-                )
-            })?;
+        let mut quarantine = match pending {
+            Some(id) => acme_certificate_install::open_quarantine(&certificate, Some(&id)),
+            None => begin_managed_certificate_quarantine(&certificate),
+        }
+        .map_err(|error| {
+            account_error(
+                &issuer,
+                format!("failed to quarantine certificate before revocation: {error}"),
+            )
+        })?;
         let certificate_pem = quarantine.read_quarantined_certificate().map_err(|error| {
             account_error(
                 &issuer,
@@ -348,7 +368,12 @@ pub async fn revoke_with_reason(
             .ok_or_else(|| {
                 account_error(&issuer, "quarantined certificate has no leaf certificate")
             })?;
-        quarantine.mark_remote_pending().map_err(|error| {
+        if compromised {
+            quarantine.mark_compromised()
+        } else {
+            quarantine.mark_remote_pending()
+        }
+        .map_err(|error| {
             account_error(
                 &issuer,
                 format!("failed to persist pending revocation state: {error}"),
@@ -358,14 +383,15 @@ pub async fn revoke_with_reason(
     })
     .await
     .map_err(|_| account_error(&target.issuer, "ACME quarantine worker failed"))??;
-    let compromised = matches!(reason, Some(instant_acme::RevocationReason::KeyCompromise));
-    let revocation = tokio::time::timeout(
-        ACME_ACCOUNT_OPERATION_TIMEOUT,
-        account.revoke(&instant_acme::RevocationRequest {
-            certificate: &leaf,
-            reason,
-        }),
-    )
+    let revocation = tokio::time::timeout(ACME_ACCOUNT_OPERATION_TIMEOUT, async {
+        let account = builder.from_credentials(credentials).await?;
+        account
+            .revoke(&instant_acme::RevocationRequest {
+                certificate: &leaf,
+                reason,
+            })
+            .await
+    })
     .await;
     let code = status.code();
     let problem = match &revocation {
@@ -376,7 +402,7 @@ pub async fn revoke_with_reason(
     };
     let confirmed = (code == 200 && matches!(revocation, Ok(Ok(()))))
         || (code == 400 && problem == Some("urn:ietf:params:acme:error:alreadyRevoked"));
-    let refused = code == 0
+    let refused = matches!(code, 0 | 2)
         || matches!(
             (code, problem),
             (400 | 403, Some("urn:ietf:params:acme:error:unauthorized"))
@@ -388,6 +414,17 @@ pub async fn revoke_with_reason(
                     )
                 )
         );
+    // Only fixed classifications are suitable for operator logs, never the CA detail.
+    let reason = match (code, problem) {
+        (0, _) => "not submitted (directory, nonce or connection failure)",
+        (2, _) => "not submitted (issuer origin policy)",
+        (_, Some("urn:ietf:params:acme:error:unauthorized")) if refused => "refused (unauthorized)",
+        (_, Some("urn:ietf:params:acme:error:badRevocationReason")) if refused => {
+            "refused (badRevocationReason)"
+        }
+        (_, Some("urn:ietf:params:acme:error:malformed")) if refused => "refused (malformed)",
+        _ => "outcome uncertain",
+    };
     if refused && !compromised {
         tokio::task::spawn_blocking(move || quarantine.restore_after_refusal())
             .await
@@ -400,7 +437,7 @@ pub async fn revoke_with_reason(
             })?;
         return Err(account_error(
             &target.issuer,
-            "revocation refused or not submitted; local pair restored",
+            format!("revocation {reason}; local pair restored"),
         ));
     }
     if !confirmed {
@@ -408,7 +445,7 @@ pub async fn revoke_with_reason(
         return Err(account_error(
             &target.issuer,
             format!(
-                "remote revocation not confirmed; certificate remains quarantined at {} and {}; operator resolution is required",
+                "remote revocation not confirmed: {reason}; certificate remains quarantined at {} and {}; operator resolution is required",
                 certificate.display(),
                 private_key.display()
             ),

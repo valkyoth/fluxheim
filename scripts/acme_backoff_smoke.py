@@ -20,6 +20,7 @@ directory_url = "https://localhost:14000/dir"
 terms_of_service_agreed = true
 terms_of_service_url = "https://localhost:14000/terms"
 ca_bundle_file = "/fh-control/ca.pem"
+served_ca_bundle_file = "/fh-control/served.pem"
 [[vhosts]]
 name = "healthy"
 hosts = ["healthy.example.test"]

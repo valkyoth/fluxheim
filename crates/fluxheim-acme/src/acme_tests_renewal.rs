@@ -76,6 +76,14 @@ fn execute_renewal_publishes_finalizes_installs_and_cleans_http_01() {
     config.tls.acme.storage = Some(storage.clone());
     config.tls.acme.challenge = fluxheim_config::AcmeChallenge::Http01;
     config.tls.acme.contact_email = Some("admin@example.test".to_owned());
+    let issuer = config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == "letsencrypt")
+        .unwrap();
+    issuer.served_ca_bundle_file = Some(test_roots(test_certificate_pem()));
     let item = plan_renewal_queue(&config, &[], UNIX_EPOCH + Duration::from_secs(1_000)).remove(0);
     let mut client = FakeAcmeIssuerClient::new();
 

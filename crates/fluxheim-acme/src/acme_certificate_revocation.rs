@@ -35,6 +35,8 @@ enum RevocationPhase {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RevocationJournal {
+    #[serde(default)]
+    key_compromise: bool,
     transaction: String,
     certificate_name: String,
     private_key_name: String,
@@ -56,6 +58,14 @@ pub(crate) struct ManagedCertificateQuarantine {
 pub(crate) fn begin_managed_certificate_quarantine(
     paths: &AcmeCertificatePaths,
 ) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
+    open_quarantine(paths, None)
+}
+
+#[cfg(feature = "acme-client")]
+pub(crate) fn open_quarantine(
+    paths: &AcmeCertificatePaths,
+    pending: Option<&str>,
+) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     let owner = managed_certificate_owner(&directory)?;
     let mutation_lock =
@@ -69,6 +79,28 @@ pub(crate) fn begin_managed_certificate_quarantine(
     let directory_fd_ref = Some(&directory_fd);
     #[cfg(not(unix))]
     let directory_fd_ref: Option<&CertificateDirectoryFd> = None;
+    if let Some(transaction) = pending {
+        let invalid = || {
+            AcmeCertificateInstallError::Transaction(
+                "pending revocation transaction mismatch".into(),
+            )
+        };
+        let journal = read_revocation_journal(&directory, directory_fd_ref)?.ok_or_else(invalid)?;
+        validate_revocation_journal(&directory, &journal)?;
+        if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
+            return Err(invalid());
+        }
+        ensure_quarantined_pair(&directory, paths, &journal, directory_fd_ref)?;
+        return Ok(ManagedCertificateQuarantine {
+            paths: paths.clone(),
+            directory,
+            journal,
+            _mutation_lock: mutation_lock,
+            #[cfg(unix)]
+            directory_fd,
+            active: true,
+        });
+    }
     recover_interrupted_revocation(&directory, paths, directory_fd_ref)?;
     ensure_existing_regular_file(&directory, &paths.cert_path, directory_fd_ref)?;
     ensure_existing_regular_file(&directory, &paths.key_path, directory_fd_ref)?;
@@ -78,6 +110,7 @@ pub(crate) fn begin_managed_certificate_quarantine(
         error,
     })?;
     let mut journal = RevocationJournal {
+        key_compromise: false,
         certificate_name: format!(".revoked-{transaction}-fullchain.pem"),
         private_key_name: format!(".revoked-{transaction}-privkey.pem"),
         transaction,
@@ -129,6 +162,11 @@ impl ManagedCertificateQuarantine {
         self.update_phase(RevocationPhase::RemotePending)
     }
 
+    pub(crate) fn mark_compromised(&mut self) -> Result<(), AcmeCertificateInstallError> {
+        self.journal.key_compromise = true;
+        self.mark_remote_pending()
+    }
+
     pub(crate) fn mark_remote_confirmed(&mut self) -> Result<(), AcmeCertificateInstallError> {
         self.update_phase(RevocationPhase::RemoteConfirmed)
     }
@@ -145,7 +183,7 @@ impl ManagedCertificateQuarantine {
     }
 
     pub(crate) fn restore_after_refusal(mut self) -> Result<(), AcmeCertificateInstallError> {
-        if self.journal.phase != RevocationPhase::RemotePending {
+        if self.journal.phase != RevocationPhase::RemotePending || self.journal.key_compromise {
             return Err(AcmeCertificateInstallError::Transaction(
                 "no pending revocation".into(),
             ));
@@ -336,6 +374,11 @@ pub fn resolve_revocation(
     validate_revocation_journal(&directory, &journal)?;
     if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
         return Err(invalid());
+    }
+    if journal.key_compromise && action == RevocationAction::ConfirmNotRevoked {
+        return Err(AcmeCertificateInstallError::Transaction(
+            "a compromised key cannot be restored; retry revocation".into(),
+        ));
     }
     ensure_quarantined_pair(&directory, &paths, &journal, fd)?;
     journal.phase = if action == RevocationAction::ConfirmRevoked {

@@ -86,6 +86,7 @@ fn http_client_rejects_foreign_authority_before_connecting() {
         name: "fixture".into(),
         directory_url: "https://127.0.0.1/directory".into(),
         ca_bundle_file: Some(ca),
+        served_ca_bundle_file: None,
         terms_of_service_agreed: false,
         terms_of_service_url: None,
         allow_unadvertised_terms_of_service: false,

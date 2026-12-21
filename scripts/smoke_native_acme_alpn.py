@@ -16,7 +16,7 @@ import time
 from acme_activation_smoke import assert_served, pinned_tls
 from acme_alpn_smoke import config
 from acme_pebble_frontend import frontend
-from smoke_acme_scope import configuration
+from smoke_acme_scope import configuration, served_root
 from smoke_log_file_rotation import protect_directory
 
 
@@ -109,6 +109,7 @@ def test_mode(root, bins, suffix, mode, paused):
         settings.write_text(config(partial(configuration, process=state), mode, order)
             .replace("/fh-acme/" + mode, storage.as_posix())
             .replace("/fh-control/ca.pem", (root / "ca.pem").as_posix())
+            .replace("/fh-control/served.pem", (root / "served.pem").as_posix())
             .replace('scope.example.test', 'localhost')
             .replace("0.0.0.0:", "127.0.0.1:")
             .replace('["127.0.0.1:5443"]', '["127.0.0.1:5443", "[::1]:5443"]'), encoding="utf-8")
@@ -121,7 +122,8 @@ def test_mode(root, bins, suffix, mode, paused):
             assert not (storage / ".alpn" / "s").exists()
         with running(gateway, log) as child:
             wait(child, log, lambda: ready(5443))
-            if mode == "external":
+            # A freshly issued certificate is no longer immediately due.
+            if mode == "external" or order == 2:
                 result = subprocess.run([*companion, "renew", "--no-reload", "--force-renew"],
                                         capture_output=True, text=True, timeout=90)
                 if result.returncode or "challenges=1" not in result.stdout:
@@ -133,9 +135,9 @@ def test_mode(root, bins, suffix, mode, paused):
 
             wait(child, log, installed)
             chain = next(storage.glob("certificates/*/fullchain.pem")).read_text()
-            if mode == "background":
+            if mode == "background" and order == 1:
                 wait(child, log, lambda: assert_served(5443, chain, "localhost") is None)
-        if mode == "external":
+        if mode == "external" or order == 2:
             # External installation and ordinary certificate activation are distinct.
             with running(gateway, log) as child:
                 wait(child, log, lambda: assert_served(5443, chain, "localhost") is None)
@@ -165,6 +167,10 @@ def run(bins, pebble, fixture):
             "PEBBLE_AUTHZREUSE": "0", "PEBBLE_VA_ALWAYS_VALID": "0",
         }) as ca, frontend(root, "127.0.0.1", paused) as adapter:
             wait(ca, log, lambda: ready(14001))
+            wait(ca, log, lambda: ready(15000))
+            context = ssl.create_default_context(cafile=root / "ca.pem")
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            (root / "served.pem").write_text(served_root(context, 15000), encoding="ascii")
             thread = threading.Thread(target=adapter.serve_forever, daemon=True)
             thread.start()
             try:

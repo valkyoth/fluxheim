@@ -268,17 +268,58 @@ fn install_requires_dns_only_and_a_linked_chain_before_replacing_a_pair() {
     };
     let leaf = issue(domains.clone());
     let chain = leaf.clone() + &ca.pem();
+    let roots = test_roots(ca.pem().as_bytes());
     let install = |chain: &str| {
-        super::install_managed_certificate(
+        crate::install_managed_certificate_with_roots(
             &storage,
             "example",
             chain.as_bytes(),
             key.serialize_pem().as_bytes(),
             &domains,
+            Some(&roots),
         )
     };
+    // A leaf alone can be valid if its signer is an independent trust anchor.
+    install(&leaf).unwrap();
     let paths = install(&chain).unwrap();
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Intermediate");
+    let intermediate =
+        rcgen::CertifiedIssuer::signed_by(params, rcgen::KeyPair::generate().unwrap(), &ca)
+            .unwrap();
+    let through_intermediate = rcgen::CertificateParams::new(domains.clone())
+        .unwrap()
+        .signed_by(&key, &intermediate)
+        .unwrap()
+        .pem();
+    let complete = through_intermediate.clone() + &intermediate.pem();
+    crate::acme_trust::verify(complete.as_bytes(), &domains, Some(&roots)).unwrap();
+    let untrusted = rcgen::CertificateParams::new(domains.clone())
+        .unwrap()
+        .signed_by(&key, &other)
+        .unwrap()
+        .pem();
+    assert!(
+        crate::acme_trust::verify(chain.as_bytes(), &["wrong.example".into()], Some(&roots))
+            .is_err()
+    );
+    assert!(
+        crate::install_managed_certificate(
+            &storage,
+            "example",
+            chain.as_bytes(),
+            key.serialize_pem().as_bytes(),
+            &domains
+        )
+        .is_err()
+    );
     for invalid in [
+        through_intermediate,
+        untrusted.clone(),
+        untrusted + &other.pem(),
         leaf + &other.pem(),
         issue(vec!["example.test".into(), "192.0.2.1".into()]) + &ca.pem(),
     ] {
@@ -287,7 +328,14 @@ fn install_requires_dns_only_and_a_linked_chain_before_replacing_a_pair() {
             Err(super::AcmeCertificateInstallError::InvalidCertificatePem(_))
         ));
         assert_eq!(std::fs::read_to_string(&paths.cert_path).unwrap(), chain);
+        assert_eq!(
+            std::fs::read_to_string(&paths.key_path).unwrap(),
+            key.serialize_pem()
+        );
     }
+    std::fs::write(&roots, b"").unwrap();
+    assert!(install(&chain).is_err());
+    assert_eq!(std::fs::read_to_string(&paths.cert_path).unwrap(), chain);
 }
 
 #[test]

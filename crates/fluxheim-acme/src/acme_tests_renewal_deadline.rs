@@ -45,7 +45,7 @@ fn preparation_timeout_never_installs_and_releases_the_challenge() {
     let (storage, target, store, order) = fixture();
     runtime().block_on(async {
         let started = tokio::time::Instant::now();
-        let error = renew_with_preparation(&storage, &target, true, async move |ownership| {
+        let error = renew_with_preparation(&storage, &target, None, true, async move |ownership| {
             *ownership = Some(order);
             std::future::pending().await
         })
@@ -77,10 +77,12 @@ fn cancelled_waiter_cannot_lose_install_or_cleanup_activation() {
 
 fn delayed_publication(stall_cleanup: bool, cancel: bool) {
     let (storage, target, store, order) = fixture();
+    let roots = test_roots(test_certificate_pem());
     runtime().block_on(async {
         let mut renewal = Box::pin(renew_with_preparation(
             &storage,
             &target,
+            Some(&roots),
             true,
             async move |ownership| {
                 *ownership = Some(order);
@@ -145,9 +147,15 @@ fn only_automatic_publications_request_a_new_generation() {
     runtime().block_on(async {
         let mut previous = None;
         for reload in [true, true, false] {
-            renew_with_preparation(&storage, &target, reload, async |_| Ok(prepared()))
-                .await
-                .unwrap();
+            renew_with_preparation(
+                &storage,
+                &target,
+                Some(&test_roots(test_certificate_pem())),
+                reload,
+                async |_| Ok(prepared()),
+            )
+            .await
+            .unwrap();
             let current = crate::certificate_reload_generation_async(&target.certificate)
                 .await
                 .unwrap();
@@ -165,6 +173,7 @@ fn installation_failure_remains_a_failure_and_cleans_up() {
     let result = runtime().block_on(renew_with_preparation(
         &storage,
         &target,
+        None,
         true,
         async move |ownership| {
             *ownership = Some(order);

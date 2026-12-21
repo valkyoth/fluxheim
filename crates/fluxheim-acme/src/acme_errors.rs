@@ -183,6 +183,7 @@ impl std::error::Error for AcmeAccountStoreError {}
 #[cfg(feature = "acme-client")]
 #[derive(Debug)]
 pub enum AcmeInstantClientError {
+    IssuerUnavailable { issuer: String },
     MissingStorage,
     UnknownIssuer { issuer: String },
     TermsOfServiceNotAccepted { issuer: String },
@@ -196,6 +197,10 @@ pub enum AcmeInstantClientError {
 impl fmt::Display for AcmeInstantClientError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IssuerUnavailable { issuer } => write!(
+                formatter,
+                "ACME issuer {issuer:?} connection failed or timed out"
+            ),
             Self::MissingStorage => write!(formatter, "tls.acme.storage is required"),
             Self::UnknownIssuer { issuer } => write!(formatter, "unknown ACME issuer {issuer:?}"),
             Self::TermsOfServiceNotAccepted { issuer } => write!(
@@ -223,19 +228,39 @@ impl std::error::Error for AcmeInstantClientError {}
 
 #[derive(Debug)]
 pub enum AcmeRenewalError {
+    IssuerUnavailable {
+        issuer: String,
+        message: &'static str,
+    },
     MissingStorage,
-    UnknownIssuer { issuer: String },
-    UnsupportedChallenge { challenge: AcmeChallenge },
+    UnknownIssuer {
+        issuer: String,
+    },
+    UnsupportedChallenge {
+        challenge: AcmeChallenge,
+    },
     ExternalAccountBinding(AcmeSecretLoadError),
-    Client { issuer: String, message: String },
-    Challenge { token: String, error: io::Error },
-    TlsAlpnCertificate { domain: String, message: String },
+    Client {
+        issuer: String,
+        message: String,
+    },
+    Challenge {
+        token: String,
+        error: io::Error,
+    },
+    TlsAlpnCertificate {
+        domain: String,
+        message: String,
+    },
     CertificateInstall(AcmeCertificateInstallError),
 }
 
 impl fmt::Display for AcmeRenewalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IssuerUnavailable { issuer, message } => {
+                write!(formatter, "ACME issuer {issuer:?}: {message}")
+            }
             Self::MissingStorage => write!(formatter, "tls.acme.storage is required"),
             Self::UnknownIssuer { issuer } => write!(formatter, "unknown ACME issuer {issuer:?}"),
             Self::UnsupportedChallenge { challenge } => {
@@ -272,6 +297,12 @@ pub(super) fn instant_client_error_to_renewal_error(
 ) -> AcmeRenewalError {
     match error {
         AcmeInstantClientError::MissingStorage => AcmeRenewalError::MissingStorage,
+        AcmeInstantClientError::IssuerUnavailable { issuer } => {
+            AcmeRenewalError::IssuerUnavailable {
+                issuer,
+                message: "connection failed or timed out",
+            }
+        }
         AcmeInstantClientError::UnknownIssuer { issuer } => {
             AcmeRenewalError::UnknownIssuer { issuer }
         }

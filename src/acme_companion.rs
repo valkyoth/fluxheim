@@ -97,6 +97,9 @@ pub enum AcmeCompanionCommand {
         vhost: String,
         #[arg(long, value_enum)]
         reason: Option<RevokeReason>,
+        /// Retry this pending transaction without restoring its compromised key.
+        #[arg(long)]
+        transaction: Option<String>,
         /// Confirm this destructive certificate mutation.
         #[arg(long)]
         confirm: bool,
@@ -251,16 +254,22 @@ where
         AcmeCompanionCommand::Revoke {
             vhost,
             reason,
+            transaction,
             confirm,
         } => {
             if !confirm {
                 return Err("certificate revocation requires --confirm".into());
             }
             #[cfg(feature = "acme-client")]
-            return run_revoke(cli.config.as_deref(), &vhost, reason);
+            return run_revoke(
+                cli.config.as_deref(),
+                &vhost,
+                reason,
+                transaction.as_deref(),
+            );
             #[cfg(not(feature = "acme-client"))]
             {
-                let _ = (vhost, reason);
+                let _ = (vhost, reason, transaction);
                 Err("certificate revocation requires the acme-client feature".into())
             }
         }

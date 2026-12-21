@@ -233,11 +233,19 @@ impl HttpClient for RevocationClient {
         let status = self.1.0.clone();
         Box::pin(async move {
             use std::sync::atomic::Ordering;
-            // 0 = not sent, 1 = possibly sent without a complete response.
+            // 0 = not sent, 1 = uncertain, 2 = blocked locally by origin policy.
             status.store(1, Ordering::Release);
             let result = response.await;
             match &result {
                 Ok(r) => status.store(r.parts.status.as_u16(), Ordering::Release),
+                Err(instant_acme::Error::Other(e))
+                    if matches!(
+                        e.downcast_ref::<BoundedAcmeHttpError>(),
+                        Some(BoundedAcmeHttpError::Origin)
+                    ) =>
+                {
+                    status.store(2, Ordering::Release)
+                }
                 Err(instant_acme::Error::Other(e))
                     if e.downcast_ref::<hyper_util::client::legacy::Error>()
                         .is_some_and(|e| e.is_connect()) =>
@@ -248,6 +256,36 @@ impl HttpClient for RevocationClient {
             }
             result
         })
+    }
+}
+
+pub(super) fn unavailable(error: &instant_acme::Error) -> bool {
+    match error {
+        instant_acme::Error::Timeout(_) => true,
+        instant_acme::Error::Other(e) => {
+            e.is::<hyper_util::client::legacy::Error>()
+                || matches!(
+                    e.downcast_ref::<BoundedAcmeHttpError>(),
+                    Some(BoundedAcmeHttpError::RequestTimeout)
+                )
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn account_request_error(
+    issuer: &str,
+    error: instant_acme::Error,
+) -> AcmeInstantClientError {
+    if unavailable(&error) {
+        AcmeInstantClientError::IssuerUnavailable {
+            issuer: issuer.to_owned(),
+        }
+    } else {
+        AcmeInstantClientError::Account {
+            issuer: issuer.to_owned(),
+            message: bounded(error),
+        }
     }
 }
 
@@ -263,14 +301,10 @@ pub(crate) async fn probe_acme_directory(
             issuer: issuer.name.clone(),
             message: bounded(error),
         })?;
-    let response =
-        client
-            .request(request)
-            .await
-            .map_err(|error| AcmeInstantClientError::Account {
-                issuer: issuer.name.clone(),
-                message: bounded(error),
-            })?;
+    let response = client
+        .request(request)
+        .await
+        .map_err(|error| account_request_error(&issuer.name, error))?;
     let status = response.parts.status;
     let mut body = response.body;
     let bytes = body
@@ -455,6 +489,7 @@ mod tests {
             terms_of_service_url: Some("https://acme.example.test/terms/v1".to_owned()),
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: Some(link),
+            served_ca_bundle_file: None,
             eab: None,
         };
 
@@ -470,6 +505,7 @@ mod tests {
             terms_of_service_url: Some("https://acme.example.test/terms/v2".to_owned()),
             allow_unadvertised_terms_of_service: false,
             ca_bundle_file: None,
+            served_ca_bundle_file: None,
             eab: None,
         };
         let valid = br#"{

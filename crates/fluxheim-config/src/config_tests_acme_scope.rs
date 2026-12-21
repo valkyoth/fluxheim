@@ -164,6 +164,9 @@ fn acme_scope_keeps_path_and_include_trust_boundaries() {
     invalid.tls.acme.issuers[0].ca_bundle_file = Some(link.join("ca.pem"));
     assert!(invalid.validate_for_scope(ValidationScope::Acme).is_err());
     invalid = config.clone();
+    invalid.tls.acme.issuers[0].served_ca_bundle_file = Some(link.join("served.pem"));
+    assert!(invalid.validate_for_scope(ValidationScope::Acme).is_err());
+    invalid = config.clone();
     invalid.tls.acme.issuers[0].eab = Some(crate::AcmeExternalAccountBindingConfig {
         key_id_file: Some(link.join("kid")),
         hmac_key_file: Some(link.join("hmac")),

@@ -18,11 +18,10 @@ use super::{
     AcmeHttp01ChallengeStore, AcmeIssuedCertificate, AcmePreparedHttp01Order, AcmeRenewalError,
     AcmeSecretLoadError, CertificateObservation, MAX_ACCOUNT_CREDENTIALS_BYTES,
     MAX_EAB_SECRET_BYTES, account_credentials_path, acme_client_error_message_with_http_01_context,
-    execute_renewal, http_01_token_from_path, install_managed_certificate,
-    load_account_credentials, load_certificate_not_after, load_external_account_binding,
-    managed_certificate_paths, next_retry_at, observe_configured_certificates, plan_renewal_queue,
-    remove_account_credentials, renewal_targets, store_account_credentials,
-    toml_offset_datetime_to_system_time,
+    execute_renewal, http_01_token_from_path, load_account_credentials, load_certificate_not_after,
+    load_external_account_binding, managed_certificate_paths, next_retry_at,
+    observe_configured_certificates, plan_renewal_queue, remove_account_credentials,
+    renewal_targets, store_account_credentials, toml_offset_datetime_to_system_time,
 };
 use proptest::prelude::*;
 
@@ -57,7 +56,7 @@ mod storage;
 #[path = "acme_tests_storage_async.rs"]
 mod storage_async;
 
-fn acme_config_with_vhosts(vhosts: Vec<VhostConfig>) -> Config {
+pub(crate) fn acme_config_with_vhosts(vhosts: Vec<VhostConfig>) -> Config {
     Config {
         tls: TlsConfig {
             enabled: true,
@@ -73,7 +72,7 @@ fn acme_config_with_vhosts(vhosts: Vec<VhostConfig>) -> Config {
     }
 }
 
-fn managed_vhost(name: &str) -> VhostConfig {
+pub(crate) fn managed_vhost(name: &str) -> VhostConfig {
     VhostConfig {
         name: name.to_owned(),
         hosts: vec![format!("{name}.test")],
@@ -110,6 +109,7 @@ fn eab_file_issuer(key_id: &std::path::Path, hmac_key: &std::path::Path) -> Acme
         terms_of_service_url: None,
         allow_unadvertised_terms_of_service: false,
         ca_bundle_file: None,
+        served_ca_bundle_file: None,
         eab: Some(AcmeExternalAccountBindingConfig {
             key_id_env: None,
             key_id_file: Some(key_id.to_path_buf()),
@@ -119,6 +119,33 @@ fn eab_file_issuer(key_id: &std::path::Path, hmac_key: &std::path::Path) -> Acme
             hmac_key_credential: None,
         }),
     }
+}
+
+pub(crate) fn test_roots(pem: &[u8]) -> PathBuf {
+    let path = fluxheim_common::test_support::unique_temp_path("test-trust");
+    std::fs::write(&path, pem).unwrap();
+    path
+}
+
+// Each storage-only fixture supplies its own local self-signed identity.
+fn install_managed_certificate(
+    storage: &std::path::Path,
+    vhost: &str,
+    chain: &[u8],
+    key: &[u8],
+    domains: &[String],
+) -> Result<crate::AcmeCertificatePaths, AcmeCertificateInstallError> {
+    let roots = test_roots(chain);
+    let result = crate::install_managed_certificate_with_roots(
+        storage,
+        vhost,
+        chain,
+        key,
+        domains,
+        Some(&roots),
+    );
+    std::fs::remove_file(roots).unwrap();
+    result
 }
 
 fn test_certificate_pem() -> &'static [u8] {

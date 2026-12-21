@@ -405,7 +405,10 @@ impl crate::background::FluxBackgroundTask for AcmeRenewalBackgroundService {
                 self.config.tls.acme.renewal.reload_after_renewal,
             )
             .await;
-            if shutdown.sleep_or_shutdown(interval).await {
+            if shutdown
+                .sleep_or_shutdown(renewals.next_check_delay())
+                .await
+            {
                 break;
             }
         }

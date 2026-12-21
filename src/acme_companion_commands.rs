@@ -96,6 +96,7 @@ pub(super) fn run_revoke(
     config_path: Option<&std::path::Path>,
     vhost: &str,
     reason: Option<super::RevokeReason>,
+    transaction: Option<&str>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     #[cfg(feature = "tls-rustls-backend")]
     crate::tls::install_rustls_crypto_provider()?;
@@ -112,7 +113,13 @@ pub(super) fn run_revoke(
         super::RevokeReason::AffiliationChanged => RevocationReason::AffiliationChanged,
         super::RevokeReason::CessationOfOperation => RevocationReason::CessationOfOperation,
     });
-    let outcome = runtime.block_on(fluxheim_acme::revoke_with_reason(&config, vhost, reason))?;
+    let outcome = match transaction {
+        Some(tx) if matches!(reason, Some(RevocationReason::KeyCompromise)) => runtime.block_on(
+            fluxheim_acme::retry_key_compromise_revocation(&config, vhost, tx),
+        )?,
+        Some(_) => return Err("retry requires --reason key-compromise".into()),
+        None => runtime.block_on(fluxheim_acme::revoke_with_reason(&config, vhost, reason))?,
+    };
     println!(
         "acme certificate revoke: vhost={vhost} remote=confirmed status=quarantined replacement_required={}",
         outcome.replacement_required

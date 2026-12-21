@@ -191,6 +191,21 @@ An already-revoked response confirms revocation. A definite refusal normally
 restores the pair; a key-compromise request that reaches the pending phase
 keeps it quarantined instead. Timeouts and unclear responses are not refusals.
 
+For a **compromised key**, leave traffic isolated. Fix connectivity or the CA
+configuration, then retry the same quarantined certificate using the 32 hex
+characters from its `.revoked-<transaction>-fullchain.pem` filename:
+
+```bash
+fluxheim-acme --config /etc/fluxheim/fluxheim.toml revoke --vhost site.example.test --reason key-compromise --transaction "$TX" --confirm
+```
+
+This sends a new revocation request, not an account lookup or a replacement
+order. It requires the matching pending transaction and empty active slots.
+It never restores the pair, even on a definite refusal. New key-compromise
+journals also reject local restoration. Older journals may not record the
+reason; do not restore them if compromise is suspected. An issuer response of
+`alreadyRevoked` counts as confirmation. Check activation separately.
+
 For `remote-pending`, keep the listener isolated. **Independently verify the
 certificate's status with the issuer** before recording the result locally.
 Take the 32 hexadecimal characters from the matching

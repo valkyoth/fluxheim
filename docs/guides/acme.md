@@ -166,8 +166,10 @@ The built-in names are `letsencrypt`, `letsencrypt-staging`, `actalis`,
 `google-trust-services` and `google-trust-services-staging`. These are configured
 directory mappings, not guarantees of current CA availability or eligibility.
 Custom issuers require a unique name and HTTPS directory URL. Use a private
-`ca_bundle_file` trust configuration for an internal test CA; do not disable
-server verification to make a staging endpoint work.
+`ca_bundle_file` for the issuer's HTTPS API. Independently, set
+`served_ca_bundle_file` for private or staging signing roots that the host
+does not trust. An issued chain must verify before installation. See the
+[two-bundle example](certificate-renewal.md) before upgrading a private CA.
 
 All ACME requests, including renewal information (ARI), must use the directory's
 HTTPS host and effective port. A missing port means 443. Split-origin issuers
@@ -259,13 +261,18 @@ Other scheduling considerations:
   window are capped at one third of the installed leaf's validity period.
   A fresh 24-hour certificate therefore enters its emergency window with eight
   hours left, not immediately. Disabled-renewal inventory still warns at seven days.
+- Background checks wake early for upcoming deadlines. A two-hour leaf with
+  the default one-hour interval gets a check after one hour and again at
+  80 minutes. External timers must be scheduled separately, more frequently
+  than the shortest renewal window, leaving time for retries.
 - A batch can renew through up to four issuers concurrently. Work for one
-  issuer stays serial; completion order across issuers can vary.
+  issuer stays serial. After two consecutive connection failures or timeouts
+  that issuer's remaining work waits for a later pass.
 - After a failed background issuance, only that vhost waits: the delay starts at
   `retry_initial_secs`, doubles after consecutive failures up to `retry_max_secs`,
   and resets on success. If the certificate is missing or in the emergency
-  window, the cooldown is capped at one hour. The worker retries on a normal check,
-  not on a separate timer; an absolute hold still takes precedence.
+  window, the cooldown is capped at one hour and shortened further for
+  short-lived certificates. An absolute hold still takes precedence.
   CLI invocations do not share this history. See the [retry example](certificate-renewal.md#retry-policy).
 - Background and companion renewals install on disk before attempting activation.
   Set `reload_after_renewal = false` to leave the current listener unchanged.

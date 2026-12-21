@@ -31,6 +31,13 @@ pub async fn execute_instant_acme_renewal(
     renew_with_preparation(
         storage,
         &item.target,
+        config
+            .tls
+            .acme
+            .issuers
+            .iter()
+            .find(|i| i.name == item.target.issuer)
+            .and_then(|i| i.served_ca_bundle_file.as_deref()),
         config.tls.acme.renewal.reload_after_renewal,
         async |ownership| prepare_renewal(config, item, storage, ownership).await,
     )
@@ -40,6 +47,7 @@ pub async fn execute_instant_acme_renewal(
 pub(super) async fn renew_with_preparation(
     storage: &Path,
     target: &AcmeRenewalTarget,
+    served_roots: Option<&Path>,
     reload: bool,
     prepare: impl AsyncFnOnce(
         &mut Option<acme_order::Order>,
@@ -48,26 +56,25 @@ pub(super) async fn renew_with_preparation(
     let mut ownership = None;
     let prepared = tokio::time::timeout(PREPARATION_TIMEOUT, prepare(&mut ownership))
         .await
-        .map_err(|_| AcmeRenewalError::Client {
+        .map_err(|_| AcmeRenewalError::IssuerUnavailable {
             issuer: target.issuer.clone(),
-            message: format!(
-                "ACME renewal preparation exceeded its {} second deadline",
-                PREPARATION_TIMEOUT.as_secs()
-            ),
+            message: "ACME renewal preparation exceeded its deadline",
         })?;
 
     // A blocking installer may publish even after its waiter is dropped.
     // Always collect the commit result and clean up even on install failure.
     let result = match prepared {
-        Ok(prepared) => acme_storage_async::install(storage, target, prepared.issued, reload)
-            .await
-            .map(|certificate| AcmeRenewalOutcome {
-                vhost_name: target.vhost_name.clone(),
-                issuer: target.issuer.clone(),
-                certificate,
-                published_challenges: prepared.published_challenges,
-                cleanup_pending: false,
-            }),
+        Ok(prepared) => {
+            acme_storage_async::install(storage, target, prepared.issued, served_roots, reload)
+                .await
+                .map(|certificate| AcmeRenewalOutcome {
+                    vhost_name: target.vhost_name.clone(),
+                    issuer: target.issuer.clone(),
+                    certificate,
+                    published_challenges: prepared.published_challenges,
+                    cleanup_pending: false,
+                })
+        }
         Err(error) => Err(error),
     };
     if ownership.is_none() {
@@ -77,6 +84,28 @@ pub(super) async fn renew_with_preparation(
         .await
         .map_err(acme_cleanup::order_error);
     finish_renewal_cleanup(result, cleanup)
+}
+
+fn order_error(
+    item: &AcmeRenewalItem,
+    error: instant_acme::Error,
+    published: &[String],
+) -> AcmeRenewalError {
+    let issuer = item.target.issuer.clone();
+    if acme_instant_http::unavailable(&error) {
+        return AcmeRenewalError::IssuerUnavailable {
+            issuer,
+            message: "connection failed or timed out",
+        };
+    }
+    AcmeRenewalError::Client {
+        issuer,
+        message: if published.is_empty() {
+            acme_diagnostic::bounded(error)
+        } else {
+            acme_client_error_message_with_http_01_context(error, &item.target.domains, published)
+        },
+    }
 }
 
 async fn prepare_renewal(
@@ -110,18 +139,12 @@ async fn prepare_renewal(
     let mut order = account
         .new_order(&instant_acme::NewOrder::new(&identifiers))
         .await
-        .map_err(|error| AcmeRenewalError::Client {
-            issuer: item.target.issuer.clone(),
-            message: acme_diagnostic::bounded(error),
-        })?;
+        .map_err(|error| order_error(item, error, &[]))?;
 
     {
         let mut authorizations = order.authorizations();
         while let Some(authorization) = authorizations.next().await {
-            let mut authorization = authorization.map_err(|error| AcmeRenewalError::Client {
-                issuer: item.target.issuer.clone(),
-                message: acme_diagnostic::bounded(error),
-            })?;
+            let mut authorization = authorization.map_err(|error| order_error(item, error, &[]))?;
             if authorization.status == instant_acme::AuthorizationStatus::Valid {
                 continue;
             }
@@ -187,14 +210,7 @@ async fn prepare_renewal(
             challenge
                 .set_ready()
                 .await
-                .map_err(|error| AcmeRenewalError::Client {
-                    issuer: item.target.issuer.clone(),
-                    message: acme_client_error_message_with_http_01_context(
-                        error,
-                        &item.target.domains,
-                        &published,
-                    ),
-                })?;
+                .map_err(|error| order_error(item, error, &published))?;
         }
     }
 
@@ -202,14 +218,7 @@ async fn prepare_renewal(
     order
         .poll_ready(&retry_policy)
         .await
-        .map_err(|error| AcmeRenewalError::Client {
-            issuer: item.target.issuer.clone(),
-            message: acme_client_error_message_with_http_01_context(
-                error,
-                &item.target.domains,
-                &published,
-            ),
-        })?;
+        .map_err(|error| order_error(item, error, &published))?;
     let published_challenges = published.len().saturating_add(leases.len());
     for lease in leases.drain(..) {
         lease.close().await.map_err(|_| AcmeRenewalError::Client {
@@ -225,25 +234,11 @@ async fn prepare_renewal(
     order
         .finalize_csr(&csr)
         .await
-        .map_err(|error| AcmeRenewalError::Client {
-            issuer: item.target.issuer.clone(),
-            message: acme_client_error_message_with_http_01_context(
-                error,
-                &item.target.domains,
-                &published,
-            ),
-        })?;
+        .map_err(|error| order_error(item, error, &published))?;
     let fullchain_pem = order
         .poll_certificate(&retry_policy)
         .await
-        .map_err(|error| AcmeRenewalError::Client {
-            issuer: item.target.issuer.clone(),
-            message: acme_client_error_message_with_http_01_context(
-                error,
-                &item.target.domains,
-                &published,
-            ),
-        })?
+        .map_err(|error| order_error(item, error, &published))?
         .into_bytes();
     Ok(PreparedRenewal {
         issued: AcmeIssuedCertificate {
@@ -313,7 +308,21 @@ async fn execute_instant_acme_queue(
 pub(super) async fn execute_by_issuer(
     config: &Config,
     queue: Vec<&AcmeRenewalItem>,
+    completed: impl FnMut(&str, bool),
+) -> AcmeRenewalRun {
+    run_queues(queue, completed, |item| {
+        execute_instant_acme_renewal(config, item)
+    })
+    .await
+}
+
+async fn run_queues<
+    'a,
+    F: std::future::Future<Output = Result<AcmeRenewalOutcome, AcmeRenewalError>>,
+>(
+    queue: Vec<&'a AcmeRenewalItem>,
     mut completed: impl FnMut(&str, bool),
+    attempt: impl Fn(&'a AcmeRenewalItem) -> F,
 ) -> AcmeRenewalRun {
     use futures::{StreamExt, stream::FuturesUnordered};
     const MAX_ACTIVE_ISSUERS: usize = 4;
@@ -332,27 +341,36 @@ pub(super) async fn execute_by_issuer(
         });
         groups[index].push(item);
     }
-    let mut pending = groups.into_iter().map(Vec::into_iter);
+    let mut pending: std::collections::VecDeque<_> =
+        groups.into_iter().map(|g| (g.into_iter(), 0u8)).collect();
     let mut results = FuturesUnordered::new();
-    let renew = |item, remaining| async move {
-        (
-            item,
-            remaining,
-            execute_instant_acme_renewal(config, item).await,
-        )
+    let renew = |item, remaining| {
+        let future = attempt(item);
+        async move { (item, remaining, future.await) }
     };
-    for mut group in pending.by_ref().take(MAX_ACTIVE_ISSUERS) {
-        if let Some(item) = group.next() {
-            results.push(renew(item, group));
+    loop {
+        while results.len() < MAX_ACTIVE_ISSUERS {
+            let Some((mut group, streak)) = pending.pop_front() else {
+                break;
+            };
+            if let Some(item) = group.next() {
+                results.push(renew(item, (group, streak)));
+            }
         }
-    }
-    while let Some((item, mut group, result)) = results.next().await {
-        if let Some(next) = group.next() {
-            results.push(renew(next, group));
-        } else if let Some(mut pending_group) = pending.next()
-            && let Some(next) = pending_group.next()
-        {
-            results.push(renew(next, pending_group));
+        let Some((item, (group, streak), result)) = results.next().await else {
+            break;
+        };
+        let unavailable = matches!(result, Err(AcmeRenewalError::IssuerUnavailable { .. }));
+        let streak = if unavailable {
+            streak.saturating_add(1)
+        } else {
+            0
+        };
+        if streak >= 2 && group.len() != 0 {
+            log::warn!(target: "fluxheim::acme", "deferring {} ACME renewals after consecutive issuer transport failures", group.len());
+        } else if group.len() != 0 {
+            // Return to the tail so a fifth issuer gets the next available slot.
+            pending.push_back((group, streak));
         }
         run.attempted = run.attempted.saturating_add(1);
         completed(&item.target.vhost_name, result.is_ok());
@@ -367,4 +385,44 @@ pub(super) async fn execute_by_issuer(
         }
     }
     run
+}
+
+#[test]
+fn rotate_issuers_and_defer_only_repeated_transport_failures() {
+    use crate::tests::{acme_config_with_vhosts, managed_vhost};
+    let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    let mut items = Vec::new();
+    for issuer in ["a", "b", "c", "d", "e"] {
+        for _ in 0..5 {
+            let mut item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
+            item.target.issuer = issuer.into();
+            items.push(item);
+        }
+    }
+    let starts = std::cell::RefCell::new(Vec::new());
+    let run = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(run_queues(
+            items.iter().collect(),
+            |_, _| {},
+            |item| {
+                let issuer = item.target.issuer.clone();
+                starts.borrow_mut().push(issuer.clone());
+                std::future::ready(Err(if issuer == "e" {
+                    AcmeRenewalError::Client {
+                        issuer,
+                        message: "one site failed".into(),
+                    }
+                } else {
+                    AcmeRenewalError::IssuerUnavailable {
+                        issuer,
+                        message: "timeout",
+                    }
+                }))
+            },
+        ));
+    assert_eq!(&starts.borrow()[..5], ["a", "b", "c", "d", "e"]);
+    assert_eq!(run.attempted, 4 * 2 + 5);
+    assert_eq!(run.failed.len(), run.attempted);
 }
