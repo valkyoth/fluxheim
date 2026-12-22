@@ -1,14 +1,53 @@
 use super::*;
 
-pub fn observe_configured_certificates(config: &Config) -> Vec<CertificateObservation> {
+#[derive(Default)]
+pub struct CertificateInventory {
+    pub observed: Vec<CertificateObservation>,
+    pub unreadable: Vec<AcmeRenewalFailure>,
+}
+
+impl CertificateInventory {
+    /// Only a missing or invalid pair is eligible for replacement. A failed
+    /// filesystem read must not be interpreted as permission to place an order.
+    pub fn plan(&self, config: &Config, now: SystemTime) -> Vec<AcmeRenewalItem> {
+        let mut queue = plan_renewal_queue(config, &self.observed, now);
+        if !self.unreadable.is_empty() {
+            let blocked: std::collections::HashSet<_> = self
+                .unreadable
+                .iter()
+                .map(|f| f.vhost_name.as_str())
+                .collect();
+            queue.retain(|i| !blocked.contains(i.target.vhost_name.as_str()));
+        }
+        queue
+    }
+}
+
+pub fn observe_configured_certificates(config: &Config) -> CertificateInventory {
     observe_targets(renewal_targets(config))
 }
 
-pub(super) fn observe_targets(targets: Vec<AcmeRenewalTarget>) -> Vec<CertificateObservation> {
-    targets
-        .into_iter()
-        .filter_map(|target| observe_target_certificate(&target).ok().flatten())
-        .collect()
+pub(super) fn observe_targets(targets: Vec<AcmeRenewalTarget>) -> CertificateInventory {
+    let mut inventory = CertificateInventory::default();
+    for target in targets {
+        match observe_target_certificate(&target) {
+            Ok(Some(observation)) => inventory.observed.push(observation),
+            Ok(None) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                log::warn!(target: "fluxheim::acme", "invalid installed certificate pair for {:?}; replacement required", target.vhost_name);
+            }
+            Err(error) => {
+                log::error!(target: "fluxheim::acme", "cannot inspect certificate for {:?}: {:?}", target.vhost_name, error.kind());
+                inventory.unreadable.push(AcmeRenewalFailure {
+                    vhost_name: target.vhost_name,
+                    issuer: target.issuer,
+                    domains: target.domains,
+                    error: format!("certificate observation failed: {:?}", error.kind()),
+                });
+            }
+        }
+    }
+    inventory
 }
 
 pub fn renewal_targets(config: &Config) -> Vec<AcmeRenewalTarget> {
@@ -52,6 +91,13 @@ pub fn managed_acme_targets(config: &Config) -> Vec<AcmeRenewalTarget> {
                     .collect()
             };
             AcmeRenewalTarget {
+                served_ca_bundle_file: config
+                    .tls
+                    .acme
+                    .issuers
+                    .iter()
+                    .find(|i| i.name == issuer)
+                    .and_then(|i| i.served_ca_bundle_file.clone()),
                 vhost_name: vhost.name.clone(),
                 issuer,
                 domains,

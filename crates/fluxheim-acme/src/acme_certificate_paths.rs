@@ -3,8 +3,6 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "linux")]
-use super::UNIX_O_NOFOLLOW;
 use super::{
     AcmeCertificatePaths, AcmeRenewalTarget, CertificateObservation, MAX_CERTIFICATE_CHAIN_BYTES,
     managed_certificate_segment,
@@ -28,13 +26,44 @@ pub fn managed_certificate_paths(storage: &Path, vhost_name: &str) -> AcmeCertif
 pub fn observe_target_certificate(
     target: &AcmeRenewalTarget,
 ) -> io::Result<Option<CertificateObservation>> {
-    load_validity(&target.certificate.cert_path).map(|validity| {
-        validity.map(|(not_before, not_after)| CertificateObservation {
-            vhost_name: target.vhost_name.clone(),
-            not_before,
-            not_after,
-        })
-    })
+    let paths = &target.certificate;
+    let _lock = match super::lock_managed_certificate_pair(&paths.cert_path, &paths.key_path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(chain) = read_bounded_certificate_file(&paths.cert_path)? else {
+        return Ok(None);
+    };
+    let mut file = match fluxheim_config::fs_trust::open_confidential_file(&paths.key_path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let length = usize::try_from(file.metadata()?.len())
+        .ok()
+        .filter(|&n| n <= super::MAX_PRIVATE_KEY_BYTES)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mut key = sanitization::SecretVec::from_fn(length + 1, |_| 0);
+    key.with_secret_mut(|bytes| -> io::Result<()> {
+        file.read_exact(&mut bytes[..length])?;
+        if file.read(&mut bytes[length..])? != 0 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        super::validate_issued_material(&chain, &bytes[..length], &target.domains)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+    })?;
+    drop(key);
+    let anchors = super::acme_trust::load_anchors(target.served_ca_bundle_file.as_deref())
+        .map_err(io::Error::other)?;
+    super::acme_trust::verify_chain(&chain, &target.domains, &anchors)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let (not_before, not_after) = validity_times(&chain)?;
+    Ok(Some(CertificateObservation {
+        vhost_name: target.vhost_name.clone(),
+        not_before,
+        not_after,
+    }))
 }
 
 pub fn load_certificate_not_after(path: &Path) -> io::Result<Option<SystemTime>> {
@@ -46,7 +75,11 @@ fn load_validity(path: &Path) -> io::Result<Option<(SystemTime, SystemTime)>> {
         return Ok(None);
     };
 
-    let validity = leaf_validity(&contents)?;
+    validity_times(&contents).map(Some)
+}
+
+fn validity_times(contents: &[u8]) -> io::Result<(SystemTime, SystemTime)> {
+    let validity = leaf_validity(contents)?;
     let start = validity.not_before.timestamp();
     let end = validity.not_after.timestamp();
     if start < 0 || end <= start {
@@ -61,7 +94,7 @@ fn load_validity(path: &Path) -> io::Result<Option<(SystemTime, SystemTime)>> {
             .checked_add(Duration::from_secs(seconds))
             .ok_or(io::ErrorKind::InvalidData)
     };
-    Ok(Some((timestamp(start as u64)?, timestamp(end as u64)?)))
+    Ok((timestamp(start as u64)?, timestamp(end as u64)?))
 }
 
 /// Inspect only the installed leaf's validity interval; never read the key or schedule renewal.
@@ -97,7 +130,7 @@ fn leaf_validity(contents: &[u8]) -> io::Result<x509_parser::certificate::Validi
 }
 
 pub(super) fn read_bounded_certificate_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let file = match open_regular_certificate_file(path) {
+    let file = match fluxheim_config::fs_trust::open_regular_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -129,27 +162,4 @@ fn read_bounded_open_file(file: std::fs::File) -> io::Result<Vec<u8>> {
         ));
     }
     Ok(contents)
-}
-
-#[cfg(target_os = "linux")]
-fn open_regular_certificate_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(UNIX_O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_regular_certificate_file(path: &Path) -> io::Result<std::fs::File> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-
-    std::fs::File::open(path)
 }

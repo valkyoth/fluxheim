@@ -210,9 +210,7 @@ fn write_pending_key(
     key_der: &SecretVec,
 ) -> Result<(), AcmeAccountStoreError> {
     ensure_safe_account_destination(pending_path)?;
-    let transaction =
-        unique_transaction_id().map_err(|error| account_store_io_error(directory, error))?;
-    let temporary = directory.join(format!(".credentials.bootstrap.{transaction}.tmp"));
+    let temporary = directory.join(".credentials.bootstrap.pending.tmp");
     let issuer_hash = Sha256::digest(issuer_directory.as_bytes());
     let mut record = SecretVec::from_fn(
         ACCOUNT_BOOTSTRAP_MAGIC.len() + ACCOUNT_BOOTSTRAP_ISSUER_HASH_BYTES + key_der.len(),
@@ -225,20 +223,9 @@ fn write_pending_key(
         record[hash_start..key_start].copy_from_slice(&issuer_hash);
         key_der.with_secret(|key| record[key_start..].copy_from_slice(key));
     });
-    let result = (|| {
-        record.with_secret(|record| {
-            write_account_credentials_file(&temporary, pending_path, record)
-        })?;
-        sync_account_directory(directory)
-    })();
-    #[cfg(not(windows))]
-    if result.is_err() && sanitize_and_remove_pending_key(directory, &temporary).is_err() {
-        log::error!(
-            target: "fluxheim::security",
-            "failed to sanitize pending ACME account-key temporary file"
-        );
-    }
-    result
+    record
+        .with_secret(|record| write_account_credentials_file(&temporary, pending_path, record))?;
+    sync_account_directory(directory)
 }
 
 fn read_pending_key(
@@ -317,43 +304,9 @@ fn sanitize_and_remove_pending_key(
     directory: &Path,
     path: &Path,
 ) -> Result<(), AcmeAccountStoreError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(account_store_io_error(path, error)),
-    };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() > MAX_ACCOUNT_BOOTSTRAP_BYTES
-    {
-        return Err(AcmeAccountStoreError::UnsafePath {
-            path: path.to_path_buf(),
-            message: "pending account key cannot be safely sanitized".to_owned(),
-        });
+    match crate::acme_secret_file::remove(path, MAX_ACCOUNT_BOOTSTRAP_BYTES, None) {
+        Ok(()) => sync_account_directory(directory),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(account_store_io_error(path, error)),
     }
-    #[cfg(windows)]
-    let mut file = fluxheim_config::fs_trust::open_confidential_file_for_removal(path, true)
-        .map_err(|error| account_store_io_error(path, error))?;
-    #[cfg(not(windows))]
-    let mut file = {
-        let mut options = fs::OpenOptions::new();
-        options.write(true);
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(super::UNIX_O_NOFOLLOW);
-        }
-        options
-            .open(path)
-            .map_err(|error| account_store_io_error(path, error))?
-    };
-    fs_ops::wipe_account_file(&mut file, MAX_ACCOUNT_BOOTSTRAP_BYTES)
-        .map_err(|error| account_store_io_error(path, error))?;
-    #[cfg(windows)]
-    fluxheim_windows_security::remove_open_regular_file(&file)
-        .map_err(|error| account_store_io_error(path, error))?;
-    drop(file);
-    #[cfg(not(windows))]
-    fs::remove_file(path).map_err(|error| account_store_io_error(path, error))?;
-    sync_account_directory(directory)
 }

@@ -436,7 +436,10 @@ fn revoked_certificate_quarantine_removes_the_active_pair() {
     assert!(!paths.cert_path.exists());
     assert!(!paths.key_path.exists());
     assert_eq!(std::fs::read(certificate).unwrap(), test_certificate_pem());
-    assert_eq!(std::fs::read(private_key).unwrap(), test_private_key_pem());
+    assert_eq!(
+        std::fs::read(private_key.unwrap()).unwrap(),
+        test_private_key_pem()
+    );
 }
 
 #[cfg(unix)]

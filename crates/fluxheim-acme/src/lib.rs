@@ -27,6 +27,7 @@ const UNIX_O_NOFOLLOW: i32 = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AcmeRenewalTarget {
+    pub served_ca_bundle_file: Option<PathBuf>,
     pub vhost_name: String,
     pub issuer: String,
     pub domains: Vec<String>,
@@ -49,7 +50,8 @@ pub struct AcmeAccountCredentialsPath {
 pub struct AcmeRevocationOutcome {
     pub certificate: AcmeCertificatePaths,
     pub quarantined_certificate: PathBuf,
-    pub quarantined_private_key: PathBuf,
+    /// Absent when a confirmed compromise required durable removal.
+    pub quarantined_private_key: Option<PathBuf>,
     pub replacement_required: bool,
 }
 
@@ -63,6 +65,7 @@ pub struct CertificateObservation {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AcmeRenewalItem {
     pub target: AcmeRenewalTarget,
+    pub not_before: Option<SystemTime>,
     pub not_after: Option<SystemTime>,
     pub routine_at: SystemTime,
     pub emergency_at: SystemTime,
@@ -239,6 +242,7 @@ mod acme_names;
 mod acme_pem;
 #[path = "acme_queue.rs"]
 mod acme_queue;
+mod acme_secret_file;
 #[cfg(feature = "acme-client")]
 mod acme_storage_async;
 #[path = "acme_targets.rs"]
@@ -342,7 +346,9 @@ use acme_pem::validate_issued_material;
 pub use acme_queue::{
     next_retry_at, plan_renewal_queue, renewal_held, toml_offset_datetime_to_system_time,
 };
-pub use acme_targets::{managed_acme_targets, observe_configured_certificates, renewal_targets};
+pub use acme_targets::{
+    CertificateInventory, managed_acme_targets, observe_configured_certificates, renewal_targets,
+};
 #[cfg(all(test, feature = "acme-client"))]
 use acme_tls_alpn::tls_alpn_01_certificate;
 pub use acme_transaction::{AcmeCertificateReadLock, lock_managed_certificate_pair};
@@ -379,6 +385,8 @@ pub fn execute_renewal<Client: AcmeIssuerClient>(
         })?;
     preflight_served_trust(issuer.served_ca_bundle_file.as_deref())
         .map_err(AcmeRenewalError::TrustPreflight)?;
+    acme_certificate_install::preflight_storage(storage, &item.target.vhost_name)
+        .map_err(AcmeRenewalError::CertificateInstall)?;
     let eab = load_external_account_binding(config, &item.target.issuer)
         .map_err(AcmeRenewalError::ExternalAccountBinding)?;
     let request = AcmeIssueRequest {

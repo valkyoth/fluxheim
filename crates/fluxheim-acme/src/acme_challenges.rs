@@ -1,29 +1,6 @@
 use super::*;
 use fluxheim_config::normalize_host;
 
-#[cfg(target_os = "linux")]
-fn open_regular_http_01_challenge_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(UNIX_O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_regular_http_01_challenge_file(path: &Path) -> io::Result<std::fs::File> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "ACME HTTP-01 challenge file is not a regular file",
-        ));
-    }
-
-    std::fs::File::open(path)
-}
-
 pub struct AcmeHttp01ChallengeStore {
     pub(super) root: PathBuf,
 }
@@ -107,7 +84,7 @@ impl AcmeHttp01ChallengeStore {
 
         let file = match fluxheim_config::acme_publication::open_live_file(&self.root, token)? {
             Some(file) => file,
-            None => match open_regular_http_01_challenge_file(&path) {
+            None => match fluxheim_config::fs_trust::open_regular_file(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error),
@@ -156,7 +133,7 @@ impl AcmeHttp01ChallengeStore {
             _ => return Ok(false),
         }
 
-        let file = match open_regular_http_01_challenge_file(&path) {
+        let file = match fluxheim_config::fs_trust::open_regular_file(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -185,7 +162,12 @@ impl AcmeHttp01ChallengeStore {
             Ok(())
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            fluxheim_config::fs_trust::create_private_directory_all(&self.root)?;
+            fluxheim_config::fs_trust::harden_private_directory(&self.root)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             reject_existing_symlink_in_path(&self.root)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;

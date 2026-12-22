@@ -61,6 +61,12 @@ pub fn prepare_directory(storage: &Path) -> io::Result<()> {
 }
 
 impl Broker {
+    pub fn is_alive(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
     pub fn bind(storage: &Path, publish: Arc<Publish>) -> io::Result<Self> {
         let dir = storage.join(".alpn");
         prepare_directory(storage)?;
@@ -92,7 +98,14 @@ impl Broker {
                             sessions.push(Session::new(stream));
                         }
                     }
-                    sessions.retain_mut(|s| s.step(&*publish).unwrap_or(false));
+                    sessions.retain_mut(|s| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.step(&*publish)))
+                            .unwrap_or_else(|_| {
+                                log::error!("ACME ALPN publication callback failed");
+                                Ok(false)
+                            })
+                            .unwrap_or(false)
+                    });
                     thread::park_timeout(TICK);
                 }
                 drop(sessions);
@@ -316,6 +329,9 @@ mod tests {
         let active = Arc::new(AtomicBool::new(false));
         let observed = active.clone();
         let publish: Arc<Publish> = Arc::new(move |name, digest| {
+            if name == "panic.example" {
+                panic!("test publication callback panic");
+            }
             if name != "site.example"
                 || digest != &[42; 32]
                 || observed.swap(true, Ordering::AcqRel)
@@ -346,9 +362,17 @@ mod tests {
         let root = socket_test_root(root);
         for _ in 0..2 {
             let broker = Broker::bind(&root, publish.clone()).unwrap();
+            assert!(broker.is_alive());
             assert!(Broker::bind(&root, publish.clone()).is_err());
             rt.block_on(probe(&root)).unwrap();
             rt.block_on(async {
+                assert!(
+                    Publication::open(&root, Some(("panic.example", &[42; 32])))
+                        .await
+                        .is_err()
+                );
+                assert!(broker.is_alive());
+                probe(&root).await.unwrap();
                 assert!(
                     Publication::open(&root, Some(("other.example", &[42; 32])))
                         .await

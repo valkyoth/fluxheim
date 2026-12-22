@@ -94,8 +94,8 @@ impl<'a> BackgroundRenewals<'a> {
         let started = Instant::now();
         self.next_check = Duration::from_secs(config.tls.acme.renewal.check_interval_secs);
         let observed = acme_storage_async::observe(config).await?;
-        let mut queue = plan_renewal_queue(config, &observed, now);
-        self.schedule(now, &observed, &queue);
+        let mut queue = observed.plan(config, now);
+        self.schedule(now, &observed.observed, &queue);
         let start = clock();
         let pause = Duration::from_secs(config.tls.acme.renewal.retry_max_secs);
         self.issuer_pauses
@@ -119,14 +119,15 @@ impl<'a> BackgroundRenewals<'a> {
                 })
         });
         self.prioritize_deferred(&mut queue);
-        let run = acme_ari::execute_due_queue_reporting(config, &queue, now, |item, completion| {
-            self.record(item, completion, clock());
-        })
-        .await?;
+        let mut run =
+            acme_ari::execute_due_queue_reporting(config, &queue, now, |item, completion| {
+                self.record(item, completion, clock());
+            })
+            .await?;
         if !run.renewed.is_empty() {
             // A newly installed certificate may have a much shorter lifetime.
             match acme_storage_async::observe(config).await {
-                Ok(fresh) => self.schedule(now, &fresh, &plan_renewal_queue(config, &fresh, now)),
+                Ok(fresh) => self.schedule(now, &fresh.observed, &fresh.plan(config, now)),
                 Err(_) => self.next_check = Duration::from_secs(1),
             }
         }
@@ -137,7 +138,7 @@ impl<'a> BackgroundRenewals<'a> {
                 .next_check
                 .min(pause.saturating_sub(end.saturating_duration_since(*finished)));
         }
-        for item in plan_renewal_queue(config, &observed, now) {
+        for item in observed.plan(config, now) {
             if !self.issuer_pauses.contains_key(&item.target.issuer)
                 && let Some(failure) = self.failures.get(&item.target.vhost_name)
             {
@@ -151,6 +152,7 @@ impl<'a> BackgroundRenewals<'a> {
                 }
             }
         }
+        run.failed.extend(observed.unreadable);
         Ok(run)
     }
 

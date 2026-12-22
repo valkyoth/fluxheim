@@ -384,6 +384,13 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
                     &config, "example", id,
                 ))
                 .unwrap();
+            assert!(outcome.quarantined_private_key.is_none());
+            assert!(
+                !paths
+                    .key_path
+                    .with_file_name(format!(".revoked-{id}-privkey.pem"))
+                    .exists()
+            );
             assert_eq!(
                 std::fs::read(outcome.quarantined_certificate).unwrap(),
                 test_certificate_pem()
@@ -431,10 +438,14 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             std::fs::read(result.quarantined_certificate).unwrap(),
             test_certificate_pem()
         );
-        assert_eq!(
-            std::fs::read(result.quarantined_private_key).unwrap(),
-            test_private_key_pem()
-        );
+        if matches!(outcome, Outcome::Revoked) {
+            assert!(result.quarantined_private_key.is_none());
+        } else {
+            assert_eq!(
+                std::fs::read(result.quarantined_private_key.unwrap()).unwrap(),
+                test_private_key_pem()
+            );
+        }
         recover_managed_certificate_transaction(&storage, "example").unwrap();
         assert!(!paths.cert_path.exists() && !paths.key_path.exists());
         assert!(active.is_file());

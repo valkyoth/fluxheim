@@ -72,14 +72,38 @@ fn observes_configured_managed_certificates() {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-observe-configured");
     let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
     config.tls.acme.storage = Some(storage.clone());
-    let paths = managed_certificate_paths(&storage, "example");
-    std::fs::create_dir_all(paths.cert_path.parent().unwrap()).unwrap();
-    std::fs::write(&paths.cert_path, valid_leaf_certificate_pem()).unwrap();
+    install_observed_pair(&mut config);
 
     let observations = observe_configured_certificates(&config);
 
-    assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].vhost_name, "example");
+    assert_eq!(observations.observed.len(), 1);
+    assert_eq!(observations.observed[0].vhost_name, "example");
+}
+
+#[test]
+fn unreadable_certificate_does_not_trigger_emergency_renewal() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-unreadable-pair");
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(storage);
+    let paths = install_observed_pair(&mut config);
+    std::fs::remove_file(&paths.key_path).unwrap();
+    std::fs::create_dir(&paths.key_path).unwrap();
+
+    let observations = observe_configured_certificates(&config);
+    assert!(observations.observed.is_empty());
+    assert_eq!(observations.unreadable.len(), 1);
+    assert_eq!(observations.unreadable[0].vhost_name, "example");
+    assert!(
+        observations
+            .plan(&config, std::time::SystemTime::now())
+            .is_empty()
+    );
+
+    std::fs::remove_dir(&paths.key_path).unwrap();
+    let missing = observe_configured_certificates(&config);
+    assert!(missing.unreadable.is_empty());
+    assert!(missing.observed.is_empty());
+    assert_eq!(missing.plan(&config, std::time::SystemTime::now()).len(), 1);
 }
 
 #[test]
@@ -103,11 +127,7 @@ fn selected_renewal_skips_not_due_target_without_network() {
     let mut config =
         acme_config_with_vhosts(vec![managed_vhost("example"), managed_vhost("other")]);
     config.tls.acme.storage = Some(storage.clone());
-    for vhost in ["example", "other"] {
-        let paths = managed_certificate_paths(&storage, vhost);
-        std::fs::create_dir_all(paths.cert_path.parent().unwrap()).unwrap();
-        std::fs::write(&paths.cert_path, valid_leaf_certificate_pem()).unwrap();
-    }
+    install_observed_pair(&mut config);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

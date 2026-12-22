@@ -38,13 +38,18 @@ pub async fn execute_instant_acme_renewal(
             issuer: item.target.issuer.clone(),
         })?;
     let bundle = issuer.served_ca_bundle_file.clone();
-    tokio::task::spawn_blocking(move || preflight_served_trust(bundle.as_deref()))
-        .await
-        .map_err(|_| AcmeRenewalError::Client {
-            issuer: issuer.name.clone(),
-            message: "served-certificate trust check worker failed".into(),
-        })?
-        .map_err(AcmeRenewalError::TrustPreflight)?;
+    let root = storage.to_owned();
+    let vhost = item.target.vhost_name.clone();
+    tokio::task::spawn_blocking(move || {
+        preflight_served_trust(bundle.as_deref()).map_err(AcmeRenewalError::TrustPreflight)?;
+        acme_certificate_install::preflight_storage(&root, &vhost)
+            .map_err(AcmeRenewalError::CertificateInstall)
+    })
+    .await
+    .map_err(|_| AcmeRenewalError::Client {
+        issuer: issuer.name.clone(),
+        message: "ACME preflight worker failed".into(),
+    })??;
     renew_with_preparation(
         storage,
         &item.target,
@@ -272,8 +277,10 @@ pub async fn renew_due_instant_acme_targets(
     now: SystemTime,
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
     let observations = acme_storage_async::observe(config).await?;
-    let queue = plan_renewal_queue(config, &observations, now);
-    execute_due_instant_acme_queue(config, &queue, now).await
+    let queue = observations.plan(config, now);
+    let mut run = execute_due_instant_acme_queue(config, &queue, now).await?;
+    run.failed.extend(observations.unreadable);
+    Ok(run)
 }
 
 async fn execute_due_instant_acme_queue(
@@ -291,17 +298,24 @@ pub async fn renew_selected_instant_acme_targets(
     vhost_name: &str,
     force_renew: bool,
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
-    let mut queue = if force_renew {
-        plan_renewal_queue(config, &[], now)
+    let observations = if force_renew {
+        CertificateInventory::default()
     } else {
-        let observations = acme_storage_async::observe(config).await?;
-        plan_renewal_queue(config, &observations, now)
+        acme_storage_async::observe(config).await?
     };
+    let mut queue = observations.plan(config, now);
     queue.retain(|item| item.target.vhost_name == vhost_name);
     if force_renew {
         execute_instant_acme_queue(config, &queue).await
     } else {
-        execute_due_instant_acme_queue(config, &queue, now).await
+        let mut run = execute_due_instant_acme_queue(config, &queue, now).await?;
+        run.failed.extend(
+            observations
+                .unreadable
+                .into_iter()
+                .filter(|f| f.vhost_name == vhost_name),
+        );
+        Ok(run)
     }
 }
 

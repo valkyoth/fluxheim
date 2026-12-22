@@ -226,8 +226,14 @@ does not query the CA, repeat revocation or reload the listener. If the outcome
 is unknown, leave the journal intact. Verify the replacement on the listener
 before resuming traffic.
 
-After confirming revocation and meeting incident retention requirements, remove
-only that retired key with:
+For `key-compromise`, confirmation sanitizes and removes the retired private
+key before acknowledging completion. If that local cleanup fails, the
+transaction remains pending for recovery. Filesystem snapshots, backups and
+copy-on-write storage may retain earlier physical copies; rotate and protect
+those separately.
+
+For other revocation reasons, after confirming revocation and meeting incident
+retention requirements, remove only that retired key with:
 
 ```bash
 fluxheim-acme --config /etc/fluxheim/fluxheim.toml purge-revoked-key --vhost site.example.test --transaction "$TX" --confirm

@@ -26,12 +26,10 @@ use fs_ops::{
     write_account_credentials_file,
 };
 
-#[cfg(all(target_os = "linux", feature = "acme-client"))]
-use super::UNIX_O_NOFOLLOW;
 use super::{
     AcmeAccountCredentialsPath, AcmeAccountStoreError, AcmeMutationLock,
     MAX_ACCOUNT_CREDENTIALS_BYTES, managed_certificate_segment, reject_pending_account_bootstrap,
-    reject_pending_account_deactivation, reject_pending_account_mutation, unique_transaction_id,
+    reject_pending_account_deactivation, reject_pending_account_mutation,
 };
 
 const ACME_ACCOUNT_DIR: &str = "accounts";
@@ -131,6 +129,7 @@ fn load_account_credentials_locked(
     directory: &Path,
     allow_bootstrap_recovery: bool,
 ) -> Result<Option<instant_acme::AccountCredentials>, AcmeAccountStoreError> {
+    reconcile_temporary_files(directory)?;
     reject_pending_account_deactivation(directory)?;
     if !allow_bootstrap_recovery {
         reject_pending_account_bootstrap(directory)?;
@@ -237,6 +236,7 @@ pub(crate) fn try_begin_account_deactivation(
     else {
         return Ok(AccountStoreAttempt::Contended);
     };
+    reconcile_temporary_files(&directory)?;
     reject_pending_account_bootstrap(&directory)?;
     let pending = directory.join(super::acme_account_state::ACCOUNT_DEACTIVATION_PENDING_FILE);
     let source = if resume_pending {
@@ -314,7 +314,7 @@ impl AccountDeactivationTransaction {
     }
 
     pub(crate) fn complete(self) -> Result<(), AcmeAccountStoreError> {
-        fs::remove_file(&self.pending)
+        crate::acme_secret_file::remove(&self.pending, MAX_ACCOUNT_CREDENTIALS_BYTES, None)
             .map_err(|error| account_store_io_error(&self.pending, error))?;
         sync_account_directory(&self.directory)
     }
@@ -354,35 +354,31 @@ pub(crate) fn store_account_credentials_locked(
 ) -> Result<AcmeAccountCredentialsPath, AcmeAccountStoreError> {
     ensure_safe_account_destination(&credentials_path.path)?;
 
-    let contents = SecretVec::from_vec(serde_json::to_vec(credentials).map_err(|error| {
-        AcmeAccountStoreError::Serialize {
-            message: error.to_string(),
-        }
-    })?);
-    if contents.len() as u64 > MAX_ACCOUNT_CREDENTIALS_BYTES {
-        return Err(AcmeAccountStoreError::Oversized {
-            path: credentials_path.path.clone(),
-            max_bytes: MAX_ACCOUNT_CREDENTIALS_BYTES,
-        });
-    }
-
-    let transaction =
-        unique_transaction_id().map_err(|error| account_store_io_error(directory, error))?;
-    let tmp_path = directory.join(format!(".credentials.{transaction}.tmp"));
-    let result = (|| {
-        contents.with_secret(|contents| {
-            write_account_credentials_file(&tmp_path, &credentials_path.path, contents)
+    reconcile_temporary_files(directory)?;
+    // Serialize directly into the protected allocation without growing a Vec.
+    let mut buffer = SecretVec::from_fn(MAX_ACCOUNT_CREDENTIALS_BYTES as usize, |_| 0);
+    let used = buffer
+        .with_secret_mut(|bytes| {
+            let mut writer = io::Cursor::new(bytes);
+            serde_json::to_writer(&mut writer, credentials).map(|()| writer.position() as usize)
+        })
+        .map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::WriteZero) {
+                AcmeAccountStoreError::Oversized {
+                    path: credentials_path.path.clone(),
+                    max_bytes: MAX_ACCOUNT_CREDENTIALS_BYTES,
+                }
+            } else {
+                AcmeAccountStoreError::Serialize {
+                    message: error.to_string(),
+                }
+            }
         })?;
-        sync_account_directory(directory)?;
-        Ok(())
-    })();
-
-    #[cfg(not(windows))]
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-
-    result?;
+    let tmp_path = directory.join(".credentials.pending.tmp");
+    buffer.with_secret(|bytes| {
+        write_account_credentials_file(&tmp_path, &credentials_path.path, &bytes[..used])
+    })?;
+    sync_account_directory(directory)?;
     Ok(credentials_path.clone())
 }
 
@@ -410,7 +406,12 @@ pub fn remove_account_credentials(
         .map_err(|error| account_store_io_error(&directory.join(".fluxheim-acme.lock"), error))?;
     reject_pending_account_mutation(directory)?;
     ensure_safe_account_destination(&credentials_path.path)?;
-    match fs::remove_file(&credentials_path.path) {
+    reconcile_temporary_files(directory)?;
+    match crate::acme_secret_file::remove(
+        &credentials_path.path,
+        MAX_ACCOUNT_CREDENTIALS_BYTES,
+        None,
+    ) {
         Ok(()) => {
             sync_account_directory(directory)?;
             Ok(true)
@@ -477,5 +478,66 @@ pub(crate) fn ensure_safe_account_destination(path: &Path) -> Result<(), AcmeAcc
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(account_store_io_error(path, error)),
+    }
+}
+
+// Only files reserved by the old randomized writer or the current locked
+// writer can be retired. Never touch lifecycle journals or active credentials.
+fn reconcile_temporary_files(directory: &Path) -> Result<(), AcmeAccountStoreError> {
+    let mut removed = false;
+    let entries = fs::read_dir(directory).map_err(|e| account_store_io_error(directory, e))?;
+    for (index, entry) in entries.enumerate() {
+        if index >= 1024 {
+            return Err(account_store_io_error(
+                directory,
+                io::ErrorKind::InvalidData.into(),
+            ));
+        }
+        let entry = entry.map_err(|e| account_store_io_error(directory, e))?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".credentials."))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        let id = id.strip_prefix("bootstrap.").unwrap_or(id);
+        if id != "pending" && !(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            continue;
+        }
+        let path = entry.path();
+        crate::acme_secret_file::remove(&path, MAX_ACCOUNT_CREDENTIALS_BYTES, None)
+            .map_err(|e| account_store_io_error(&path, e))?;
+        removed = true;
+    }
+    if removed {
+        sync_account_directory(directory)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod temporary_file_tests {
+    use super::*;
+
+    #[test]
+    fn removes_reserved_credential_leftovers_without_touching_other_files() {
+        let directory = fluxheim_common::test_support::unique_temp_path("acme-account-leftovers");
+        fs::create_dir(&directory).unwrap();
+        let old = directory.join(".credentials.0123456789abcdef0123456789abcdef.tmp");
+        let pending = directory.join(".credentials.pending.tmp");
+        let unrelated = directory.join(".credentials.other.tmp");
+        for path in [&old, &pending, &unrelated] {
+            fs::write(path, b"fixture secret").unwrap();
+        }
+        let witness = fs::File::open(&old).unwrap();
+
+        reconcile_temporary_files(&directory).unwrap();
+
+        assert!(!old.exists());
+        assert!(!pending.exists());
+        assert_eq!(witness.metadata().unwrap().len(), 0);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"fixture secret");
     }
 }

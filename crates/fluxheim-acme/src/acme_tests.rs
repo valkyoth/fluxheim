@@ -152,6 +152,28 @@ fn test_certificate_pem() -> &'static [u8] {
     test_issued_material().0.as_bytes()
 }
 
+fn install_observed_pair(config: &mut Config) -> crate::AcmeCertificatePaths {
+    let root = config.tls.acme.storage.as_deref().unwrap();
+    let roots = test_roots(test_certificate_pem());
+    config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap()
+        .served_ca_bundle_file = Some(roots.clone());
+    crate::install_managed_certificate_with_roots(
+        root,
+        "example",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &["example.test".into()],
+        Some(&roots),
+    )
+    .unwrap()
+}
+
 fn valid_leaf_certificate_pem() -> &'static [u8] {
     include_bytes!("../../../tests/fixtures/tls/localhost-cert.pem")
 }

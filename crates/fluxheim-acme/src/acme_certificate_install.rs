@@ -97,6 +97,21 @@ pub fn recover_managed_certificate_transaction(
     storage: &Path,
     vhost_name: &str,
 ) -> Result<(), AcmeCertificateInstallError> {
+    recover_storage(storage, vhost_name, false)
+}
+
+pub(super) fn preflight_storage(
+    storage: &Path,
+    vhost_name: &str,
+) -> Result<(), AcmeCertificateInstallError> {
+    recover_storage(storage, vhost_name, true)
+}
+
+fn recover_storage(
+    storage: &Path,
+    vhost_name: &str,
+    check_write: bool,
+) -> Result<(), AcmeCertificateInstallError> {
     let paths = managed_certificate_paths(storage, vhost_name);
     let ownership = managed_certificate_ownership(storage)?;
     let directory = certificate_directory(&paths)?;
@@ -115,7 +130,32 @@ pub fn recover_managed_certificate_transaction(
         &paths,
         ownership.file_owner(),
         directory_fd,
-    )
+    )?;
+    if check_write {
+        for path in [&paths.cert_path, &paths.key_path] {
+            ensure_safe_destination(path)?;
+        }
+        for name in [".fullchain.pem.previous", ".privkey.pem.previous"] {
+            backup::ensure_backup_slot_is_empty(&directory, &directory.join(name), directory_fd)?;
+        }
+        // Check for a full or read-only filesystem even for TLS-ALPN. This
+        // is not a reservation: installation rechecks under its own lock.
+        let probe = directory.join(".install.preflight");
+        cleanup_backup(&directory, &probe, directory_fd)?;
+        let write = write_new_file(
+            &directory,
+            &probe,
+            b"1",
+            0o600,
+            ownership.file_owner(),
+            directory_fd,
+        )
+        .map(drop);
+        cleanup_backup(&directory, &probe, directory_fd)?;
+        fs_ops::sync_directory(&directory, directory_fd)?;
+        write?;
+    }
+    Ok(())
 }
 
 pub(super) fn install_certificate_files(

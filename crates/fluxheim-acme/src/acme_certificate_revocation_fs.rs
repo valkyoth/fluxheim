@@ -102,7 +102,10 @@ pub(super) fn read_bounded_regular_file(
         let fd = rustix::fs::openat(
             directory_fd,
             name,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
         )
         .map_err(|error| AcmeCertificateInstallError::Io {

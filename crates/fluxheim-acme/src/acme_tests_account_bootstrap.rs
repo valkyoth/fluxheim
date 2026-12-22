@@ -228,12 +228,13 @@ fn account_bootstrap_sanitizes_pending_key_before_unlink() {
         .parent()
         .unwrap()
         .join(ACCOUNT_BOOTSTRAP_PENDING_FILE);
-    let retained_link = storage.join("pending-key-sanitization-witness");
-    std::fs::hard_link(&pending_path, &retained_link).unwrap();
+    let witness = std::fs::File::open(&pending_path).unwrap();
+    assert!(witness.metadata().unwrap().len() > 0);
 
     pending.promote(&credentials).unwrap();
 
-    assert_eq!(std::fs::metadata(retained_link).unwrap().len(), 0);
+    assert_eq!(witness.metadata().unwrap().len(), 0);
+    assert!(!pending_path.exists());
 }
 
 #[cfg(feature = "acme-client")]

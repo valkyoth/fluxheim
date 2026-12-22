@@ -62,6 +62,7 @@ pub fn plan_renewal_queue(
 
             AcmeRenewalItem {
                 target,
+                not_before: observed.map(|o| o.not_before),
                 not_after,
                 routine_at: certificate_due_at,
                 emergency_at: emergency,

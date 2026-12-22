@@ -24,7 +24,7 @@ fn roots(path: Option<&Path>) -> Result<Vec<CertificateDer<'static>>, Error> {
         .map_err(|_| INVALID)
 }
 
-fn load_anchors(
+pub(super) fn load_anchors(
     bundle: Option<&Path>,
 ) -> Result<Vec<rustls_pki_types::TrustAnchor<'static>>, Error> {
     let roots = roots(bundle)?;
@@ -49,6 +49,14 @@ pub fn preflight_served_trust(bundle: Option<&Path>) -> Result<(), Error> {
 
 pub(super) fn verify(chain: &[u8], domains: &[String], bundle: Option<&Path>) -> Result<(), Error> {
     let anchors = load_anchors(bundle)?;
+    verify_chain(chain, domains, &anchors)
+}
+
+pub(super) fn verify_chain(
+    chain: &[u8],
+    domains: &[String],
+    anchors: &[rustls_pki_types::TrustAnchor<'_>],
+) -> Result<(), Error> {
     let chain = CertificateDer::pem_slice_iter(chain)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| UNTRUSTED)?;
@@ -56,7 +64,7 @@ pub(super) fn verify(chain: &[u8], domains: &[String], bundle: Option<&Path>) ->
     let leaf = webpki::EndEntityCert::try_from(leaf).map_err(|_| UNTRUSTED)?;
     leaf.verify_for_usage(
         webpki::ALL_VERIFICATION_ALGS,
-        &anchors,
+        anchors,
         intermediates,
         UnixTime::now(),
         webpki::KeyUsage::server_auth(),

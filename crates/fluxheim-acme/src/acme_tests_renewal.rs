@@ -104,6 +104,25 @@ fn invalid_served_roots_stop_renewal_before_order_creation() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn unrecoverable_install_journal_stops_renewal_before_order_creation() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-journal-preflight");
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(storage.clone());
+    let item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
+    crate::acme_certificate_install::preflight_storage(&storage, "example").unwrap();
+    let directory = item.target.certificate.cert_path.parent().unwrap();
+    let journal = directory.join(".install.transaction");
+    std::fs::write(&journal, b"invalid transaction").unwrap();
+    let mut client = FakeAcmeIssuerClient::new();
+    assert!(matches!(
+        execute_renewal(&config, &item, &mut client),
+        Err(AcmeRenewalError::CertificateInstall(_))
+    ));
+    assert_eq!((client.prepare_calls, client.finalize_calls), (0, 0));
+}
+
 #[test]
 fn execute_renewal_publishes_finalizes_installs_and_cleans_http_01() {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-execute-renewal");

@@ -2,9 +2,7 @@ use super::*;
 use acme_order::Order;
 use tokio::task::spawn_blocking;
 
-pub(super) async fn observe(
-    config: &Config,
-) -> Result<Vec<CertificateObservation>, AcmeRenewalError> {
+pub(super) async fn observe(config: &Config) -> Result<CertificateInventory, AcmeRenewalError> {
     let targets = renewal_targets(config);
     spawn_blocking(move || acme_targets::observe_targets(targets))
         .await

@@ -85,34 +85,17 @@ pub(super) fn write_account_credentials_file(
             #[cfg(not(windows))]
             fs::rename(path, destination)
         });
-    #[cfg(windows)]
     if result.is_err() {
-        let wiped = wipe_account_file(&mut file, contents.len() as u64);
+        let wiped = crate::acme_secret_file::wipe(&mut file, contents.len() as u64);
+        #[cfg(not(windows))]
+        let removed = fs::remove_file(path);
+        #[cfg(windows)]
         let removed = fluxheim_windows_security::remove_open_regular_file(&file);
         if wiped.is_err() || removed.is_err() {
             log::warn!("failed to clean up ACME credential temporary file");
         }
     }
     result.map_err(|error| account_store_io_error(destination, error))
-}
-
-#[cfg(any(windows, feature = "acme-client"))]
-pub(super) fn wipe_account_file(file: &mut fs::File, limit: u64) -> io::Result<()> {
-    use std::io::Seek as _;
-    let mut remaining = file.metadata()?.len();
-    if remaining > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    file.rewind()?;
-    let zeros = [0_u8; 512];
-    while remaining != 0 {
-        let length = remaining.min(zeros.len() as u64) as usize;
-        file.write_all(&zeros[..length])?;
-        remaining -= length as u64;
-    }
-    file.sync_all()?;
-    file.set_len(0)?;
-    file.sync_all()
 }
 
 pub(super) fn sync_account_directory(path: &Path) -> Result<(), AcmeAccountStoreError> {

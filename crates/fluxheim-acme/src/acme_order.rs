@@ -75,7 +75,10 @@ impl Order {
                 .name("acme-cleanup".into())
                 .spawn(move || {
                     for job in rx {
-                        if job.clean().is_err() {
+                        if !matches!(
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.clean())),
+                            Ok(Ok(()))
+                        ) {
                             log::error!(
                                 "ACME challenge cleanup incomplete; retained for reconciliation"
                             );

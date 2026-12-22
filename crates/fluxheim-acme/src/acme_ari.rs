@@ -181,7 +181,9 @@ async fn allows_renewal_now(config: &Config, item: &AcmeRenewalItem, now: System
     };
     let start = info.suggested_window.start.unix_timestamp();
     let end = info.suggested_window.end.unix_timestamp();
-    let Some(scheduled) = safe_ari_schedule(item.not_after, leaf.as_ref(), start, end) else {
+    let Some(scheduled) =
+        safe_ari_schedule(item.not_before, item.not_after, leaf.as_ref(), start, end)
+    else {
         log::warn!(
             target: "fluxheim::security",
             "issuer {} returned an ACME ARI window outside certificate validity for vhost {}",
@@ -195,13 +197,15 @@ async fn allows_renewal_now(config: &Config, item: &AcmeRenewalItem, now: System
 }
 
 fn safe_ari_schedule(
+    not_before: Option<SystemTime>,
     not_after: Option<SystemTime>,
     certificate_der: &[u8],
     start: i64,
     end: i64,
 ) -> Option<u64> {
+    let not_before = not_before?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let not_after = not_after?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    if start < 0 || end <= start || end as u64 > not_after {
+    if start < 0 || end <= start || (start as u64) < not_before || end as u64 > not_after {
         return None;
     }
     Some(deterministic_renewal_time(certificate_der, start, end) as u64)
@@ -379,11 +383,21 @@ mod tests {
     #[test]
     fn ari_window_must_end_within_certificate_validity() {
         let not_after = UNIX_EPOCH + Duration::from_secs(30_000);
+        let not_before = Some(UNIX_EPOCH + Duration::from_secs(29_000));
+        for (start, end) in [(0, 100), (28_000, 29_000), (28_999, 29_500)] {
+            assert!(
+                safe_ari_schedule(not_before, Some(not_after), b"certificate", start, end)
+                    .is_none()
+            );
+        }
         assert_eq!(
-            safe_ari_schedule(Some(not_after), b"certificate", 29_000, 30_001),
+            safe_ari_schedule(not_before, Some(not_after), b"certificate", 29_000, 30_001),
             None
         );
-        assert!(safe_ari_schedule(Some(not_after), b"certificate", 29_000, 30_000).is_some());
+        assert!(
+            safe_ari_schedule(not_before, Some(not_after), b"certificate", 29_000, 30_000)
+                .is_some()
+        );
     }
 
     #[test]

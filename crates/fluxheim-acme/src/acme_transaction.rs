@@ -7,8 +7,10 @@ const ACME_MUTATION_LOCK_FILE: &str = ".fluxheim-acme.lock";
 #[cfg(unix)]
 fn open_mutation_lock(directory: &Path) -> io::Result<rustix::fd::OwnedFd> {
     let directory = crate::acme_directory::open_directory_no_symlinks(directory)?;
-    let flags =
-        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC;
+    let flags = rustix::fs::OFlags::RDWR
+        | rustix::fs::OFlags::NONBLOCK
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::CLOEXEC;
     // Separate creation from opening an existing lock: concurrent O_CREAT
     // opens can return ENOENT on macOS even though the parent remains pinned.
     match rustix::fs::openat(
@@ -81,9 +83,19 @@ fn wait_for_lock<T>(
 fn open_lock_file(directory: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
-        open_mutation_lock(directory).map(File::from)
+        let file = File::from(open_mutation_lock(directory)?);
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(file)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        fluxheim_config::fs_trust::open_or_create_confidential_file(
+            &directory.join(ACME_MUTATION_LOCK_FILE),
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::OpenOptions::new()
             .read(true)

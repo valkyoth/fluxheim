@@ -178,7 +178,9 @@ def fixtures(root):
     (control / "unsupported-alpn.toml").write_text(configuration(renewal=False).replace(
         "[tls.acme]\n", '[tls.acme]\nchallenge = "tls-alpn-01"\n'))
     (control / "off.toml").write_text(configuration(off=True))
-    (control / "elective.toml").write_text(configuration(issuer="elective", elective=True))
+    # The backdated routine leaf was signed by the local fixture CA, not Pebble.
+    (control / "elective.toml").write_text(configuration(issuer="elective", elective=True).replace(
+        '/fh-control/served.pem', '/fh-control/ca.pem'))
     (control / "server.toml").write_text(configuration(renewal=False, held=True))
     (control / "served.toml").write_text(configuration(renewal=False, issuer="pebble-background", released=True))
     (control / "backoff.toml").write_text(backoff_configuration(configuration))

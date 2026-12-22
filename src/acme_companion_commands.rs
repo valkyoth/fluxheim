@@ -467,7 +467,14 @@ pub(super) fn print_status(
 
     let now = std::time::SystemTime::now();
     let observations = fluxheim_acme::observe_configured_certificates(&config);
-    let queue = fluxheim_acme::plan_renewal_queue(&config, &observations, now);
+    let queue = observations.plan(&config, now);
+    if let Some(failure) = observations
+        .unreadable
+        .iter()
+        .find(|f| vhost.is_none_or(|name| f.vhost_name == name))
+    {
+        return Err(format!("ACME status: {:?}: {}", failure.vhost_name, failure.error).into());
+    }
     let items: Vec<_> = queue
         .into_iter()
         .filter(|item| vhost.is_none_or(|name| item.target.vhost_name == name))

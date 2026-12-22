@@ -48,7 +48,7 @@ pub(crate) struct ManagedCertificateQuarantine {
     paths: AcmeCertificatePaths,
     directory: PathBuf,
     journal: RevocationJournal,
-    _mutation_lock: AcmeMutationLock,
+    _mutation_lock: InstallLock,
     #[cfg(unix)]
     directory_fd: CertificateDirectoryFd,
     active: bool,
@@ -68,11 +68,7 @@ pub(crate) fn open_quarantine(
 ) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     let owner = managed_certificate_owner(&directory)?;
-    let mutation_lock =
-        AcmeMutationLock::acquire(&directory).map_err(|error| AcmeCertificateInstallError::Io {
-            path: directory.join(".fluxheim-acme.lock"),
-            error,
-        })?;
+    let mut mutation_lock = InstallLock::acquire(&directory)?;
     #[cfg(unix)]
     let directory_fd = open_safe_certificate_directory(&directory)?;
     #[cfg(unix)]
@@ -87,6 +83,7 @@ pub(crate) fn open_quarantine(
         };
         let journal = read_revocation_journal(&directory, directory_fd_ref)?.ok_or_else(invalid)?;
         validate_revocation_journal(&directory, &journal)?;
+        reject_overlapping_install(&directory)?;
         if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
             return Err(invalid());
         }
@@ -102,6 +99,13 @@ pub(crate) fn open_quarantine(
         });
     }
     recover_interrupted_revocation(&directory, paths, directory_fd_ref)?;
+    recover_interrupted_install(
+        &mut mutation_lock,
+        &directory,
+        paths,
+        owner,
+        directory_fd_ref,
+    )?;
     ensure_existing_regular_file(&directory, &paths.cert_path, directory_fd_ref)?;
     ensure_existing_regular_file(&directory, &paths.key_path, directory_fd_ref)?;
 
@@ -109,7 +113,7 @@ pub(crate) fn open_quarantine(
         path: directory.clone(),
         error,
     })?;
-    let mut journal = RevocationJournal {
+    let journal = RevocationJournal {
         key_compromise: false,
         certificate_name: format!(".revoked-{transaction}-fullchain.pem"),
         private_key_name: format!(".revoked-{transaction}-privkey.pem"),
@@ -117,24 +121,8 @@ pub(crate) fn open_quarantine(
         phase: RevocationPhase::Prepared,
     };
     write_revocation_journal(&directory, &journal, owner, directory_fd_ref)?;
-    let certificate = directory.join(&journal.certificate_name);
-    let private_key = directory.join(&journal.private_key_name);
-    rename_certificate_file(&directory, &paths.cert_path, &certificate, directory_fd_ref)?;
-    if let Err(error) =
-        rename_certificate_file(&directory, &paths.key_path, &private_key, directory_fd_ref)
-    {
-        if rename_certificate_file(&directory, &certificate, &paths.cert_path, directory_fd_ref)
-            .is_ok()
-        {
-            let _ = clear_revocation_journal(&directory, directory_fd_ref);
-        }
-        return Err(error);
-    }
-    sync_directory(&directory, directory_fd_ref)?;
-    journal.phase = RevocationPhase::PairQuarantined;
-    write_revocation_journal(&directory, &journal, owner, directory_fd_ref)?;
-
-    Ok(ManagedCertificateQuarantine {
+    // Arm rollback before the first rename, including failures at sync or phase update.
+    let mut quarantine = ManagedCertificateQuarantine {
         paths: paths.clone(),
         directory,
         journal,
@@ -142,7 +130,14 @@ pub(crate) fn open_quarantine(
         #[cfg(unix)]
         directory_fd,
         active: true,
-    })
+    };
+    let (certificate, private_key) = quarantine.quarantine_paths();
+    let fd = quarantine.directory_fd();
+    rename_certificate_file(&quarantine.directory, &paths.cert_path, &certificate, fd)?;
+    rename_certificate_file(&quarantine.directory, &paths.key_path, &private_key, fd)?;
+    sync_directory(&quarantine.directory, fd)?;
+    quarantine.update_phase(RevocationPhase::PairQuarantined)?;
+    Ok(quarantine)
 }
 
 #[cfg(feature = "acme-client")]
@@ -171,15 +166,23 @@ impl ManagedCertificateQuarantine {
         self.update_phase(RevocationPhase::RemoteConfirmed)
     }
 
-    pub(crate) fn complete(mut self) -> Result<(PathBuf, PathBuf), AcmeCertificateInstallError> {
+    pub(crate) fn complete(
+        mut self,
+    ) -> Result<(PathBuf, Option<PathBuf>), AcmeCertificateInstallError> {
         if self.journal.phase != RevocationPhase::RemoteConfirmed {
             return Err(AcmeCertificateInstallError::Transaction(
                 "ACME revocation cannot complete before remote confirmation".to_owned(),
             ));
         }
-        clear_revocation_journal(&self.directory, self.directory_fd())?;
+        finish_confirmed(
+            &self.directory,
+            &self.paths,
+            &self.journal,
+            self.directory_fd(),
+        )?;
         self.active = false;
-        Ok(self.quarantine_paths())
+        let (certificate, key) = self.quarantine_paths();
+        Ok((certificate, (!self.journal.key_compromise).then_some(key)))
     }
 
     pub(crate) fn restore_after_refusal(mut self) -> Result<(), AcmeCertificateInstallError> {
@@ -284,6 +287,19 @@ impl Drop for ManagedCertificateQuarantine {
     }
 }
 
+// Old releases could leave both journals. Never restore an install backup
+// across a revocation boundary when the intended generation is ambiguous.
+fn reject_overlapping_install(directory: &Path) -> Result<(), AcmeCertificateInstallError> {
+    let path = directory.join(super::recovery::INSTALL_JOURNAL_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Err(AcmeCertificateInstallError::Transaction(
+            "overlapping install and revocation journals require operator recovery".into(),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AcmeCertificateInstallError::Io { path, error }),
+    }
+}
+
 pub(super) fn recover_interrupted_revocation(
     directory: &Path,
     paths: &AcmeCertificatePaths,
@@ -293,6 +309,7 @@ pub(super) fn recover_interrupted_revocation(
         return Ok(());
     };
     validate_revocation_journal(directory, &journal)?;
+    reject_overlapping_install(directory)?;
     match journal.phase {
         RevocationPhase::Prepared | RevocationPhase::PairQuarantined => {
             restore_quarantined_pair(directory, paths, &journal, directory_fd)?;
@@ -309,14 +326,51 @@ pub(super) fn recover_interrupted_revocation(
             })
         }
         RevocationPhase::RemoteConfirmed => {
-            ensure_quarantined_pair(directory, paths, &journal, directory_fd)?;
+            finish_confirmed(directory, paths, &journal, directory_fd)?;
             log::error!(
                 target: "fluxheim::security",
                 "recovered confirmed ACME revocation; replacement certificate is required"
             );
-            clear_revocation_journal(directory, directory_fd)
+            Ok(())
         }
     }
+}
+
+fn purge_key(
+    directory: &Path,
+    path: &Path,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    acme_secret_file::remove(path, MAX_PRIVATE_KEY_BYTES as u64, fd).map_err(|error| {
+        AcmeCertificateInstallError::Io {
+            path: path.to_owned(),
+            error,
+        }
+    })?;
+    sync_directory(directory, fd)
+}
+
+fn finish_confirmed(
+    directory: &Path,
+    paths: &AcmeCertificatePaths,
+    journal: &RevocationJournal,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    if journal.key_compromise {
+        ensure_certificate_slot_absent(directory, &paths.cert_path, fd)?;
+        ensure_certificate_slot_absent(directory, &paths.key_path, fd)?;
+        ensure_existing_regular_file(directory, &directory.join(&journal.certificate_name), fd)?;
+        let key = directory.join(&journal.private_key_name);
+        if certificate_file_exists_regular(directory, &key, fd)? {
+            purge_key(directory, &key, fd)?;
+        } else {
+            // A crash may have occurred after unlink and before the directory sync.
+            sync_directory(directory, fd)?;
+        }
+    } else {
+        ensure_quarantined_pair(directory, paths, journal, fd)?;
+    }
+    clear_revocation_journal(directory, fd)
 }
 
 #[cfg(feature = "acme-client")]
@@ -367,10 +421,10 @@ pub fn resolve_revocation(
             fd,
         )?;
         ensure_existing_regular_file(&directory, &key, fd)?;
-        cleanup_backup(&directory, &key, fd)?;
-        return sync_directory(&directory, fd);
+        return purge_key(&directory, &key, fd);
     }
     let mut journal = journal.ok_or_else(invalid)?;
+    reject_overlapping_install(&directory)?;
     validate_revocation_journal(&directory, &journal)?;
     if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
         return Err(invalid());
@@ -504,7 +558,10 @@ fn read_revocation_journal(
         match rustix::fs::openat(
             directory_fd,
             REVOCATION_JOURNAL_FILE,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
         ) {
             Ok(file) => Some(fs::File::from(file)),
@@ -517,7 +574,13 @@ fn read_revocation_journal(
             }
         }
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let file = match fluxheim_windows_security::open_existing_regular_file(&path, false) {
+        Ok(file) => Some(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(AcmeCertificateInstallError::Io { path, error }),
+    };
+    #[cfg(not(any(unix, windows)))]
     let file = match fs::symlink_metadata(&path) {
         Ok(metadata)
             if super::fs_ops::certificate_metadata_is_link(&metadata) || !metadata.is_file() =>

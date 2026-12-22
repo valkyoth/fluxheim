@@ -334,7 +334,11 @@ By default `renew` observes the managed certificate files and attempts only
 missing or due certificates. If nothing needs renewal, it exits successfully
 with `acme attempted: 0` and a status message saying no certificates are due.
 First issuance normally does not need `--force-renew`: missing certificate files
-are due targets. The command prints every target with `status=due`,
+are due targets. An unreadable certificate pair is reported as failed and does
+not trigger a CA order. A readable but invalid pair is eligible for replacement.
+Before ordering, renewal also checks local transaction recovery and storage
+writability; a failed check must be resolved locally before retrying.
+The command prints every target with `status=due`,
 `status=skipped`, or `status=forced`, then reports per-target `renewed:` and
 `failed:` lines. For HTTP-01 failures after challenge files are published, the
 failure includes `published_http_01=` URLs so operators can test the exact

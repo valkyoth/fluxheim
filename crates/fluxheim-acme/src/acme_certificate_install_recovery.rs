@@ -6,7 +6,7 @@ use super::fs_ops::{
 use super::*;
 use serde::{Deserialize, Serialize};
 
-const INSTALL_JOURNAL_FILE: &str = ".install.transaction";
+pub(super) const INSTALL_JOURNAL_FILE: &str = ".install.transaction";
 const MAX_INSTALL_JOURNAL_BYTES: u64 = 4096;
 
 #[cfg(test)]
@@ -372,20 +372,7 @@ fn read_journal(
 }
 
 fn open_journal_no_follow(path: &Path) -> io::Result<fs::File> {
-    #[cfg(windows)]
-    return fluxheim_windows_security::open_existing_regular_file(path, false);
-
-    #[cfg(not(windows))]
-    {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(super::super::UNIX_O_NOFOLLOW);
-        }
-        options.open(path)
-    }
+    fluxheim_config::fs_trust::open_regular_file(path)
 }
 
 fn validate_transaction_id(

@@ -105,6 +105,14 @@ fn missing_signing_bundle_retries_normally_and_recovers_after_repair() {
 #[test]
 fn manual_replacement_clears_backoff_and_keeps_normal_check_interval() {
     let mut config = held_config("acme-manual-renewal");
+    config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap()
+        .served_ca_bundle_file = Some(test_roots(test_certificate_pem()));
     config.tls.acme.renewal.renew_after = None;
     config.tls.acme.renewal.retry_initial_secs = 300;
     config.tls.acme.renewal.check_interval_secs = 3600;
@@ -149,10 +157,8 @@ fn entering_emergency_window_shortens_an_existing_week_long_cooldown() {
     config.tls.acme.renewal.renew_after = None;
     config.tls.acme.renewal.retry_initial_secs = week.as_secs();
     config.tls.acme.renewal.retry_max_secs = week.as_secs();
+    let paths = install_observed_pair(&mut config);
     let root = config.tls.acme.storage.as_ref().unwrap();
-    let paths = managed_certificate_paths(root, "example");
-    std::fs::create_dir_all(paths.cert_path.parent().unwrap()).unwrap();
-    std::fs::write(&paths.cert_path, valid_leaf_certificate_pem()).unwrap();
     let expiry = load_certificate_not_after(&paths.cert_path)
         .unwrap()
         .unwrap();

@@ -245,6 +245,8 @@ jobs:
 
       - name: Validate instant-acme patch provenance
         run: scripts/validate-instant-acme-patch.sh
+      - name: Audit vendored instant-acme registry version
+        run: python3 scripts/check_vendored_instant_acme_advisories.py
 
       - name: Validate ACME mount-boundary test plan
         run: scripts/validate-acme-mount-boundary-plan.sh

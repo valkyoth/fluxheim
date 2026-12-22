@@ -23,7 +23,7 @@ pub(super) fn run_acme_renew_command(
         fluxheim_acme::plan_renewal_queue(&config, &[], now)
     } else {
         let observations = fluxheim_acme::observe_configured_certificates(&config);
-        fluxheim_acme::plan_renewal_queue(&config, &observations, now)
+        observations.plan(&config, now)
     };
     println!("acme targets: {}", queue.len());
     for item in &queue {
