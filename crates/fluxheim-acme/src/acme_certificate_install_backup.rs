@@ -158,6 +158,20 @@ pub(super) fn ensure_backup_slot_is_empty(
     }
 }
 
+pub(super) fn retire_published_key(
+    path: &Path,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    match acme_secret_file::remove(path, MAX_PRIVATE_KEY_BYTES as u64, fd) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AcmeCertificateInstallError::Io {
+            path: path.to_owned(),
+            error,
+        }),
+    }
+}
+
 pub(super) fn cleanup_backup(
     directory: &Path,
     path: &Path,

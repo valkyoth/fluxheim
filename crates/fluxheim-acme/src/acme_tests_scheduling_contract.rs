@@ -16,6 +16,24 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn unreadable_pair_schedules_an_early_retry_without_an_order() {
+    let mut config = held_config("acme-read-retry");
+    config.tls.acme.renewal.renew_after = None;
+    config.tls.acme.renewal.check_interval_secs = 86400;
+    config.tls.acme.renewal.retry_initial_secs = 300;
+    let paths = install_observed_pair(&mut config);
+    std::fs::remove_file(&paths.key_path).unwrap();
+    std::fs::create_dir(&paths.key_path).unwrap();
+    let mut worker = crate::BackgroundRenewals::new(&config);
+    let run = runtime()
+        .block_on(worker.tick(std::time::SystemTime::now()))
+        .unwrap();
+    assert_eq!(run.attempted, 0);
+    assert_eq!(run.failed.len(), 1);
+    assert_eq!(worker.next_check_delay(), Duration::from_secs(300));
+}
+
+#[test]
 fn revocation_never_bootstraps_a_missing_account() {
     let config = held_config("acme-revoke-missing");
     let storage = config.tls.acme.storage.as_ref().unwrap();

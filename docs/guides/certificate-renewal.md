@@ -338,6 +338,13 @@ are due targets. An unreadable certificate pair is reported as failed and does
 not trigger a CA order. A readable but invalid pair is eligible for replacement.
 Before ordering, renewal also checks local transaction recovery and storage
 writability; a failed check must be resolved locally before retrying.
+The background worker rechecks unreadable files within the configured initial
+retry delay or one hour, whichever is shorter, subject to the time taken by
+the current pass. A readable, matching certificate and key keep their normal
+renewal dates if the served roots do not verify the chain. Check the logged
+trust error before switching issuers. For a planned staging-to-production
+change, configure the production signing roots and explicitly force renewal
+if needed. New certificates must verify before installation.
 The command prints every target with `status=due`,
 `status=skipped`, or `status=forced`, then reports per-target `renewed:` and
 `failed:` lines. For HTTP-01 failures after challenge files are published, the
@@ -420,8 +427,8 @@ substitute another identity. A durable fixed-name journal records
 prepared, pair-quarantined, remote-pending, and remote-confirmed phases with
 validated transaction-derived filenames. A crash before remote contact restores
 the complete pair; an ambiguous remote-pending outcome remains quarantined for
-operator resolution; a confirmed outcome retains the quarantined pair for
-incident review while allowing replacement issuance. The companion then
+operator resolution; a confirmed outcome retains the certificate for
+incident review but removes the retired key before replacement. The companion then
 requests a live certificate reload and reports
 `replacement_required=true`. If reload fails, stop or isolate the listener
 until a replacement certificate is installed; do not continue serving the

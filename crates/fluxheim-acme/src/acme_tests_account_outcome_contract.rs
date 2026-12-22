@@ -438,14 +438,7 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
             std::fs::read(result.quarantined_certificate).unwrap(),
             test_certificate_pem()
         );
-        if matches!(outcome, Outcome::Revoked) {
-            assert!(result.quarantined_private_key.is_none());
-        } else {
-            assert_eq!(
-                std::fs::read(result.quarantined_private_key.unwrap()).unwrap(),
-                test_private_key_pem()
-            );
-        }
+        assert!(result.quarantined_private_key.is_none());
         recover_managed_certificate_transaction(&storage, "example").unwrap();
         assert!(!paths.cert_path.exists() && !paths.key_path.exists());
         assert!(active.is_file());

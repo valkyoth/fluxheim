@@ -267,9 +267,8 @@ use acme_account_state::{
 #[cfg(feature = "acme-client")]
 use acme_account_store::{
     AccountBootstrap, AccountDeactivationTransaction, AccountStoreAttempt, PendingAccountBootstrap,
-    ensure_safe_account_destination, ensure_safe_account_directory,
-    store_account_credentials_locked, try_begin_account_bootstrap, try_begin_account_deactivation,
-    try_load_account_credentials,
+    ensure_safe_account_directory, store_account_credentials_locked, try_begin_account_bootstrap,
+    try_begin_account_deactivation, try_load_account_credentials,
 };
 pub use acme_account_store::{
     account_credentials_path, load_account_credentials, remove_account_credentials,
@@ -285,7 +284,7 @@ pub use acme_certificate_install::activation::{
 #[cfg(feature = "acme-client")]
 use acme_certificate_install::begin_managed_certificate_quarantine;
 use acme_certificate_install::install_certificate_files;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use acme_certificate_install::reject_existing_symlink_in_path;
 pub use acme_certificate_install::{
     install_managed_certificate, install_managed_certificate_with_roots,

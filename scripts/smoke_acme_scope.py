@@ -550,20 +550,11 @@ def qualify(smoke, full, php, legacy):
     if events.count("confirmed revocation " + expected) != 1:
         raise AssertionError("issuer did not confirm revocation of the installed leaf")
     names = command([smoke.runtime, "exec", incident, "ls", "-a", certificate_dir]).stdout.splitlines()
+    retired = [name for name in names if name.startswith(".revoked-")]
     if ("fullchain.pem" in names or "privkey.pem" in names or
-            sum(name.startswith(".revoked-") for name in names) < 2 or order_count() != before):
-        raise AssertionError("revocation did not quarantine the pair without a replacement order")
-    transactions = [match[1] for name in names
-                    if (match := re.fullmatch(r"\.revoked-([0-9a-f]{32})-privkey\.pem", name))]
-    if len(transactions) != 1:
-        raise AssertionError("expected one retired key for the confirmed revocation")
-    transaction = transactions[0]
-    incident_cmd("off.toml", "purge-revoked-key", "--vhost", "scope",
-                 "--transaction", transaction, "--confirm")
-    remaining = command([smoke.runtime, "exec", incident, "ls", "-a", certificate_dir]).stdout.splitlines()
-    if (set(remaining) != set(names) - {f".revoked-{transaction}-privkey.pem"} or
-            f".revoked-{transaction}-fullchain.pem" not in remaining or order_count() != before):
-        raise AssertionError("retired key purge changed unrelated state or requested a new order")
+            len(retired) != 1 or not re.fullmatch(r"\.revoked-[0-9a-f]{32}-fullchain\.pem", retired[0])
+            or order_count() != before):
+        raise AssertionError("confirmed revocation must retire the key and retain only the certificate")
     assert_served(tls_port, cert)
     command([smoke.runtime, "stop", incident])
     alpn.qualify(smoke, full, tls_port, segment, command)

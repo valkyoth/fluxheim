@@ -98,6 +98,9 @@ impl Broker {
                             sessions.push(Session::new(stream));
                         }
                     }
+                    #[cfg(panic = "abort")]
+                    sessions.retain_mut(|s| s.step(&*publish).unwrap_or(false));
+                    #[cfg(panic = "unwind")]
                     sessions.retain_mut(|s| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.step(&*publish)))
                             .unwrap_or_else(|_| {

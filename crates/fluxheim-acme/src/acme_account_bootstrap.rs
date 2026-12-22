@@ -304,9 +304,5 @@ fn sanitize_and_remove_pending_key(
     directory: &Path,
     path: &Path,
 ) -> Result<(), AcmeAccountStoreError> {
-    match crate::acme_secret_file::remove(path, MAX_ACCOUNT_BOOTSTRAP_BYTES, None) {
-        Ok(()) => sync_account_directory(directory),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(account_store_io_error(path, error)),
-    }
+    super::retire_secret(directory, path).map(drop)
 }

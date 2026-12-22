@@ -29,8 +29,9 @@ pub fn observe_configured_certificates(config: &Config) -> CertificateInventory 
 
 pub(super) fn observe_targets(targets: Vec<AcmeRenewalTarget>) -> CertificateInventory {
     let mut inventory = CertificateInventory::default();
+    let mut roots = Default::default();
     for target in targets {
-        match observe_target_certificate(&target) {
+        match acme_certificate_paths::observe_with_roots(&target, &mut roots) {
             Ok(Some(observation)) => inventory.observed.push(observation),
             Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {

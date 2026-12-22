@@ -106,18 +106,8 @@ fn try_remove_account_credentials(
     else {
         return Ok(AccountStoreAttempt::Contended);
     };
-    reject_pending_account_mutation(directory)?;
-    ensure_safe_account_destination(&credentials_path.path)?;
-    let removed = match fs::remove_file(&credentials_path.path) {
-        Ok(()) => {
-            crate::sync_directory_io(directory)
-                .map_err(|error| account_async_store_io_error(directory, error))?;
-            true
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(account_async_store_io_error(&credentials_path.path, error)),
-    };
-    Ok(AccountStoreAttempt::Acquired(removed))
+    acme_account_store::remove_account_credentials_locked(directory, &credentials_path.path)
+        .map(AccountStoreAttempt::Acquired)
 }
 
 fn account_directory(

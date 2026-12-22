@@ -19,7 +19,7 @@ use backup::{backup_existing_file, cleanup_backup};
 use fs_ops::CertificateDirectoryFd;
 #[cfg(unix)]
 use fs_ops::open_safe_certificate_directory;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) use fs_ops::reject_existing_symlink_in_path;
 use fs_ops::{
     ManagedCertificateOwnership, certificate_directory, ensure_safe_destination,
@@ -250,7 +250,7 @@ pub(super) fn install_certificate_files(
         )?;
         lock.record(&directory, &transaction, published, owner, directory_fd)
             .and_then(|()| cleanup_backup(&directory, &cert_backup, directory_fd))
-            .and_then(|()| cleanup_backup(&directory, &key_backup, directory_fd))
+            .and_then(|()| backup::retire_published_key(&key_backup, directory_fd))
             .and_then(|()| complete_certificate_install(&directory, directory_fd))
             .map_err(|_| AcmeCertificateInstallError::PublishedCleanupPending)?;
         Ok(())

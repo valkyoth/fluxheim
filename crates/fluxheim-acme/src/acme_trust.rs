@@ -10,7 +10,11 @@ const UNTRUSTED: Error =
 
 fn roots(path: Option<&Path>) -> Result<Vec<CertificateDer<'static>>, Error> {
     let Some(path) = path else {
-        return Ok(rustls_native_certs::load_native_certs().certs);
+        let native = rustls_native_certs::load_native_certs();
+        if !native.errors.is_empty() {
+            log::warn!(target: "fluxheim::acme", "system certificate roots loaded with {} errors", native.errors.len());
+        }
+        return Ok(native.certs);
     };
     let mut pem = Vec::new();
     fluxheim_config::fs_trust::open_regular_file(path)

@@ -78,6 +78,44 @@ fn account_credentials_removal_is_idempotent() {
 
 #[cfg(feature = "acme-client")]
 #[test]
+fn interrupted_account_retirement_never_parses_a_partially_wiped_record() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-retirement-restart");
+    let active = store_account_credentials(&storage, "issuer", &test_account_credentials())
+        .unwrap()
+        .path;
+    let retired = active.with_file_name(".credentials.pending.tmp");
+    let bootstrap = active.with_file_name(".credentials.bootstrap.pending");
+    #[cfg(windows)]
+    fluxheim_config::fs_trust::create_confidential_file(&bootstrap).unwrap();
+    std::fs::write(&bootstrap, b"fixture").unwrap();
+    // Simulate exit after retirement and truncation, before unlink.
+    std::fs::rename(bootstrap, &retired).unwrap();
+    std::fs::write(&retired, []).unwrap();
+    assert!(
+        load_account_credentials(&storage, "issuer")
+            .unwrap()
+            .is_some()
+    );
+    assert!(!retired.exists());
+    let transaction = crate::begin_account_deactivation(&storage, "issuer").unwrap();
+    transaction.abandon();
+    std::fs::rename(
+        active.with_file_name(".credentials.deactivation.pending"),
+        &retired,
+    )
+    .unwrap();
+    std::fs::write(&retired, []).unwrap();
+    assert!(
+        load_account_credentials(&storage, "issuer")
+            .unwrap()
+            .is_none()
+    );
+    assert!(!retired.exists());
+    store_account_credentials(&storage, "issuer", &test_account_credentials()).unwrap();
+}
+
+#[cfg(feature = "acme-client")]
+#[test]
 fn account_deactivation_quarantine_is_fail_closed_and_recoverable() {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-account-deactivation");
     store_account_credentials(&storage, "letsencrypt", &test_account_credentials()).unwrap();
@@ -436,8 +474,57 @@ fn revoked_certificate_quarantine_removes_the_active_pair() {
     assert!(!paths.cert_path.exists());
     assert!(!paths.key_path.exists());
     assert_eq!(std::fs::read(certificate).unwrap(), test_certificate_pem());
+    assert!(private_key.is_none());
+}
+
+#[cfg(all(unix, feature = "acme-client"))]
+#[test]
+fn async_removal_sweeps_interrupted_retirement_and_sanitizes_credentials() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-async-retire");
+    let path = store_account_credentials(&storage, "issuer", &test_account_credentials())
+        .unwrap()
+        .path;
+    let witness = std::fs::File::open(&path).unwrap();
+    let retired = path.with_file_name(".credentials.pending.tmp");
+    std::fs::write(&retired, b"partial wipe").unwrap();
+    let leftover = std::fs::File::open(&retired).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(
+        rt.block_on(crate::remove_account_credentials_async(&storage, "issuer"))
+            .unwrap()
+    );
+    assert!(!path.exists() && !retired.exists());
+    assert_eq!(witness.metadata().unwrap().len(), 0);
+    assert_eq!(leftover.metadata().unwrap().len(), 0);
+    assert!(
+        !rt.block_on(crate::remove_account_credentials_async(&storage, "issuer"))
+            .unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rotation_sanitizes_previous_key_after_publication() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-rotation-wipe");
+    let install = || {
+        install_managed_certificate(
+            &storage,
+            "example",
+            test_certificate_pem(),
+            test_private_key_pem(),
+            &["example.test".to_owned()],
+        )
+        .unwrap()
+    };
+    let paths = install();
+    let previous = std::fs::File::open(&paths.key_path).unwrap();
+    install();
+    assert_eq!(previous.metadata().unwrap().len(), 0);
     assert_eq!(
-        std::fs::read(private_key.unwrap()).unwrap(),
+        std::fs::read(&paths.key_path).unwrap(),
         test_private_key_pem()
     );
 }

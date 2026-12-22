@@ -181,8 +181,7 @@ impl ManagedCertificateQuarantine {
             self.directory_fd(),
         )?;
         self.active = false;
-        let (certificate, key) = self.quarantine_paths();
-        Ok((certificate, (!self.journal.key_compromise).then_some(key)))
+        Ok((self.quarantine_paths().0, None))
     }
 
     pub(crate) fn restore_after_refusal(mut self) -> Result<(), AcmeCertificateInstallError> {
@@ -356,19 +355,15 @@ fn finish_confirmed(
     journal: &RevocationJournal,
     fd: Option<&CertificateDirectoryFd>,
 ) -> Result<(), AcmeCertificateInstallError> {
-    if journal.key_compromise {
-        ensure_certificate_slot_absent(directory, &paths.cert_path, fd)?;
-        ensure_certificate_slot_absent(directory, &paths.key_path, fd)?;
-        ensure_existing_regular_file(directory, &directory.join(&journal.certificate_name), fd)?;
-        let key = directory.join(&journal.private_key_name);
-        if certificate_file_exists_regular(directory, &key, fd)? {
-            purge_key(directory, &key, fd)?;
-        } else {
-            // A crash may have occurred after unlink and before the directory sync.
-            sync_directory(directory, fd)?;
-        }
+    ensure_certificate_slot_absent(directory, &paths.cert_path, fd)?;
+    ensure_certificate_slot_absent(directory, &paths.key_path, fd)?;
+    ensure_existing_regular_file(directory, &directory.join(&journal.certificate_name), fd)?;
+    let key = directory.join(&journal.private_key_name);
+    if certificate_file_exists_regular(directory, &key, fd)? {
+        purge_key(directory, &key, fd)?;
     } else {
-        ensure_quarantined_pair(directory, paths, journal, fd)?;
+        // A crash may have occurred after unlink and before the directory sync.
+        sync_directory(directory, fd)?;
     }
     clear_revocation_journal(directory, fd)
 }

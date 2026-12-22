@@ -238,7 +238,7 @@ fn pair_quarantined_crash_restores_pair_before_remote_contact() {
 }
 
 #[test]
-fn operator_resolution_is_transaction_bound_and_key_purge_is_separate() {
+fn operator_resolution_is_transaction_bound_and_purges_confirmed_keys() {
     use crate::{RevocationAction::*, resolve_revocation};
     for action in [ConfirmRevoked, ConfirmNotRevoked] {
         let (storage, paths) = installed_revocation_test_pair("acme-local-resolution");
@@ -262,7 +262,11 @@ fn operator_resolution_is_transaction_bound_and_key_purge_is_separate() {
         apply(id, action).unwrap();
         assert!(apply(id, action).is_err());
         if action == ConfirmRevoked {
-            assert!(!paths.key_path.exists() && key.exists());
+            assert!(!paths.key_path.exists() && !key.exists());
+            // Older versions left the retired key here for manual purge.
+            #[cfg(windows)]
+            fluxheim_config::fs_trust::create_confidential_file(&key).unwrap();
+            std::fs::write(&key, b"legacy retired key").unwrap();
             apply(id, PurgeRetiredKey).unwrap();
             assert!(!key.exists() && cert.exists());
         } else {
@@ -300,7 +304,7 @@ fn remote_pending_crash_remains_fail_closed() {
 }
 
 #[test]
-fn remote_confirmed_crash_keeps_quarantine_and_allows_replacement() {
+fn remote_confirmed_crash_removes_key_and_allows_replacement() {
     let (storage, paths) = installed_revocation_test_pair("acme-revoke-confirmed-crash");
     let mut quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
     quarantine.mark_remote_pending().unwrap();
@@ -312,7 +316,7 @@ fn remote_confirmed_crash_keeps_quarantine_and_allows_replacement() {
     assert!(!paths.cert_path.exists());
     assert!(!paths.key_path.exists());
     assert!(certificate.exists());
-    assert!(private_key.exists());
+    assert!(!private_key.exists());
 
     install_managed_certificate(
         &storage,
@@ -325,5 +329,27 @@ fn remote_confirmed_crash_keeps_quarantine_and_allows_replacement() {
     assert!(paths.cert_path.exists());
     assert!(paths.key_path.exists());
     assert!(certificate.exists());
-    assert!(private_key.exists());
+    assert!(!private_key.exists());
+}
+
+#[test]
+fn confirmed_compromise_retires_only_the_managed_link_and_allows_replacement() {
+    let (storage, paths) = installed_revocation_test_pair("acme-linked-retired-key");
+    let backup = paths.key_path.with_file_name("external-backup");
+    std::fs::hard_link(&paths.key_path, &backup).unwrap();
+    let mut quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
+    quarantine.mark_compromised().unwrap();
+    quarantine.mark_remote_confirmed().unwrap();
+    let (_, key) = quarantine.abandon();
+    recover_managed_certificate_transaction(&storage, "example").unwrap();
+    assert!(!key.exists() && !paths.key_path.exists());
+    assert_eq!(std::fs::read(&backup).unwrap(), test_private_key_pem());
+    install_managed_certificate(
+        &storage,
+        "example",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &["example.test".to_owned()],
+    )
+    .unwrap();
 }

@@ -107,6 +107,40 @@ fn unreadable_certificate_does_not_trigger_emergency_renewal() {
 }
 
 #[test]
+fn trust_mismatch_preserves_dates_but_does_not_authorize_installation() {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-root-mismatch");
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(storage.clone());
+    install_observed_pair(&mut config);
+    let other = issued_material_for(&["example.test"]);
+    let roots = test_roots(other.0.as_bytes());
+    let issuer = config
+        .tls
+        .acme
+        .issuers
+        .iter_mut()
+        .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap();
+    issuer.served_ca_bundle_file = Some(roots.clone());
+    let inventory = observe_configured_certificates(&config);
+    assert_eq!(inventory.observed.len(), 1);
+    let queue = inventory.plan(&config, std::time::SystemTime::now());
+    assert!(!queue[0].due_now);
+    assert_eq!(queue[0].not_after, Some(inventory.observed[0].not_after));
+    assert!(
+        crate::install_managed_certificate_with_roots(
+            &storage,
+            "example",
+            test_certificate_pem(),
+            test_private_key_pem(),
+            &["example.test".into()],
+            Some(&roots)
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn plans_initial_issue_for_missing_certificate() {
     let now = UNIX_EPOCH + Duration::from_secs(1_000);
     let config = acme_config_with_vhosts(vec![managed_vhost("example")]);

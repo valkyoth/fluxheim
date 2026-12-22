@@ -22,6 +22,24 @@ Keep these separate when diagnosing a certificate incident:
 certificate served publicly. `doctor` can change disk state through recovery;
 it is not a forensic read-only command.
 
+## Before Upgrading
+
+Stop certificate writers and check the storage layout before running recovery.
+On Unix, keep managed private keys owned by the service with mode `0600`;
+group-readable keys such as `0640` fail confidential-file checks. Do not
+grant group access to solve a renewal permission error.
+
+If an old install journal sits alongside a revocation journal or retired
+files, confirm the active certificate's status with the issuer before
+restarting. Recovery refuses overlapping journals and a previous pair that
+disappeared during publication. Isolate that listener and preserve evidence;
+never restore a potentially revoked key just to clear the error. Empty or
+damaged legacy pending account records also need issuer reconciliation.
+
+Use a service manager to restart and monitor the gateway. Release builds
+abort on panic; callback isolation in unwind builds cannot restart an aborted
+process. Verify challenge readiness and the served certificate after restart.
+
 ## Preserve Persistent State
 
 `tls.acme.storage` contains both long-lived secrets and temporary material:
@@ -175,7 +193,7 @@ quarantined certificate and journals the remote-operation phase:
 | --- | --- |
 | `prepared` / `pair-quarantined` | Remote contact has not started; restore the pair |
 | `remote-pending` | Remote outcome may be ambiguous; retain quarantine and fail closed on disk |
-| `remote-confirmed` | Retain quarantine for review; permit replacement issuance after transaction cleanup |
+| `remote-confirmed` | Keep the certificate, remove the private key, then permit replacement issuance |
 
 Leave renewal disabled during incident response. The companion can revoke a
 managed target without enabling issuance or scheduling a replacement. A vhost
@@ -226,14 +244,16 @@ does not query the CA, repeat revocation or reload the listener. If the outcome
 is unknown, leave the journal intact. Verify the replacement on the listener
 before resuming traffic.
 
-For `key-compromise`, confirmation sanitizes and removes the retired private
-key before acknowledging completion. If that local cleanup fails, the
-transaction remains pending for recovery. Filesystem snapshots, backups and
-copy-on-write storage may retain earlier physical copies; rotate and protect
-those separately.
+For **all revocation reasons**, confirmation removes the retired private key
+and retains the public certificate. Normal rotation also retires the previous
+key once rollback is no longer needed. Overwriting is best effort. A warning
+indicates an overwrite failure or additional hard links: Fluxheim removes
+only its own name and never overwrites a shared file. Review backup copies
+separately. If removal itself fails, recovery retries before replacement.
+Use encrypted storage, including for backups and snapshots.
 
-For other revocation reasons, after confirming revocation and meeting incident
-retention requirements, remove only that retired key with:
+For a retired key left by an **older version**, verify the matching transaction
+and confirmed revocation before removing that key with:
 
 ```bash
 fluxheim-acme --config /etc/fluxheim/fluxheim.toml purge-revoked-key --vhost site.example.test --transaction "$TX" --confirm
@@ -243,6 +263,11 @@ This unlinks the key, not the certificate. It does not erase backups, snapshots
 or physical media. Keep all retained material private.
 
 ## Account Lifecycle
+
+Credential removal renames the secret to a reserved temporary name under
+the issuer lock before overwriting it. Interrupted cleanup is retried on
+later account access. This temporary file is not a pending registration
+or a pending deactivation and must not be restored as active credentials.
 
 Registration records a pending key before remote creation. A retry can recover
 the same key/account rather than silently creating another identity. A matching

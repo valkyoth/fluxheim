@@ -94,6 +94,7 @@ impl<'a> BackgroundRenewals<'a> {
         let started = Instant::now();
         self.next_check = Duration::from_secs(config.tls.acme.renewal.check_interval_secs);
         let observed = acme_storage_async::observe(config).await?;
+        let mut retry_observation = !observed.unreadable.is_empty();
         let mut queue = observed.plan(config, now);
         self.schedule(now, &observed.observed, &queue);
         let start = clock();
@@ -127,7 +128,10 @@ impl<'a> BackgroundRenewals<'a> {
         if !run.renewed.is_empty() {
             // A newly installed certificate may have a much shorter lifetime.
             match acme_storage_async::observe(config).await {
-                Ok(fresh) => self.schedule(now, &fresh.observed, &fresh.plan(config, now)),
+                Ok(fresh) => {
+                    retry_observation |= !fresh.unreadable.is_empty();
+                    self.schedule(now, &fresh.observed, &fresh.plan(config, now));
+                }
                 Err(_) => self.next_check = Duration::from_secs(1),
             }
         }
@@ -151,6 +155,12 @@ impl<'a> BackgroundRenewals<'a> {
                         .min(wait.saturating_sub(end.saturating_duration_since(failure.finished)));
                 }
             }
+        }
+        if retry_observation {
+            self.next_check = self.next_check.min(
+                Duration::from_secs(config.tls.acme.renewal.retry_initial_secs)
+                    .min(EMERGENCY_RETRY_MAX),
+            );
         }
         run.failed.extend(observed.unreadable);
         Ok(run)

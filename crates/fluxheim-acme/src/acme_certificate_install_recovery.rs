@@ -149,6 +149,27 @@ pub(super) fn recover_interrupted_install(
             )?;
         }
         if journal.phase == CertificateInstallPhase::Publishing {
+            // Publication replaces names atomically. Both going missing when
+            // a pair existed can indicate a completed legacy revocation.
+            if journal.cert_existed
+                && journal.key_existed
+                && !paths.cert_path.try_exists().map_err(|error| {
+                    AcmeCertificateInstallError::Io {
+                        path: paths.cert_path.clone(),
+                        error,
+                    }
+                })?
+                && !paths.key_path.try_exists().map_err(|error| {
+                    AcmeCertificateInstallError::Io {
+                        path: paths.key_path.clone(),
+                        error,
+                    }
+                })?
+            {
+                return Err(AcmeCertificateInstallError::Transaction(
+                    "active certificate pair disappeared during installation; operator recovery required".into()
+                ));
+            }
             restore_original(
                 directory,
                 &cert_backup,
@@ -172,7 +193,12 @@ pub(super) fn recover_interrupted_install(
         }
     }
     cleanup_backup(directory, &cert_backup, directory_fd)?;
-    cleanup_backup(directory, &key_backup, directory_fd)?;
+    if journal.phase.published() {
+        super::backup::retire_published_key(&key_backup, directory_fd)?;
+    } else {
+        // The backup can still be a link to the live key during rollback.
+        cleanup_backup(directory, &key_backup, directory_fd)?;
+    }
     cleanup_backup(directory, &cert_tmp, directory_fd)?;
     cleanup_backup(directory, &key_tmp, directory_fd)?;
     cleanup_backup(
@@ -397,8 +423,7 @@ mod tests {
     use super::super::fs_ops::{ensure_safe_directory, managed_certificate_ownership};
     use super::*;
 
-    #[test]
-    fn publishing_recovery_restores_the_complete_previous_pair() {
+    fn interrupted_publication() -> (PathBuf, AcmeCertificatePaths) {
         let storage = fluxheim_common::test_support::unique_temp_path("acme-install-recovery");
         let paths = managed_certificate_paths(&storage, "example");
         let directory = paths.cert_path.parent().unwrap().to_path_buf();
@@ -406,13 +431,23 @@ mod tests {
         let owner = ownership.file_owner();
         ensure_safe_directory(&directory, &ownership).unwrap();
         fs::write(&paths.cert_path, b"old certificate").unwrap();
-        fs::write(&paths.key_path, b"old key").unwrap();
         #[cfg(unix)]
         let directory_fd = open_safe_certificate_directory(&directory).unwrap();
         #[cfg(unix)]
         let directory_fd = Some(&directory_fd);
         #[cfg(not(unix))]
         let directory_fd = None;
+        drop(
+            write_new_file(
+                &directory,
+                &paths.key_path,
+                b"old key",
+                0o600,
+                owner,
+                directory_fd,
+            )
+            .unwrap(),
+        );
         let cert_backup = directory.join(".fullchain.pem.previous");
         let key_backup = directory.join(".privkey.pem.previous");
         assert!(
@@ -435,18 +470,48 @@ mod tests {
         let replacement = directory.join("replacement.tmp");
         fs::write(&replacement, b"new certificate").unwrap();
         fs::rename(replacement, &paths.cert_path).unwrap();
+        (storage, paths)
+    }
 
-        recover_interrupted_install(
-            &mut InstallLock::acquire(&directory).unwrap(),
-            &directory,
-            &paths,
-            owner,
-            directory_fd,
-        )
-        .unwrap();
+    #[test]
+    fn publishing_recovery_restores_the_complete_previous_pair() {
+        let (storage, paths) = interrupted_publication();
+        let directory = paths.cert_path.parent().unwrap();
+        recover_managed_certificate_transaction(&storage, "example").unwrap();
 
         assert_eq!(fs::read(&paths.cert_path).unwrap(), b"old certificate");
         assert_eq!(fs::read(&paths.key_path).unwrap(), b"old key");
         assert!(!directory.join(INSTALL_JOURNAL_FILE).exists());
+    }
+
+    #[cfg(feature = "acme-client")]
+    #[test]
+    fn revocation_recovers_interrupted_publication_before_quarantine() {
+        let (storage, paths) = interrupted_publication();
+        let directory = paths.cert_path.parent().unwrap();
+        let mut quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
+        assert_eq!(
+            quarantine.read_quarantined_certificate().unwrap(),
+            b"old certificate"
+        );
+        assert!(!directory.join(INSTALL_JOURNAL_FILE).exists());
+        assert!(!directory.join(".privkey.pem.previous").exists());
+        quarantine.mark_compromised().unwrap();
+        quarantine.mark_remote_confirmed().unwrap();
+        quarantine.complete().unwrap();
+        for _ in 0..2 {
+            recover_managed_certificate_transaction(&storage, "example").unwrap();
+            assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+        }
+    }
+
+    #[test]
+    fn legacy_retired_pair_is_not_restored_from_publishing_journal() {
+        let (storage, paths) = interrupted_publication();
+        for path in [&paths.cert_path, &paths.key_path] {
+            fs::rename(path, path.with_extension("retired")).unwrap();
+        }
+        assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+        assert!(!paths.cert_path.exists() && !paths.key_path.exists());
     }
 }

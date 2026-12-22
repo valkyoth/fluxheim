@@ -314,9 +314,13 @@ impl AccountDeactivationTransaction {
     }
 
     pub(crate) fn complete(self) -> Result<(), AcmeAccountStoreError> {
-        crate::acme_secret_file::remove(&self.pending, MAX_ACCOUNT_CREDENTIALS_BYTES, None)
-            .map_err(|error| account_store_io_error(&self.pending, error))?;
-        sync_account_directory(&self.directory)
+        if !retire_secret(&self.directory, &self.pending)? {
+            return Err(account_store_io_error(
+                &self.pending,
+                io::ErrorKind::NotFound.into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -404,21 +408,37 @@ pub fn remove_account_credentials(
     ensure_safe_account_directory(directory)?;
     let _mutation_lock = AcmeMutationLock::acquire(directory)
         .map_err(|error| account_store_io_error(&directory.join(".fluxheim-acme.lock"), error))?;
+    remove_account_credentials_locked(directory, &credentials_path.path)
+}
+
+pub(super) fn remove_account_credentials_locked(
+    directory: &Path,
+    path: &Path,
+) -> Result<bool, AcmeAccountStoreError> {
     reject_pending_account_mutation(directory)?;
-    ensure_safe_account_destination(&credentials_path.path)?;
+    retire_secret(directory, path)
+}
+
+// Under the issuer lock, durably retire the live name before modifying any
+// bytes. A crash during cleanup leaves only a sweepable temporary file.
+fn retire_secret(directory: &Path, path: &Path) -> Result<bool, AcmeAccountStoreError> {
     reconcile_temporary_files(directory)?;
-    match crate::acme_secret_file::remove(
-        &credentials_path.path,
-        MAX_ACCOUNT_CREDENTIALS_BYTES,
-        None,
-    ) {
-        Ok(()) => {
-            sync_account_directory(directory)?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(account_store_io_error(&credentials_path.path, error)),
+    ensure_safe_account_destination(path)?;
+    let retired = directory.join(".credentials.pending.tmp");
+    #[cfg(windows)]
+    let result = fluxheim_windows_security::rename_regular_file(path, &retired);
+    #[cfg(not(windows))]
+    let result = fs::rename(path, &retired);
+    match result {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(account_store_io_error(path, error)),
     }
+    sync_account_directory(directory)?;
+    crate::acme_secret_file::remove(&retired, MAX_ACCOUNT_CREDENTIALS_BYTES, None)
+        .map_err(|error| account_store_io_error(&retired, error))?;
+    sync_account_directory(directory)?;
+    Ok(true)
 }
 
 pub(crate) fn ensure_safe_account_directory(directory: &Path) -> Result<(), AcmeAccountStoreError> {

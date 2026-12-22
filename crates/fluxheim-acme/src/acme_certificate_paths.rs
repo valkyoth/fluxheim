@@ -26,6 +26,20 @@ pub fn managed_certificate_paths(storage: &Path, vhost_name: &str) -> AcmeCertif
 pub fn observe_target_certificate(
     target: &AcmeRenewalTarget,
 ) -> io::Result<Option<CertificateObservation>> {
+    observe_with_roots(target, &mut Default::default())
+}
+
+// Scope the cache to one inventory pass so replaced bundles are noticed on
+// the next tick. Issuance and installation always load their own anchors.
+type RootCache = std::collections::HashMap<
+    Option<std::path::PathBuf>,
+    Result<Vec<rustls_pki_types::TrustAnchor<'static>>, super::AcmeCertificateInstallError>,
+>;
+
+pub(super) fn observe_with_roots(
+    target: &AcmeRenewalTarget,
+    roots: &mut RootCache,
+) -> io::Result<Option<CertificateObservation>> {
     let paths = &target.certificate;
     let _lock = match super::lock_managed_certificate_pair(&paths.cert_path, &paths.key_path) {
         Ok(lock) => lock,
@@ -54,10 +68,16 @@ pub fn observe_target_certificate(
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     })?;
     drop(key);
-    let anchors = super::acme_trust::load_anchors(target.served_ca_bundle_file.as_deref())
-        .map_err(io::Error::other)?;
-    super::acme_trust::verify_chain(&chain, &target.domains, &anchors)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let anchors = roots
+        .entry(target.served_ca_bundle_file.clone())
+        .or_insert_with_key(|bundle| super::acme_trust::load_anchors(bundle.as_deref()))
+        .as_ref()
+        .map_err(|_| io::Error::other("cannot load served certificate roots"))?;
+    if super::acme_trust::verify_chain(&chain, &target.domains, anchors).is_err() {
+        log::error!(target: "fluxheim::security",
+            "installed certificate for {:?} does not verify against served roots; retaining normal renewal schedule",
+            target.vhost_name);
+    }
     let (not_before, not_after) = validity_times(&chain)?;
     Ok(Some(CertificateObservation {
         vhost_name: target.vhost_name.clone(),
