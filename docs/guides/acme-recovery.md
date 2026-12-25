@@ -40,6 +40,43 @@ Use a service manager to restart and monitor the gateway. Release builds
 abort on panic; callback isolation in unwind builds cannot restart an aborted
 process. Verify challenge readiness and the served certificate after restart.
 
+### Managed Name Migration
+
+Fluxheim 1.9 uses all 64 hexadecimal digits of SHA-256 instead of the first
+16. **Migrate before starting the new binaries.** A gateway can treat a
+certificate at the old path as missing. Account and certificate writers
+refuse to start a second lifecycle beside the old directory.
+
+1. Stop the gateway, companion, timers and any other writers. Back up the
+   complete protected storage tree. Use the same configuration names during
+   the upgrade. Finish or reconcile any live challenges first.
+2. Match each directory under `accounts/` to the exact issuer name, and
+   each under `certificates/` and `http-01/` to the exact owning vhost name.
+   For a shared certificate use the original owner's name, not a DNS alias.
+   Check the account and certificate inventory against your configuration
+   and backups. The old suffix alone is not proof of ownership.
+3. Keep the existing readable prefix. Replace only the final 16 hex digits
+   with the full lowercase SHA-256 of the original name (UTF-8, case
+   preserved, no newline). For example, to print the suffixes for `abc`:
+
+   ```sh
+   python3 -c 'import hashlib,sys; h=hashlib.sha256(sys.argv[1].encode()).hexdigest(); print(h[:16], h)' abc
+   ```
+
+   Rename `abc-ba7816bf8f01cfea` to
+   `abc-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`.
+   Rename each whole directory in place as the service owner, preserving
+   permissions, hidden files, pending keys and journals. Do not copy just
+   the PEM files, create symlinks or merge directories. Stop if the old
+   suffix differs, the destination exists, or ownership is uncertain.
+4. Upgrade gateway and companion together. Check local certificate status
+   and the chain actually served for each SNI before restarting timers.
+   Do not roll back to an old writer against the renamed storage.
+
+New writes bind persistent directories to the configured name in
+`.fluxheim-name`. Preserve this file with the directory. A mismatched
+binding is an error; investigate the mapping instead of deleting the file.
+
 ## Preserve Persistent State
 
 `tls.acme.storage` contains both long-lived secrets and temporary material:

@@ -141,14 +141,27 @@ impl Account {
     /// Returns an [`Order`] instance. Use the [`Order::state`] method to inspect its state.
     pub async fn order(&self, url: String) -> Result<Order, Error> {
         let rsp = self.inner.post(None::<&Empty>, None, &url).await?;
+        // FLUXHEIM PATCH BEGIN: confirmed missing order
+        let not_found = rsp.parts.status == http::StatusCode::NOT_FOUND;
+        let nonce = nonce_from_response(&rsp);
+        let state = match Problem::check::<OrderState>(rsp).await {
+            Err(Error::Api(problem))
+                if not_found
+                    && problem.status == Some(404)
+                    && problem.r#type.as_deref().is_some_and(|kind| {
+                        kind.starts_with("urn:ietf:params:acme:error:")
+                    }) =>
+            {
+                return Err(Error::OrderNotFound);
+            }
+            other => other?,
+        };
+        // FLUXHEIM PATCH END: confirmed missing order
         Ok(Order {
             account: self.inner.clone(),
-            nonce: nonce_from_response(&rsp),
+            nonce,
             retry_after: None,
-            // Order of fields matters! We return errors from Problem::check
-            // before emitting an error if there is no order url. Or the
-            // simple no url error hides the causing error in `Problem::check`.
-            state: Problem::check::<OrderState>(rsp).await?,
+            state,
             url,
         })
     }

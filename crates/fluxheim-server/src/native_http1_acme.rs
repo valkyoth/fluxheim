@@ -1,13 +1,9 @@
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use fluxheim_config::acme_publication::valid_http_01_token;
-use sha2::{Digest, Sha256};
+use fluxheim_config::acme_publication::{managed_certificate_segment, valid_http_01_token};
 
 const HTTP_01_CHALLENGE_DIR: &str = "http-01";
-const MANAGED_CERTIFICATE_DIR: &str = "certificates";
-const MANAGED_FULLCHAIN_FILE: &str = "fullchain.pem";
-const MANAGED_PRIVATE_KEY_FILE: &str = "privkey.pem";
 const MAX_HTTP_01_KEY_AUTHORIZATION_BYTES: u64 = 4096;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,16 +74,17 @@ impl NativeHttp1AcmeHttp01Store {
     }
 }
 
+#[cfg(any(feature = "tls-rustls-backend", feature = "tls-openssl-backend"))]
 pub(crate) fn native_managed_certificate_config(
     storage: &Path,
     vhost_name: &str,
 ) -> fluxheim_config::StaticCertificateConfig {
     let directory = storage
-        .join(MANAGED_CERTIFICATE_DIR)
+        .join("certificates")
         .join(managed_certificate_segment(vhost_name));
     fluxheim_config::StaticCertificateConfig {
-        cert_path: directory.join(MANAGED_FULLCHAIN_FILE),
-        key_path: directory.join(MANAGED_PRIVATE_KEY_FILE),
+        cert_path: directory.join("fullchain.pem"),
+        key_path: directory.join("privkey.pem"),
     }
 }
 
@@ -129,40 +126,6 @@ fn valid_http_01_key_authorization(value: &str) -> bool {
         && !value.bytes().any(|byte| {
             byte == b'\0' || byte == b'\r' || byte == b'\n' || byte < 0x20 || byte == 0x7f
         })
-}
-
-fn managed_certificate_segment(vhost_name: &str) -> String {
-    let normalized = vhost_name.trim().to_ascii_lowercase();
-    let mut slug = String::with_capacity(normalized.len().min(48));
-    let mut last_was_separator = false;
-
-    for character in normalized.chars() {
-        let safe = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
-        let next = if safe { character } else { '-' };
-        if next == '-' && last_was_separator {
-            continue;
-        }
-        last_was_separator = next == '-';
-        slug.push(next);
-        if slug.len() >= 48 {
-            break;
-        }
-    }
-
-    let slug = slug.trim_matches(['.', '_', '-']);
-    let slug = if slug.is_empty() { "vhost" } else { slug };
-    format!("{slug}-{}", short_sha256_hex(vhost_name.as_bytes()))
-}
-
-fn short_sha256_hex(input: &[u8]) -> String {
-    let digest = Sha256::digest(input);
-    let mut value = String::with_capacity(16);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in &digest[..8] {
-        value.push(HEX[(byte >> 4) as usize] as char);
-        value.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    value
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ description = "Internal Fluxheim listener and server boundary types."
 
 [features]
 default = []
-acme = []
+acme = ["fluxheim-config/acme"]
 auth-request = ["dep:ureq", "sanitization/alloc"]
 openbao-cache-encryption = ["dep:ureq", "sanitization/alloc", "ureq/json"]
 privacy-mode = ["fluxheim-observability/privacy-mode"]

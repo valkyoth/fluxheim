@@ -1,5 +1,58 @@
 use super::*;
 
+#[test]
+fn directory_refresh_checks_nonce_even_after_a_valid_probe() {
+    let origin = endpoint_authority("https://ca.test/directory").unwrap();
+    for (nonce, valid) in [
+        ("https://ca.test/nonce", true),
+        ("https://ca.test/bad nonce", false),
+        ("https://ca.test/nonce#fragment", false),
+        ("https://other.test/nonce", false),
+        ("/nonce", false),
+    ] {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "newNonce": nonce,
+            "newAccount": "https://ca.test/account",
+            "newOrder": "https://ca.test/order",
+        }))
+        .unwrap();
+        assert_eq!(
+            parse_directory(&origin, http::StatusCode::OK, &body).is_ok(),
+            valid
+        );
+        assert!(parse_directory(&origin, http::StatusCode::FOUND, &body).is_err());
+    }
+}
+
+#[test]
+fn issuer_tls_builder_selects_provider_for_both_root_sources() {
+    let mut issuer = fluxheim_config::AcmeIssuerConfig {
+        name: "test".into(),
+        directory_url: "https://issuer.example/directory".into(),
+        ca_bundle_file: None,
+        served_ca_bundle_file: None,
+        terms_of_service_agreed: false,
+        terms_of_service_url: None,
+        allow_unadvertised_terms_of_service: false,
+        eab: None,
+    };
+    // Platform roots may be absent on a minimal runner; never panic.
+    assert!(matches!(
+        BoundedAcmeHttpClient::try_new(&issuer),
+        Ok(_) | Err(BoundedAcmeHttpError::TrustStore(_))
+    ));
+    let dir = fluxheim_common::test_support::unique_temp_path("issuer-tls");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ca = dir.join("ca.pem");
+    std::fs::write(
+        &ca,
+        include_bytes!("../../../tests/fixtures/tls/localhost-cert.pem"),
+    )
+    .unwrap();
+    issuer.ca_bundle_file = Some(ca);
+    BoundedAcmeHttpClient::try_new(&issuer).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires root in a disposable user namespace with a second mapped UID"]

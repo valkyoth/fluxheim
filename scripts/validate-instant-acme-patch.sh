@@ -24,7 +24,8 @@ for marker in \
     'durable caller-key account bootstrap' \
     'protected caller-key account recovery' \
     'protected generated account key' \
-    'confirmed account mutation outcomes'
+    'confirmed account mutation outcomes' \
+    'confirmed missing order'
 do
     begin_count=$(grep -c "FLUXHEIM PATCH BEGIN: $marker" "$vendor/src/account.rs" || true)
     end_count=$(grep -c "FLUXHEIM PATCH END: $marker" "$vendor/src/account.rs" || true)
@@ -36,7 +37,7 @@ done
 
 expected_patch=$(cat "$patch_checksum")
 actual_patch=$(
-    cat "$vendor/Cargo.toml" "$vendor/src/account.rs" "$vendor/src/types.rs" \
+    cat "$vendor/Cargo.toml" "$vendor/src/account.rs" "$vendor/src/types.rs" "$vendor/src/lib.rs" \
         | sha256sum | awk '{ print $1 }'
 )
 if [ "$actual_patch" != "$expected_patch" ]; then

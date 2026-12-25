@@ -75,6 +75,7 @@ pub fn load_account_credentials(
             path: path.clone(),
             message: "credentials path has no parent directory".to_owned(),
         })?;
+    reject_legacy_account(directory)?;
     match fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(AcmeAccountStoreError::UnsafePath {
@@ -103,6 +104,7 @@ pub(crate) fn try_load_account_credentials(
             path: path.clone(),
             message: "credentials path has no parent directory".to_owned(),
         })?;
+    reject_legacy_account(directory)?;
     match fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(AcmeAccountStoreError::UnsafePath {
@@ -367,6 +369,7 @@ pub fn store_account_credentials(
     let _mutation_lock = AcmeMutationLock::acquire(directory)
         .map_err(|error| account_store_io_error(&directory.join(".fluxheim-acme.lock"), error))?;
     reject_pending_account_mutation(directory)?;
+    bind_account_name(directory, issuer_name)?;
     store_account_credentials_locked(&credentials_path, directory, credentials)
 }
 
@@ -460,7 +463,28 @@ fn retire_secret(directory: &Path, path: &Path) -> Result<bool, AcmeAccountStore
     Ok(true)
 }
 
+fn reject_legacy_account(directory: &Path) -> Result<(), AcmeAccountStoreError> {
+    crate::acme_names::reject_legacy(directory).map_err(|e| account_store_io_error(directory, e))
+}
+
+pub(crate) fn bind_account_name(
+    directory: &Path,
+    issuer: &str,
+) -> Result<(), AcmeAccountStoreError> {
+    if !crate::acme_names::check_binding(directory, Some(issuer))
+        .map_err(|e| account_store_io_error(directory, e))?
+    {
+        reconcile_temporary_files(directory)?;
+        let temporary = directory.join(".credentials.pending.tmp");
+        let destination = directory.join(crate::acme_names::NAME_FILE);
+        write_account_credentials_file(&temporary, &destination, issuer.as_bytes())?;
+        sync_account_directory(directory)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_safe_account_directory(directory: &Path) -> Result<(), AcmeAccountStoreError> {
+    reject_legacy_account(directory)?;
     #[cfg(unix)]
     {
         crate::acme_directory::create_private_directory_all(directory)

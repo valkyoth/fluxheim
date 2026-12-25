@@ -292,6 +292,9 @@ Other scheduling considerations:
   finalization with the saved key. The background retry delay for a pending
   order is capped at five minutes. The reservation survives restarts for up
   to `retry_max_secs`. An invalid order is retired for normal retry.
+  An order lookup returning HTTP 404 with a matching ACME problem also
+  retires the reservation. A generic error page, conflicting status or
+  failure downloading the certificate does not.
   See [pending order recovery](acme-recovery.md#pending-order-recovery)
   before replacing an account or changing the target.
 - If an already issued chain fails trust verification, the batch skips the

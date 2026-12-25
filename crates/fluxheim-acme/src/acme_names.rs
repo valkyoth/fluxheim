@@ -1,4 +1,8 @@
 use sha2::{Digest, Sha256};
+use std::{
+    io::{self, Read as _},
+    path::Path,
+};
 
 use super::MAX_HTTP_01_KEY_AUTHORIZATION_BYTES;
 
@@ -6,27 +10,65 @@ pub(super) fn normalized_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-pub(super) fn managed_certificate_segment(vhost_name: &str) -> String {
-    let normalized = vhost_name.trim().to_ascii_lowercase();
-    let mut slug = String::with_capacity(normalized.len().min(48));
-    let mut last_was_separator = false;
+pub(super) use fluxheim_config::acme_publication::managed_certificate_segment;
 
-    for character in normalized.chars() {
-        let safe = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
-        let next = if safe { character } else { '-' };
-        if next == '-' && last_was_separator {
-            continue;
-        }
-        last_was_separator = next == '-';
-        slug.push(next);
-        if slug.len() >= 48 {
-            break;
-        }
+pub(super) const NAME_FILE: &str = ".fluxheim-name";
+const NAME_LIMIT: usize = 4096;
+
+fn managed_segment(directory: &Path) -> Option<&str> {
+    let name = directory.file_name()?.to_str()?;
+    let (_, hash) = name.rsplit_once('-')?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
+}
+
+/// Never infer ownership from a short suffix or silently start a second
+/// account/issuance lifecycle alongside legacy transaction journals.
+pub(super) fn reject_legacy(directory: &Path) -> io::Result<()> {
+    let Some(segment) = managed_segment(directory) else {
+        return Ok(());
+    };
+    let old = directory.with_file_name(&segment[..segment.len() - 48]);
+    match std::fs::symlink_metadata(old) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other(
+            "legacy ACME directory requires offline migration; see docs/guides/acme-recovery.md",
+        )),
     }
+}
 
-    let slug = slug.trim_matches(['.', '_', '-']);
-    let slug = if slug.is_empty() { "vhost" } else { slug };
-    format!("{slug}-{}", short_sha256_hex(vhost_name.as_bytes()))
+/// Called under the directory's lifecycle lock. A migrated directory can
+/// lack the binding until its first write. Never overwrite an existing one.
+pub(super) fn check_binding(directory: &Path, expected: Option<&str>) -> io::Result<bool> {
+    let Some(segment) = managed_segment(directory) else {
+        return Ok(false);
+    };
+    if let Some(name) = expected
+        && (name.len() > NAME_LIMIT || managed_certificate_segment(name) != segment)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path = directory.join(NAME_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => {}
+    }
+    let mut name = String::new();
+    fluxheim_config::fs_trust::open_regular_file(&path)?
+        .take(NAME_LIMIT as u64 + 1)
+        .read_to_string(&mut name)?;
+    if name.len() > NAME_LIMIT
+        || managed_certificate_segment(&name) != segment
+        || expected.is_some_and(|expected| expected != name)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ACME directory name mismatch",
+        ));
+    }
+    Ok(true)
 }
 
 pub(super) fn short_sha256_hex(input: &[u8]) -> String {

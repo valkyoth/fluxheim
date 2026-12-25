@@ -1,5 +1,92 @@
 use super::*;
 
+#[test]
+fn legacy_names_require_explicit_offline_migration_without_losing_state() {
+    let root = fluxheim_common::test_support::unique_temp_path("name-migration");
+    let legacy = "abc-ba7816bf8f01cfea";
+    let full = "abc-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let accounts = root.join("accounts");
+    let certs = root.join("certificates");
+    let credentials = test_account_credentials();
+    let create_account = || store_account_credentials(&root, "abc", &credentials);
+    let preflight = || crate::acme_certificate_install::preflight_storage(&root, "abc");
+    for parent in [&accounts, &certs] {
+        std::fs::create_dir_all(parent.join(legacy)).unwrap();
+    }
+    assert!(create_account().is_err());
+    assert!(preflight().is_err());
+    for parent in [&accounts, &certs] {
+        assert!(!parent.join(full).exists());
+        std::fs::remove_dir(parent.join(legacy)).unwrap();
+    }
+    let account = create_account().unwrap();
+    let paths = super::install_managed_certificate(
+        &root,
+        "abc",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &["example.test".into()],
+    )
+    .unwrap();
+    assert_eq!(account.path.parent().unwrap(), accounts.join(full));
+    assert_eq!(paths.cert_path.parent().unwrap(), certs.join(full));
+    for parent in [&accounts, &certs] {
+        std::fs::remove_file(parent.join(full).join(".fluxheim-name")).unwrap();
+        std::fs::rename(parent.join(full), parent.join(legacy)).unwrap();
+    }
+    assert!(load_account_credentials(&root, "abc").is_err());
+    assert!(create_account().is_err());
+    assert!(preflight().is_err());
+    for parent in [&accounts, &certs] {
+        std::fs::rename(parent.join(legacy), parent.join(full)).unwrap();
+    }
+    preflight().unwrap();
+    let loaded = load_account_credentials(&root, "abc").unwrap().unwrap();
+    loaded.with_private_key(|actual| {
+        credentials.with_private_key(|expected| assert_eq!(actual, expected))
+    });
+    assert_eq!(
+        std::fs::read(paths.cert_path).unwrap(),
+        test_certificate_pem()
+    );
+    assert_eq!(
+        std::fs::read(paths.key_path).unwrap(),
+        test_private_key_pem()
+    );
+}
+
+#[test]
+fn moved_account_and_certificate_bindings_refuse_reads_and_writes() {
+    let root = fluxheim_common::test_support::unique_temp_path("name-mismatch");
+    let credentials = test_account_credentials();
+    let account = store_account_credentials(&root, "Example", &credentials).unwrap();
+    let paths = super::install_managed_certificate(
+        &root,
+        "Example",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &["example.test".into()],
+    )
+    .unwrap();
+    let wrong = managed_certificate_paths(&root, "example");
+    let other = account_credentials_path(&root, "example");
+    for (from, to) in [
+        (&account.path, &other.path),
+        (&paths.cert_path, &wrong.cert_path),
+    ] {
+        assert_ne!(from, to);
+        std::fs::rename(from.parent().unwrap(), to.parent().unwrap()).unwrap();
+    }
+    assert!(load_account_credentials(&root, "example").is_err());
+    assert!(store_account_credentials(&root, "example", &credentials).is_err());
+    assert!(crate::lock_managed_certificate_pair(&wrong.cert_path, &wrong.key_path).is_err());
+    assert!(crate::acme_certificate_install::preflight_storage(&root, "example").is_err());
+    assert_eq!(
+        std::fs::read(wrong.cert_path).unwrap(),
+        test_certificate_pem()
+    );
+}
+
 #[cfg(feature = "acme-client")]
 #[test]
 fn tls_alpn_01_challenge_store_writes_and_removes_safe_files() {

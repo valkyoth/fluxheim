@@ -59,7 +59,7 @@ def qualify_backoff(smoke, image, frontend, port, tls, cert_dir, original, comma
             with peer.makefile("rb") as stream:
                 if not stream.readline(256).startswith(b"HTTP/1.1 "):
                     raise AssertionError("established TLS connection did not survive issuer failures")
-    healthy_dir = "/fh-acme/certificates/healthy-" + hashlib.sha256(b"healthy").hexdigest()[:16]
+    healthy_dir = "/fh-acme/certificates/healthy-" + hashlib.sha256(b"healthy").hexdigest()
     if read_leaf(cert_dir) != original or "BEGIN CERTIFICATE" not in read_leaf(healthy_dir):
         raise AssertionError("failed target lost its certificate or blocked healthy issuance")
     until(lambda: len(attempts()) >= 3 and

@@ -6,6 +6,39 @@ pub const ACTIVE_DIR: &str = "active";
 pub const LEASE: &str = ".fluxheim-acme.lock";
 pub const MAX_HTTP_01_TOKEN_BYTES: usize = 255;
 
+/// Shared by the gateway and companion. Only the readable slug is normalized;
+/// the full digest binds the exact configured name, including case.
+#[cfg(feature = "acme")]
+pub fn managed_certificate_segment(vhost_name: &str) -> String {
+    let normalized = vhost_name.trim().to_ascii_lowercase();
+    let mut slug = String::with_capacity(normalized.len().min(48));
+    let mut last_was_separator = false;
+
+    for character in normalized.chars() {
+        let safe = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
+        let next = if safe { character } else { '-' };
+        if next == '-' && last_was_separator {
+            continue;
+        }
+        last_was_separator = next == '-';
+        slug.push(next);
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+
+    let slug = slug.trim_matches(['.', '_', '-']);
+    let slug = if slug.is_empty() { "vhost" } else { slug };
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut segment = format!("{slug}-");
+    segment.reserve(64);
+    for byte in Sha256::digest(vhost_name.as_bytes()) {
+        let _ = write!(segment, "{byte:02x}");
+    }
+    segment
+}
+
 pub fn valid_http_01_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= MAX_HTTP_01_TOKEN_BYTES

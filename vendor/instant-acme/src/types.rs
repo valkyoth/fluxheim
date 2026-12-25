@@ -31,6 +31,9 @@ pub enum Error {
     /// RFC 8555 uses problem documents as described in RFC 7807.
     #[error(transparent)]
     Api(#[from] Problem),
+    /// An order lookup returned HTTP 404 with a matching ACME problem.
+    #[error("ACME order no longer found")]
+    OrderNotFound,
     /// Failed from cryptographic operations
     #[error("cryptographic operation failed")]
     Crypto,

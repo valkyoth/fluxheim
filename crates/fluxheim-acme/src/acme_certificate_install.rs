@@ -103,6 +103,7 @@ pub(crate) fn install_for_renewal(
     let ownership = managed_certificate_ownership(storage)?;
     install_certificate_files(
         &paths,
+        Some(vhost_name),
         fullchain_pem,
         private_key_pem,
         ownership,
@@ -133,6 +134,7 @@ fn recover_storage(
     let paths = managed_certificate_paths(storage, vhost_name);
     let ownership = managed_certificate_ownership(storage)?;
     let directory = certificate_directory(&paths)?;
+    reject_legacy_certificate(&directory)?;
     ensure_safe_directory(&directory, &ownership)?;
     let mut lock = InstallLock::acquire(&directory)?;
     #[cfg(unix)]
@@ -141,6 +143,9 @@ fn recover_storage(
     let directory_fd = Some(&directory_fd);
     #[cfg(not(unix))]
     let directory_fd: Option<&CertificateDirectoryFd> = None;
+    if check_write {
+        bind_certificate_name(&directory, vhost_name, ownership.file_owner(), directory_fd)?;
+    }
     recover_interrupted_revocation(&directory, &paths, directory_fd)?;
     recover_interrupted_install(
         &mut lock,
@@ -176,14 +181,45 @@ fn recover_storage(
     Ok(())
 }
 
+fn reject_legacy_certificate(directory: &Path) -> Result<(), AcmeCertificateInstallError> {
+    crate::acme_names::reject_legacy(directory).map_err(|error| AcmeCertificateInstallError::Io {
+        path: directory.to_owned(),
+        error,
+    })
+}
+
+fn bind_certificate_name(
+    directory: &Path,
+    name: &str,
+    owner: fs_ops::ManagedCertificateOwner,
+    fd: Option<&fs_ops::CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    let destination = directory.join(crate::acme_names::NAME_FILE);
+    if !crate::acme_names::check_binding(directory, Some(name)).map_err(|error| {
+        AcmeCertificateInstallError::Io {
+            path: destination.clone(),
+            error,
+        }
+    })? {
+        let temporary = directory.join(".fluxheim-name.tmp");
+        cleanup_backup(directory, &temporary, fd)?;
+        let file = write_new_file(directory, &temporary, name.as_bytes(), 0o600, owner, fd)?;
+        fs_ops::publish_certificate_file(file, directory, &temporary, &destination, fd)?;
+        sync_directory(directory, fd)?;
+    }
+    Ok(())
+}
+
 pub(super) fn install_certificate_files(
     paths: &AcmeCertificatePaths,
+    managed_name: Option<&str>,
     fullchain_pem: &[u8],
     private_key_pem: &[u8],
     ownership: ManagedCertificateOwnership,
     publication: Publication<'_>,
 ) -> Result<(), AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
+    reject_legacy_certificate(&directory)?;
     ensure_safe_directory(&directory, &ownership)?;
     let owner = ownership.file_owner();
     let mut lock = InstallLock::acquire(&directory)?;
@@ -193,6 +229,9 @@ pub(super) fn install_certificate_files(
     let directory_fd = Some(&directory_fd);
     #[cfg(not(unix))]
     let directory_fd: Option<&CertificateDirectoryFd> = None;
+    if let Some(name) = managed_name {
+        bind_certificate_name(&directory, name, owner, directory_fd)?;
+    }
     recover_interrupted_revocation(&directory, paths, directory_fd)?;
     recover_interrupted_install(&mut lock, &directory, paths, owner, directory_fd)?;
     if let Some(id) = publication.order_id {

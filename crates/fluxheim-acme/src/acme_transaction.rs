@@ -161,6 +161,7 @@ fn try_lock(file: &File, shared: bool) -> io::Result<Option<()>> {
 impl AcmeCertificateReadLock {
     fn acquire(directory: &Path) -> io::Result<Self> {
         let file = acquire_lock_file(LOCK_WAIT, true, || try_open_lock_file(directory))?;
+        crate::acme_names::check_binding(directory, None)?;
         Ok(Self { file })
     }
 }
@@ -174,6 +175,7 @@ impl Drop for AcmeCertificateReadLock {
 impl AcmeMutationLock {
     pub(crate) fn acquire(directory: &Path) -> io::Result<Self> {
         let file = acquire_lock_file(LOCK_WAIT, false, || try_open_lock_file(directory))?;
+        crate::acme_names::check_binding(directory, None)?;
         Ok(Self { file })
     }
 
@@ -181,7 +183,11 @@ impl AcmeMutationLock {
         let Some(file) = try_open_lock_file(directory)? else {
             return Ok(None);
         };
-        Ok(try_lock(&file, false)?.map(|()| Self { file }))
+        if try_lock(&file, false)?.is_none() {
+            return Ok(None);
+        }
+        crate::acme_names::check_binding(directory, None)?;
+        Ok(Some(Self { file }))
     }
 }
 

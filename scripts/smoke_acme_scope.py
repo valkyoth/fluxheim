@@ -434,7 +434,7 @@ def qualify(smoke, full, php, legacy):
     log = command([smoke.runtime, "logs", gateway])
     if "1 missing or expiring by release; CA advice not checked" not in log.stdout + log.stderr:
         raise AssertionError("background absolute hold failed to warn about the missing certificate")
-    segment = "scope-" + hashlib.sha256(b"scope").hexdigest()[:16]
+    segment = "scope-" + hashlib.sha256(b"scope").hexdigest()
     code, logs = smoke.launch("off-missing", full, ["status", "--vhost", "scope"],
                               entry="/usr/local/bin/fluxheim-acme", config="off.toml")
     if (not code or "target: scope status=missing renewal=off not_after=missing" not in logs

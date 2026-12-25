@@ -1224,6 +1224,7 @@ dependencies = [
  "rustix",
  "same-file",
  "serde",
+ "sha2 0.11.1",
  "tempfile",
  "toml",
  "windows-permissions",

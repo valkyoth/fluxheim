@@ -43,6 +43,7 @@ pub(crate) fn begin_account_bootstrap(
     ensure_safe_account_directory(&directory)?;
     let mutation_lock = AcmeMutationLock::acquire(&directory)
         .map_err(|error| account_store_io_error(&directory.join(".fluxheim-acme.lock"), error))?;
+    bind_account_name(&directory, issuer_name)?;
     begin_account_bootstrap_locked(
         credentials_path,
         &directory,
@@ -71,6 +72,7 @@ pub(crate) fn try_begin_account_bootstrap(
     else {
         return Ok(AccountStoreAttempt::Contended);
     };
+    bind_account_name(&directory, issuer_name)?;
     begin_account_bootstrap_locked(
         credentials_path,
         &directory,

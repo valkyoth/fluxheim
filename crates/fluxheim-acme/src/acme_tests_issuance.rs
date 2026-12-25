@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 const DIRECTORY: &str = "https://acme.example.test/directory";
 const ORDER: &str = "https://acme.example.test/order/1";
 
+#[path = "acme_tests_issuer_responses.rs"]
+mod issuer_responses;
+
 fn fixture() -> (PathBuf, crate::AcmeRenewalItem) {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-issuance");
     let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);

@@ -8,7 +8,7 @@ publish = false
 description = "Internal Fluxheim configuration schema, parsing, and validation."
 
 [features]
-acme = []
+acme = ["dep:sha2"]
 native-acme-alpn = ["acme"]
 cache = []
 geoip = []
@@ -41,6 +41,7 @@ psl = "2.1.281"
 regex = "1.13.1"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = { version = "0.11.1", optional = true }
 toml = "1.1.8"
 
 [target.'cfg(windows)'.dependencies]

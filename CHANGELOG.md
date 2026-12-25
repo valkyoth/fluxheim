@@ -11,6 +11,13 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- ACME account, certificate and challenge paths now use full SHA-256 suffixes.
+  **Before upgrading**, stop both gateway and companion and
+  [migrate existing directories](docs/guides/acme-recovery.md#managed-name-migration).
+  Old short names are not used as a fallback.
+- Bound issuer retry hints and authorization work, validate every ACME
+  directory fetch, select the ACME TLS provider explicitly, and retire a
+  pending order when the issuer confirms it is missing.
 - Update the sanitization secret-memory dependency to 2.2.2 across the
   workspace and lockfile.
 - Pin Rust 1.101.0 across the workspace, release helpers, RPM minimum, and

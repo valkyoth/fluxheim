@@ -28,18 +28,26 @@ type InnerClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, BodyWrapp
 struct BoundedAcmeHttpClient {
     inner: InnerClient,
     origin: http::uri::Authority,
+    directory: http::Uri,
 }
 
 impl BoundedAcmeHttpClient {
     fn try_new(issuer: &fluxheim_config::AcmeIssuerConfig) -> Result<Self, BoundedAcmeHttpError> {
         let origin =
             endpoint_authority(&issuer.directory_url).ok_or(BoundedAcmeHttpError::Origin)?;
+        let directory = issuer
+            .directory_url
+            .parse()
+            .map_err(|_| BoundedAcmeHttpError::Origin)?;
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let mut connector = HttpConnector::new();
         connector.enforce_http(false);
         connector.set_connect_timeout(Some(ACME_CONNECT_TIMEOUT));
         let https = if let Some(path) = issuer.ca_bundle_file.as_deref() {
             let roots = load_ca_bundle(path)?;
-            let tls = rustls::ClientConfig::builder()
+            let tls = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| BoundedAcmeHttpError::TrustStore(std::io::Error::other(e)))?
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             HttpsConnectorBuilder::new()
@@ -50,7 +58,7 @@ impl BoundedAcmeHttpClient {
                 .wrap_connector(connector)
         } else {
             HttpsConnectorBuilder::new()
-                .with_native_roots()
+                .with_provider_and_native_roots(provider)
                 .map_err(BoundedAcmeHttpError::TrustStore)?
                 .https_only()
                 .enable_http1()
@@ -59,6 +67,7 @@ impl BoundedAcmeHttpClient {
         };
         Ok(Self {
             origin,
+            directory,
             inner: Client::builder(TokioExecutor::new()).build(https),
         })
     }
@@ -76,6 +85,7 @@ impl BoundedAcmeHttpClient {
     async fn request_bounded(
         inner: InnerClient,
         request: http::Request<BodyWrapper<Bytes>>,
+        directory_origin: Option<http::uri::Authority>,
     ) -> Result<BytesResponse, instant_acme::Error> {
         let response = inner
             .request(request)
@@ -86,6 +96,10 @@ impl BoundedAcmeHttpClient {
             .await
             .map_err(|error| instant_acme::Error::Other(Box::new(error)))?;
 
+        if let Some(origin) = directory_origin {
+            parse_directory(&origin, parts.status, &output)
+                .map_err(|e| instant_acme::Error::Other(Box::new(e)))?;
+        }
         Ok(BytesResponse {
             parts,
             body: Box::new(output),
@@ -106,12 +120,18 @@ impl HttpClient for BoundedAcmeHttpClient {
             });
         }
         let inner = self.inner.clone();
+        let directory_origin = (request.method() == http::Method::GET
+            && request.uri().path_and_query() == self.directory.path_and_query())
+        .then(|| self.origin.clone());
         Box::pin(async move {
-            tokio::time::timeout(ACME_REQUEST_TIMEOUT, Self::request_bounded(inner, request))
-                .await
-                .map_err(|_| {
-                    instant_acme::Error::Other(Box::new(BoundedAcmeHttpError::RequestTimeout))
-                })?
+            tokio::time::timeout(
+                ACME_REQUEST_TIMEOUT,
+                Self::request_bounded(inner, request, directory_origin),
+            )
+            .await
+            .map_err(|_| {
+                instant_acme::Error::Other(Box::new(BoundedAcmeHttpError::RequestTimeout))
+            })?
         })
     }
 }
@@ -352,31 +372,10 @@ fn validate_acme_directory_response(
     status: http::StatusCode,
     bytes: &[u8],
 ) -> Result<(), AcmeInstantClientError> {
-    if !status.is_success() {
-        return Err(issuer_probe_error(
-            issuer,
-            format!("ACME directory returned HTTP status {status}"),
-        ));
-    }
-    let directory: DirectoryProbe = serde_json::from_slice(bytes)
-        .map_err(|_| issuer_probe_error(issuer, "response is not a valid ACME directory"))?;
     let origin = endpoint_authority(&issuer.directory_url)
         .ok_or_else(|| issuer_probe_error(issuer, "invalid ACME directory origin"))?;
-    for (name, endpoint) in [
-        ("newNonce", directory.new_nonce.as_str()),
-        ("newAccount", directory.new_account.as_str()),
-        ("newOrder", directory.new_order.as_str()),
-    ] {
-        if !endpoint
-            .parse::<http::Uri>()
-            .is_ok_and(|uri| same_origin(&origin, &uri))
-        {
-            return Err(issuer_probe_error(
-                issuer,
-                format!("ACME directory {name} endpoint is outside the configured HTTPS origin"),
-            ));
-        }
-    }
+    let directory = parse_directory(&origin, status, bytes)
+        .map_err(|e| issuer_probe_error(issuer, bounded(e)))?;
     match (
         directory.meta.terms_of_service.as_deref(),
         issuer.terms_of_service_url.as_deref(),
@@ -387,6 +386,36 @@ fn validate_acme_directory_response(
             issuer: issuer.name.clone(),
         }),
     }
+}
+
+fn parse_directory(
+    origin: &http::uri::Authority,
+    status: http::StatusCode,
+    bytes: &[u8],
+) -> Result<DirectoryProbe, std::io::Error> {
+    if !status.is_success() {
+        return Err(std::io::Error::other(format!(
+            "ACME directory returned HTTP status {status}"
+        )));
+    }
+    let directory: DirectoryProbe = serde_json::from_slice(bytes)
+        .map_err(|_| std::io::Error::other("response is not a valid ACME directory"))?;
+    for (name, endpoint) in [
+        ("newNonce", directory.new_nonce.as_str()),
+        ("newAccount", directory.new_account.as_str()),
+        ("newOrder", directory.new_order.as_str()),
+    ] {
+        if endpoint.contains('#')
+            || !endpoint
+                .parse::<http::Uri>()
+                .is_ok_and(|uri| same_origin(origin, &uri))
+        {
+            return Err(std::io::Error::other(format!(
+                "ACME directory {name} endpoint is outside the configured HTTPS origin"
+            )));
+        }
+    }
+    Ok(directory)
 }
 
 pub(super) fn valid_order_url(directory: &str, url: &str) -> bool {

@@ -22,6 +22,11 @@ operator reconciliation. A directory URL accessor lets Fluxheim verify that
 stored credentials still belong to the configured issuer before using them.
 Neither operation creates an account or changes the client's TLS trust.
 
+Directory and nonce request construction propagates invalid URI errors.
+Retry-After dates and delays are capped at seven days with checked arithmetic.
+Order lookup distinguishes a matching HTTP 404 and ACME 404 problem from
+ambiguous failures so Fluxheim can retire a missing order safely.
+
 The selected provider's active signing-key representation is opaque and does
 not expose a verifiable memory-clearing operation. The patch protects transient
 PKCS#8 copies but does not claim to zeroize Ring/AWS-LC-owned active key state,
@@ -32,7 +37,7 @@ Remove this patch when an upstream release exposes an equivalent API. Before
 updating it, compare every vendored file with the corresponding crates.io source
 and retain a focused test proving key identity, contacts, and EAB behavior.
 `scripts/validate-instant-acme-patch.sh` checks unchanged published files against
-`UPSTREAM-SHA256SUMS`, checks the three intentionally modified files against
+`UPSTREAM-SHA256SUMS`, checks the four intentionally modified files against
 `FLUXHEIM-PATCHED-SHA256SUMS`, and verifies an aggregate patch-set digest in
 `FLUXHEIM-PATCH-SHA256`. The validator also requires every bounded account API
 marker and the protected credential-storage primitives, so neither unchanged

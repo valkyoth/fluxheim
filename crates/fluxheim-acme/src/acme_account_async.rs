@@ -89,6 +89,7 @@ fn try_store_account_credentials(
         return Ok(AccountStoreAttempt::Contended);
     };
     reject_pending_account_mutation(directory)?;
+    acme_account_store::bind_account_name(directory, issuer_name)?;
     store_account_credentials_locked(&credentials_path, directory, credentials)
         .map(AccountStoreAttempt::Acquired)
 }

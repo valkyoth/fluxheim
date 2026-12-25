@@ -63,8 +63,7 @@ impl Client {
         let request = Request::builder()
             .uri(&directory_url)
             .header(USER_AGENT, CRATE_USER_AGENT)
-            .body(BodyWrapper::default())
-            .expect("infallible error should not occur");
+            .body(BodyWrapper::default())?;
         let rsp = http.request(request).await?;
         let body = rsp.body().await.map_err(Error::Other)?;
         Ok(Self {
@@ -139,8 +138,7 @@ impl Client {
             .method(Method::HEAD)
             .uri(&self.directory.new_nonce)
             .header(USER_AGENT, CRATE_USER_AGENT)
-            .body(BodyWrapper::default())
-            .expect("infallible error should not occur");
+            .body(BodyWrapper::default())?;
 
         let rsp = self.http.request(request).await?;
         // https://datatracker.ietf.org/doc/html/rfc8555#section-7.2
@@ -187,12 +185,16 @@ fn retry_after(rsp: &BytesResponse) -> Option<SystemTime> {
         return None;
     }
 
-    Some(match u64::from_str(value) {
+    // FLUXHEIM: bound both forms before converting to a polling deadline.
+    const MAX_DELAY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+    let now = SystemTime::now();
+    let limit = now.checked_add(MAX_DELAY)?;
+    match u64::from_str(value) {
         // `delay-seconds` is a number of seconds to wait
-        Ok(secs) => SystemTime::now() + Duration::from_secs(secs),
+        Ok(secs) => now.checked_add(Duration::from_secs(secs).min(MAX_DELAY)),
         // `HTTP-date` looks like `Fri, 31 Dec 1999 23:59:59 GMT`
-        Err(_) => SystemTime::from(HttpDate::from_str(value).ok()?),
-    })
+        Err(_) => Some(SystemTime::from(HttpDate::from_str(value).ok()?).min(limit)),
+    }
 }
 
 #[cfg(feature = "hyper-rustls")]

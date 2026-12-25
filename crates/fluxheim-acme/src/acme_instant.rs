@@ -198,10 +198,15 @@ pub(super) async fn resume_order(
         .map_err(AcmeRenewalError::CertificateInstall)?;
     // The CA's current state is authoritative even if we crashed between
     // reserving the order and sending the first finalize request.
-    let mut order = account
-        .order(url)
-        .await
-        .map_err(|e| order_error(item, e, &[]))?;
+    let mut order = match account.order(url).await {
+        Ok(order) => order,
+        Err(error) => {
+            if matches!(error, instant_acme::Error::OrderNotFound) {
+                release_order(pending, finalize_started).await?;
+            }
+            return Err(order_error(item, error, &[]));
+        }
+    };
     let pending = if order.state().status == OrderStatus::Ready {
         let domains = item.target.domains.clone();
         let (pending, csr) =
@@ -308,22 +313,33 @@ pub(super) async fn prepare_with_account(
         .map_err(|error| order_error(item, error, &[]))?;
 
     {
+        // Bound issuer work before the iterator makes its first HTTP request.
+        let mut remaining: std::collections::HashSet<_> = item
+            .target
+            .domains
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        if order.state().authorizations.len() > remaining.len() {
+            return Err(acme_cleanup::order_error(io::ErrorKind::InvalidData.into()));
+        }
         let mut authorizations = order.authorizations();
         while let Some(authorization) = authorizations.next().await {
             let mut authorization = authorization.map_err(|error| order_error(item, error, &[]))?;
+            let id = authorization.identifier();
+            let instant_acme::Identifier::Dns(name) = id.identifier else {
+                return Err(acme_cleanup::order_error(io::ErrorKind::InvalidData.into()));
+            };
+            if id.wildcard || !remaining.remove(&name.to_ascii_lowercase()) {
+                return Err(acme_cleanup::order_error(io::ErrorKind::InvalidData.into()));
+            }
             if authorization.status == instant_acme::AuthorizationStatus::Valid {
                 continue;
             }
-
-            let identifier = authorization.identifier().to_string();
-            if !item
-                .target
-                .domains
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(&identifier))
-            {
+            if authorization.status != instant_acme::AuthorizationStatus::Pending {
                 return Err(acme_cleanup::order_error(io::ErrorKind::InvalidData.into()));
             }
+            let identifier = name.clone();
             let mut challenge = authorization
                 .challenge(if alpn {
                     instant_acme::ChallengeType::TlsAlpn01
