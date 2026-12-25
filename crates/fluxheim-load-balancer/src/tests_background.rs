@@ -59,12 +59,20 @@ async fn exec_round_checks_more_members_than_the_parallel_limit() {
 #[tokio::test]
 async fn tcp_health_check_transitions_backend_readiness() {
     install_test_crypto_provider();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let upstream = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    // Keep both ports reserved but not listening during the failed probes.
+    let reserve = || {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        socket
+    };
+    let recovering = reserve();
+    let unavailable = reserve();
 
     let balancer = UpstreamLoadBalancer::from_proxy_config(&ProxyConfig {
-        upstreams: vec![upstream.clone(), "127.0.0.1:1".to_owned()],
+        upstreams: vec![
+            recovering.local_addr().unwrap().to_string(),
+            unavailable.local_addr().unwrap().to_string(),
+        ],
         load_balance: LoadBalanceConfig {
             max_iterations: 8,
             health_check: LoadBalanceHealthCheckConfig {
@@ -90,7 +98,7 @@ async fn tcp_health_check_transitions_backend_readiness() {
     balancer.run_health_check(false).await;
     assert_eq!(balancer.runtime_stats().ready_backend_count, 0);
 
-    let listener = std::net::TcpListener::bind(&upstream).unwrap();
+    let listener = recovering.listen(8).unwrap();
     balancer.run_health_check(false).await;
     assert_eq!(balancer.runtime_stats().ready_backend_count, 0);
     balancer.run_health_check(false).await;
