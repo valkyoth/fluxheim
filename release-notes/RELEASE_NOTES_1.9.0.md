@@ -9,7 +9,9 @@ stop the gateway and companion, back up ACME storage, and
 [migrate the existing directories](../docs/guides/acme-recovery.md#managed-name-migration)
 before starting either 1.9.0 binary. The new names use 64 hexadecimal digits
 instead of 16. The gateway can treat unmigrated certificates as missing.
-Renewal, pending-order discard and revocation resolution refuse the old layout.
+Renewal and pending-order discard refuse the old layout. Migrate before
+starting, resuming or resolving a revocation. A missing certificate at the
+new path does not mean the old certificate has been revoked.
 
 ## Release Outcome
 

@@ -78,6 +78,7 @@ pub(crate) fn open_quarantine(
     compromised: bool,
 ) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
+    reject_legacy_certificate(&directory)?;
     let owner = managed_certificate_owner(&directory)?;
     let mut mutation_lock = InstallLock::acquire(&directory)?;
     #[cfg(unix)]

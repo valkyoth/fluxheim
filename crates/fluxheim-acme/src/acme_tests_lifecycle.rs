@@ -343,6 +343,52 @@ fn compromise_retry_finishes_interrupted_quarantine_before_account_lookup() {
 }
 
 #[test]
+fn revocation_requires_migration_before_quarantining_a_legacy_pair() {
+    let (storage, paths) = installed_revocation_test_pair("acme-revoke-legacy");
+    let directory = paths.cert_path.parent().unwrap();
+    let legacy = directory.with_file_name("example-50d858e0985ecc7f");
+    std::fs::remove_file(directory.join(".fluxheim-name")).unwrap();
+    std::fs::rename(directory, &legacy).unwrap();
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(storage.clone());
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::revoke_with_reason(
+            &config,
+            "example",
+            Some(crate::RevocationReason::KeyCompromise),
+        ))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("requires offline migration"),
+        "{error}"
+    );
+
+    let id = crate::unique_transaction_id().unwrap();
+    for pending in [None, Some(id.as_str())] {
+        let error = crate::acme_certificate_install::open_quarantine(&paths, pending, false)
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("requires offline migration"),
+            "{error}"
+        );
+    }
+    assert!(!directory.exists());
+    assert!(!legacy.join(".revocation.transaction").exists());
+    assert!(legacy.join("fullchain.pem").is_file());
+    assert!(legacy.join("privkey.pem").is_file());
+
+    std::fs::rename(&legacy, directory).unwrap();
+    let quarantine = crate::begin_managed_certificate_quarantine(&paths).unwrap();
+    assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+    drop(quarantine);
+    assert!(paths.cert_path.is_file() && paths.key_path.is_file());
+}
+
+#[test]
 fn unavailable_account_allows_explicit_local_retirement_without_confirming_revocation() {
     use crate::{RevocationAction::*, resolve_revocation};
     let runtime = tokio::runtime::Builder::new_current_thread()
