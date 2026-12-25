@@ -21,7 +21,7 @@ struct Failure {
     count: u32,
     finished: Instant,
     delay: Duration,
-    issuance_consumed: bool,
+    full_cooldown: bool,
     not_after: Option<SystemTime>,
 }
 
@@ -117,7 +117,7 @@ impl<'a> BackgroundRenewals<'a> {
             !self.issuer_pauses.contains_key(&item.target.issuer)
                 && self.failures.get(name).is_none_or(|failure| {
                     start.saturating_duration_since(failure.finished)
-                        >= retry_wait(item, now, failure.delay, failure.issuance_consumed)
+                        >= retry_wait(item, now, failure.delay, failure.full_cooldown)
                 })
         });
         self.prioritize_deferred(&mut queue);
@@ -152,7 +152,7 @@ impl<'a> BackgroundRenewals<'a> {
             if !self.issuer_pauses.contains_key(&item.target.issuer)
                 && let Some(failure) = self.failures.get(&item.target.vhost_name)
             {
-                let wait = retry_wait(&item, now, failure.delay, failure.issuance_consumed);
+                let wait = retry_wait(&item, now, failure.delay, failure.full_cooldown);
                 // Already eligible but skipped by ARI or a hold: the elapsed
                 // retry is not another deadline. Keep the normal cadence.
                 if start.saturating_duration_since(failure.finished) < wait {
@@ -210,18 +210,20 @@ impl<'a> BackgroundRenewals<'a> {
         }
         let prior = self.failures.get(name).map_or(0, |failure| failure.count);
         let policy = &self.config.tls.acme.renewal;
+        // A persistent signing-root mismatch must not turn every tick into an order.
+        let full_cooldown = item.trust_mismatch || completion == Completion::IssuanceConsumed;
         self.failures.insert(
             name.to_owned(),
             Failure {
                 count: prior.saturating_add(1),
                 finished,
                 not_after: item.not_after,
-                delay: if completion == Completion::IssuanceConsumed {
+                delay: if full_cooldown {
                     Duration::from_secs(policy.retry_max_secs)
                 } else {
                     acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs)
                 },
-                issuance_consumed: completion == Completion::IssuanceConsumed,
+                full_cooldown,
             },
         );
     }
@@ -231,9 +233,9 @@ fn retry_wait(
     item: &AcmeRenewalItem,
     now: SystemTime,
     delay: Duration,
-    issuance_consumed: bool,
+    full_cooldown: bool,
 ) -> Duration {
-    if issuance_consumed {
+    if full_cooldown {
         return delay;
     }
     if item.emergency_at > now {
@@ -262,7 +264,7 @@ mod tests {
         let mut worker = BackgroundRenewals::new(&config);
         worker.record(&queue[0], Completion::IssuanceConsumed, Instant::now());
         let failure = worker.failures.get(&queue[0].target.vhost_name).unwrap();
-        assert!(failure.issuance_consumed);
+        assert!(failure.full_cooldown);
         assert_eq!(
             failure.delay.as_secs(),
             config.tls.acme.renewal.retry_max_secs
@@ -303,6 +305,7 @@ mod tests {
             config.tls.acme.renewal.check_interval_secs = interval * 3600;
             let lifetime = Duration::from_secs(hours * 3600);
             let obs = [CertificateObservation {
+                trust_mismatch: false,
                 vhost_name: "example".into(),
                 not_before: now,
                 not_after: now + lifetime,
@@ -333,6 +336,7 @@ mod tests {
         renewal.hold_mode = fluxheim_config::AcmeHoldMode::Absolute;
         renewal.renew_after = Some("2099-01-01T00:00:00Z".parse().unwrap());
         let obs = [CertificateObservation {
+            trust_mismatch: false,
             vhost_name: "example".into(),
             not_before: now,
             not_after: now + Duration::from_secs(7200),

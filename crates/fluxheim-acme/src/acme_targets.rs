@@ -7,8 +7,8 @@ pub struct CertificateInventory {
 }
 
 impl CertificateInventory {
-    /// Only a missing or invalid pair is eligible for replacement. A failed
-    /// filesystem read must not be interpreted as permission to place an order.
+    /// A known trust mismatch requires repair. A failed read of the pair or
+    /// signing roots must not be interpreted as permission to place an order.
     pub fn plan(&self, config: &Config, now: SystemTime) -> Vec<AcmeRenewalItem> {
         let mut queue = plan_renewal_queue(config, &self.observed, now);
         if !self.unreadable.is_empty() {

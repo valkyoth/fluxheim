@@ -107,26 +107,35 @@ fn unreadable_certificate_does_not_trigger_emergency_renewal() {
 }
 
 #[test]
-fn trust_mismatch_preserves_dates_but_does_not_authorize_installation() {
+fn trust_mismatch_preserves_dates_and_requires_verified_repair() {
     let storage = fluxheim_common::test_support::unique_temp_path("acme-root-mismatch");
     let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
     config.tls.acme.storage = Some(storage.clone());
-    install_observed_pair(&mut config);
+    let paths = install_observed_pair(&mut config);
+    let now = std::time::SystemTime::now();
+    let original = observe_configured_certificates(&config).plan(&config, now);
+    assert!(!original[0].due_now && !original[0].trust_mismatch);
     let other = issued_material_for(&["example.test"]);
-    let roots = test_roots(other.0.as_bytes());
-    let issuer = config
+    let roots = config
         .tls
         .acme
         .issuers
-        .iter_mut()
+        .iter()
         .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap()
+        .served_ca_bundle_file
+        .clone()
         .unwrap();
-    issuer.served_ca_bundle_file = Some(roots.clone());
+    std::fs::write(&roots, &other.0).unwrap();
     let inventory = observe_configured_certificates(&config);
     assert_eq!(inventory.observed.len(), 1);
-    let queue = inventory.plan(&config, std::time::SystemTime::now());
-    assert!(!queue[0].due_now);
-    assert_eq!(queue[0].not_after, Some(inventory.observed[0].not_after));
+    assert!(inventory.observed[0].trust_mismatch);
+    let queue = inventory.plan(&config, now);
+    assert!(queue[0].due_now && queue[0].trust_mismatch);
+    assert_eq!(queue[0].due_at, now);
+    assert_eq!(queue[0].not_after, original[0].not_after);
+    assert_eq!(queue[0].routine_at, original[0].routine_at);
+    assert_eq!(queue[0].emergency_at, original[0].emergency_at);
     assert!(
         crate::install_managed_certificate_with_roots(
             &storage,
@@ -138,6 +147,33 @@ fn trust_mismatch_preserves_dates_but_does_not_authorize_installation() {
         )
         .is_err()
     );
+    assert_eq!(
+        std::fs::read(&paths.cert_path).unwrap(),
+        test_certificate_pem()
+    );
+    assert!(observe_configured_certificates(&config).observed[0].trust_mismatch);
+    std::fs::write(&roots, test_certificate_pem()).unwrap();
+    assert_eq!(
+        observe_configured_certificates(&config).plan(&config, now),
+        original
+    );
+    std::fs::write(&roots, &other.0).unwrap();
+    crate::install_managed_certificate_with_roots(
+        &storage,
+        "example",
+        other.0.as_bytes(),
+        other.1.as_bytes(),
+        &["example.test".into()],
+        Some(&roots),
+    )
+    .unwrap();
+    let repaired = observe_configured_certificates(&config).plan(&config, now);
+    assert!(!repaired[0].trust_mismatch && !repaired[0].due_now);
+    std::fs::remove_file(roots).unwrap();
+    let blocked = observe_configured_certificates(&config);
+    assert!(blocked.plan(&config, now).is_empty());
+    assert_eq!(blocked.unreadable.len(), 1);
+    std::fs::remove_dir_all(storage).unwrap();
 }
 
 #[test]
@@ -186,6 +222,7 @@ fn uses_later_of_renew_window_and_operator_date() {
     config.tls.acme.renewal.renew_after =
         Some("1970-01-01T00:18:20Z".parse().expect("valid TOML datetime"));
     let observations = vec![CertificateObservation {
+        trust_mismatch: false,
         vhost_name: "example".to_owned(),
         not_before: UNIX_EPOCH - Duration::from_secs(90 * 86400),
         not_after: UNIX_EPOCH + Duration::from_secs(865_150),
@@ -205,11 +242,13 @@ fn sorts_queue_by_due_time() {
     config.tls.acme.renewal.renew_before_secs = 100;
     let observations = vec![
         CertificateObservation {
+            trust_mismatch: false,
             vhost_name: "later".to_owned(),
             not_before: UNIX_EPOCH,
             not_after: UNIX_EPOCH + Duration::from_secs(1_400),
         },
         CertificateObservation {
+            trust_mismatch: false,
             vhost_name: "earlier".to_owned(),
             not_before: UNIX_EPOCH,
             not_after: UNIX_EPOCH + Duration::from_secs(1_200),
@@ -230,6 +269,7 @@ fn fresh_short_lived_leaves_do_not_loop_and_emergency_still_overrides_holds() {
         let lifetime = Duration::from_secs(hours * 3600);
         let end = start + lifetime;
         let obs = [CertificateObservation {
+            trust_mismatch: false,
             vhost_name: "example".into(),
             not_before: start,
             not_after: end,

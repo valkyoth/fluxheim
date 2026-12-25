@@ -17,13 +17,19 @@ pub(super) fn write_inventory(
     writeln!(out, "acme status targets: {}", targets.len())?;
     writeln!(out, "acme renewal: off (forced renewal is also disabled)")?;
     let mut problems = 0usize;
-    for target in targets {
-        let (status, expiry) = match fluxheim_acme::inspect_managed_leaf_validity(&target) {
-            Ok(Some((start, end))) => {
+    for (target, health) in targets
+        .iter()
+        .zip(fluxheim_acme::inspect_managed_chains(&targets))
+    {
+        let (status, expiry) = match health {
+            Ok(Some(chain)) => {
+                let end = chain.not_after;
                 let status = if end <= now {
                     "expired"
-                } else if start > now {
+                } else if chain.not_before > now {
                     "not-yet-valid"
+                } else if chain.trust_mismatch {
+                    "trust-mismatch"
                 } else if end <= now.saturating_add(7 * 86400) {
                     "expiring"
                 } else {

@@ -6,9 +6,16 @@ fn inventory_config(root: &std::path::Path, names: &[&str]) -> Config {
     config.tls.acme.enabled = true;
     config.tls.acme.renewal.enabled = false;
     config.tls.acme.storage = Some(root.into());
+    let roots = root.with_extension("signing.pem");
+    let fixture = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    std::fs::write(&roots, fixture.cert.pem()).unwrap();
+    for issuer in &mut config.tls.acme.issuers {
+        issuer.served_ca_bundle_file = Some(roots.clone());
+    }
     for &name in names {
         let mut vhost: fluxheim_config::VhostConfig = toml::from_str("name = 'fixture'").unwrap();
         vhost.name = name.into();
+        vhost.hosts = vec!["localhost".into()];
         vhost.tls.enabled = true;
         vhost.tls.acme.enabled = true;
         config.vhosts.push(vhost);
@@ -44,11 +51,7 @@ fn off_status_lists_every_managed_leaf_and_filters_before_reading() {
     }
     std::fs::write(cert("bad"), b"not a certificate").unwrap();
     std::fs::create_dir_all(cert("blocked")).unwrap();
-    std::fs::write(
-        cert("healthy"),
-        include_bytes!("../tests/fixtures/tls/localhost-cert.pem"),
-    )
-    .unwrap();
+    std::fs::copy(root.with_extension("signing.pem"), cert("healthy")).unwrap();
     let (ok, output) = inventory(&config, None, 1800000000);
     assert!(!ok);
     for marker in [
@@ -70,15 +73,11 @@ fn off_status_lists_every_managed_leaf_and_filters_before_reading() {
 #[test]
 fn off_status_uses_leaf_dates_including_exact_warning_and_expiry_boundaries() {
     let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
-    let config = inventory_config(dir.path(), &["dates"]);
+    let config = inventory_config(&dir.path().join("storage"), &["dates"]);
     let target = fluxheim_acme::managed_acme_targets(&config).pop().unwrap();
     let path = &target.certificate.cert_path;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        path,
-        include_bytes!("../tests/fixtures/tls/localhost-cert.pem"),
-    )
-    .unwrap();
+    std::fs::copy(target.served_ca_bundle_file.as_ref().unwrap(), path).unwrap();
     let (start, end) = fluxheim_acme::inspect_managed_leaf_validity(&target)
         .unwrap()
         .unwrap();
@@ -98,6 +97,63 @@ fn off_status_uses_leaf_dates_including_exact_warning_and_expiry_boundaries() {
             "{output}"
         );
     }
+}
+
+#[cfg(feature = "acme-client")]
+#[test]
+fn mismatched_chain_is_unhealthy_even_when_held_or_off() {
+    let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+    let storage = dir.path().join("storage");
+    let mut config = inventory_config(&storage, &["example", "other"]);
+    let domains = vec!["localhost".to_owned()];
+    let pair = rcgen::generate_simple_self_signed(domains.clone()).unwrap();
+    let roots = dir.path().join("initial.pem");
+    let chain = pair.cert.pem();
+    std::fs::write(&roots, &chain).unwrap();
+    let key = sanitization::SecretVec::from_vec(pair.signing_key.serialize_pem().into_bytes());
+    let paths = key
+        .with_secret(|bytes| {
+            fluxheim_acme::install_managed_certificate_with_roots(
+                &storage,
+                "example",
+                chain.as_bytes(),
+                bytes,
+                &domains,
+                Some(&roots),
+            )
+        })
+        .unwrap();
+    config.tls.acme.renewal.enabled = true;
+    let status = |config: &Config, name| {
+        let mut out = Vec::new();
+        let result = write_enabled_status(config, name, &mut out);
+        (result.is_ok(), String::from_utf8(out).unwrap())
+    };
+    let (ok, output) = status(&config, Some("example"));
+    assert!(
+        !ok && output.contains("status=trust-mismatch due_now=true"),
+        "{output}"
+    );
+    assert!(status(&config, Some("other")).0);
+    config.tls.acme.renewal.hold_mode = fluxheim_config::AcmeHoldMode::Absolute;
+    config.tls.acme.renewal.renew_after = Some("2099-01-01T00:00:00Z".parse().unwrap());
+    let (ok, output) = status(&config, None);
+    assert!(
+        !ok && output.contains("status=trust-mismatch due_now=false"),
+        "{output}"
+    );
+    assert!(output.contains("target: other status=held"));
+    config.tls.acme.renewal.enabled = false;
+    std::fs::remove_file(paths.key_path).unwrap();
+    let (ok, output) = inventory(&config, Some("example"), 1800000000);
+    assert!(
+        !ok && output.contains("status=trust-mismatch renewal=off"),
+        "{output}"
+    );
+    for issuer in &mut config.tls.acme.issuers {
+        issuer.served_ca_bundle_file = Some(roots.clone());
+    }
+    assert!(inventory(&config, Some("example"), 1800000000).0);
 }
 
 #[test]

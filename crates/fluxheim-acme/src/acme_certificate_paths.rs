@@ -68,14 +68,10 @@ pub(super) fn observe_with_roots(
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     })?;
     drop(key);
-    let anchors = roots
-        .entry(target.served_ca_bundle_file.clone())
-        .or_insert_with_key(|bundle| super::acme_trust::load_anchors(bundle.as_deref()))
-        .as_ref()
-        .map_err(|_| io::Error::other("cannot load served certificate roots"))?;
-    if super::acme_trust::verify_chain(&chain, &target.domains, anchors).is_err() {
+    let trust_mismatch = !chain_trusted(target, &chain, roots)?;
+    if trust_mismatch {
         log::error!(target: "fluxheim::security",
-            "installed certificate for {:?} does not verify against served roots; retaining normal renewal schedule",
+            "installed certificate for {:?} does not verify against served roots; check signing roots and repair certificate",
             target.vhost_name);
     }
     let (not_before, not_after) = validity_times(&chain)?;
@@ -83,7 +79,46 @@ pub(super) fn observe_with_roots(
         vhost_name: target.vhost_name.clone(),
         not_before,
         not_after,
+        trust_mismatch,
     }))
+}
+
+fn chain_trusted(
+    target: &AcmeRenewalTarget,
+    chain: &[u8],
+    roots: &mut RootCache,
+) -> io::Result<bool> {
+    let anchors = roots
+        .entry(target.served_ca_bundle_file.clone())
+        .or_insert_with_key(|bundle| super::acme_trust::load_anchors(bundle.as_deref()))
+        .as_ref()
+        .map_err(|_| io::Error::other("cannot load served certificate roots"))?;
+    Ok(super::acme_trust::verify_chain(chain, &target.domains, anchors).is_ok())
+}
+
+/// Read-only inventory, not evidence that a corresponding private key exists.
+pub struct ManagedChainHealth {
+    pub not_before: i64,
+    pub not_after: i64,
+    pub trust_mismatch: bool,
+}
+
+/// One result per target, in order. Never opens private keys or starts renewal.
+pub fn inspect_managed_chains(
+    targets: &[AcmeRenewalTarget],
+) -> impl Iterator<Item = io::Result<Option<ManagedChainHealth>>> {
+    let mut roots = RootCache::default();
+    targets.iter().map(move |target| {
+        let Some(chain) = read_bounded_certificate_file(&target.certificate.cert_path)? else {
+            return Ok(None);
+        };
+        let (not_before, not_after) = leaf_dates(&chain)?;
+        Ok(Some(ManagedChainHealth {
+            not_before,
+            not_after,
+            trust_mismatch: !chain_trusted(target, &chain, &mut roots)?,
+        }))
+    })
 }
 
 pub fn load_certificate_not_after(path: &Path) -> io::Result<Option<SystemTime>> {
@@ -119,18 +154,19 @@ fn validity_times(contents: &[u8]) -> io::Result<(SystemTime, SystemTime)> {
 
 /// Inspect only the installed leaf's validity interval; never read the key or schedule renewal.
 pub fn inspect_managed_leaf_validity(target: &AcmeRenewalTarget) -> io::Result<Option<(i64, i64)>> {
-    let file = match fluxheim_config::fs_trust::open_regular_file(&target.certificate.cert_path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let validity = leaf_validity(&read_bounded_open_file(file)?)?;
+    read_bounded_certificate_file(&target.certificate.cert_path)?
+        .map(|chain| leaf_dates(&chain))
+        .transpose()
+}
+
+fn leaf_dates(chain: &[u8]) -> io::Result<(i64, i64)> {
+    let validity = leaf_validity(chain)?;
     let start = validity.not_before.timestamp();
     let end = validity.not_after.timestamp();
     if end < start {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    Ok(Some((start, end)))
+    Ok((start, end))
 }
 
 fn leaf_validity(contents: &[u8]) -> io::Result<x509_parser::certificate::Validity> {

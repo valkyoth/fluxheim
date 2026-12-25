@@ -30,6 +30,8 @@ pub(super) fn run_acme_renew_command(
         let target = &item.target;
         let status = if force_renew {
             "forced"
+        } else if item.trust_mismatch {
+            "trust-mismatch"
         } else if !item.due_now && fluxheim_acme::renewal_held(&config, now) {
             "held"
         } else if item.due_now {

@@ -479,13 +479,21 @@ pub(super) fn print_status(
             std::io::stdout().lock(),
         );
     }
-    if let Some(vhost) = vhost {
-        require_named_target(fluxheim_acme::renewal_targets(&config), vhost)?;
-    }
+    write_enabled_status(&config, vhost, std::io::stdout().lock())
+}
 
+#[cfg(feature = "acme")]
+fn write_enabled_status(
+    config: &Config,
+    vhost: Option<&str>,
+    mut out: impl std::io::Write,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if let Some(vhost) = vhost {
+        require_named_target(fluxheim_acme::renewal_targets(config), vhost)?;
+    }
     let now = std::time::SystemTime::now();
-    let observations = fluxheim_acme::observe_configured_certificates(&config);
-    let queue = observations.plan(&config, now);
+    let observations = fluxheim_acme::observe_configured_certificates(config);
+    let queue = observations.plan(config, now);
     if let Some(failure) = observations
         .unreadable
         .iter()
@@ -497,17 +505,22 @@ pub(super) fn print_status(
         .into_iter()
         .filter(|item| vhost.is_none_or(|name| item.target.vhost_name == name))
         .collect();
-    println!("acme status targets: {}", items.len());
-    if fluxheim_acme::renewal_held(&config, now)
+    writeln!(out, "acme status targets: {}", items.len())?;
+    if fluxheim_acme::renewal_held(config, now)
         && let Some(until) = config.tls.acme.renewal.renew_after
     {
-        println!(
+        writeln!(
+            out,
             "acme renewal hold: {:?} until {until}; not_after is the observed certificate expiry (Unix seconds)",
             config.tls.acme.renewal.hold_mode
-        );
+        )?;
     }
+    let mut unhealthy = false;
     for item in items {
-        let status = if !item.due_now && fluxheim_acme::renewal_held(&config, now) {
+        let status = if item.trust_mismatch {
+            unhealthy = true;
+            "trust-mismatch"
+        } else if !item.due_now && fluxheim_acme::renewal_held(config, now) {
             "held"
         } else if item.not_after.is_none() {
             "missing"
@@ -520,7 +533,8 @@ pub(super) fn print_status(
             .not_after
             .map(system_time_epoch_secs)
             .unwrap_or_else(|| "missing".to_owned());
-        println!(
+        writeln!(
+            out,
             "target: {} status={} due_now={} due_at={} not_after={} issuer={} domains={} certificate=managed schedule=local",
             item.target.vhost_name,
             status,
@@ -529,7 +543,10 @@ pub(super) fn print_status(
             not_after,
             item.target.issuer,
             item.target.domains.join(",")
-        );
+        )?;
+    }
+    if unhealthy {
+        return Err("ACME status: installed certificate trust mismatch; check signing roots and verify the served chain".into());
     }
     Ok(())
 }

@@ -340,11 +340,11 @@ Before ordering, renewal also checks local transaction recovery and storage
 writability; a failed check must be resolved locally before retrying.
 The background worker rechecks unreadable files within the configured initial
 retry delay or one hour, whichever is shorter, subject to the time taken by
-the current pass. A readable, matching certificate and key keep their normal
-renewal dates if the served roots do not verify the chain. Check the logged
-trust error before switching issuers. For a planned staging-to-production
-change, configure the production signing roots and explicitly force renewal
-if needed. New certificates must verify before installation.
+the current pass. A readable pair that fails verification against successfully
+loaded signing roots is reported as `trust-mismatch`. The planner retains its
+actual expiry but schedules repair now. Neither an elective hold nor ARI
+postpones the repair. An absolute hold or disabled renewal still prevents
+automatic orders. A missing or unreadable trust bundle blocks issuance.
 The command prints every target with `status=due`,
 `status=skipped`, or `status=forced`, then reports per-target `renewed:` and
 `failed:` lines. For HTTP-01 failures after challenge files are published, the
@@ -567,7 +567,7 @@ The local planner caps both `renew_before_secs` and the seven-day emergency
 window at one third of the leaf's lifetime. Each renewal pass runs up to four
 issuer queues concurrently and serializes work within each queue. Set `renew_after` to
 a TOML offset datetime such as `2027-01-01T00:00:00Z` to defer routine work.
-The default elective hold permits missing, expired, and emergency-window
+The default elective hold permits missing, expired, untrusted and emergency-window
 certificates to renew immediately; a due ARI recommendation can also override
 the date. Use `hold_mode = "absolute"` for a timed freeze that skips ARI and
 all unforced renewal, or `enabled = false` to turn renewal off, including
@@ -983,6 +983,16 @@ An unreadable or invalid signing bundle at preflight and a rejected HTTPS
 certificate on the CA API use the ordinary per-site delay. In the example
 above, the first retry is eligible after five minutes. These errors do not
 pause other sites using the same issuer.
+
+If you change signing roots, run `fluxheim-acme status` with the same config
+and storage as the gateway. A mismatch returns a nonzero exit code even if
+the certificate has months left. For a planned migration, include both
+trusted roots during the transition when appropriate. For a mistaken change,
+correct the bundle: the next observation rechecks it without needing a restart.
+When a repair fails, the background worker waits `retry_max_secs` before
+retrying that site, including for errors before finalization. A failed
+replacement does not remove the installed pair. Verify the served chain after
+activation; local status is not a live handshake.
 
 When the CA may have accepted the finalization request, a lost response,
 failed certificate download or installation failure immediately uses the

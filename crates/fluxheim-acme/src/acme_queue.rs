@@ -48,9 +48,14 @@ pub fn plan_renewal_queue(
                 .iter()
                 .find(|observation| observation.vhost_name == target.vhost_name);
             let not_after = observed.map(|o| o.not_after);
+            let trust_mismatch = observed.is_some_and(|o| o.trust_mismatch);
             let certificate_due_at = observed.map_or(now, |o| o.deadline(renew_before));
             let emergency = observed.map_or(now, |o| o.deadline(EMERGENCY_RENEWAL_WINDOW));
             let due_at = match (renew_after, renewal.hold_mode) {
+                (Some(hold), fluxheim_config::AcmeHoldMode::Absolute) if trust_mismatch => {
+                    now.max(hold)
+                }
+                _ if trust_mismatch => now,
                 (None, _) => certificate_due_at.min(emergency),
                 (Some(hold), fluxheim_config::AcmeHoldMode::Absolute) => {
                     certificate_due_at.min(emergency).max(hold)
@@ -62,6 +67,7 @@ pub fn plan_renewal_queue(
 
             AcmeRenewalItem {
                 target,
+                trust_mismatch,
                 not_before: observed.map(|o| o.not_before),
                 not_after,
                 routine_at: certificate_due_at,

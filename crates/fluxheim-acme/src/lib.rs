@@ -60,11 +60,14 @@ pub struct CertificateObservation {
     pub vhost_name: String,
     pub not_before: SystemTime,
     pub not_after: SystemTime,
+    /// The pair is readable and matches, but the configured signing roots do not verify it.
+    pub trust_mismatch: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AcmeRenewalItem {
     pub target: AcmeRenewalTarget,
+    pub trust_mismatch: bool,
     pub not_before: Option<SystemTime>,
     pub not_after: Option<SystemTime>,
     pub routine_at: SystemTime,
@@ -296,8 +299,8 @@ pub use acme_certificate_install::{
 use acme_certificate_paths::read_bounded_certificate_file;
 use acme_certificate_paths::{MANAGED_FULLCHAIN_FILE, MANAGED_PRIVATE_KEY_FILE};
 pub use acme_certificate_paths::{
-    inspect_managed_leaf_validity, load_certificate_not_after, managed_certificate_paths,
-    observe_target_certificate,
+    ManagedChainHealth, inspect_managed_chains, inspect_managed_leaf_validity,
+    load_certificate_not_after, managed_certificate_paths, observe_target_certificate,
 };
 use acme_challenges::acme_client_error_message_with_http_01_context;
 pub use acme_challenges::{

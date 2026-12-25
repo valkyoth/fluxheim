@@ -73,6 +73,75 @@ fn background_failure_suppresses_the_next_due_attempt() {
 }
 
 #[test]
+fn trust_repair_respects_absolute_hold_off_and_full_retry_cooldown() {
+    let mut config = held_config("acme-repair");
+    config.tls.acme.renewal.retry_initial_secs = 30;
+    config.tls.acme.renewal.retry_max_secs = 7200;
+    let paths = install_observed_pair(&mut config);
+    let roots = config
+        .tls
+        .acme
+        .issuers
+        .iter()
+        .find(|i| i.name == config.tls.acme.default_issuer)
+        .unwrap()
+        .served_ca_bundle_file
+        .clone()
+        .unwrap();
+    std::fs::write(&roots, issued_material_for(&["example.test"]).0).unwrap();
+    let now = std::time::SystemTime::now();
+    let rt = runtime();
+    let inventory = observe_configured_certificates(&config);
+    let held = inventory.plan(&config, now);
+    assert!(held[0].trust_mismatch && !held[0].due_now);
+    assert!(inventory.plan(&config, held[0].due_at)[0].due_now);
+    assert_eq!(
+        rt.block_on(crate::BackgroundRenewals::new(&config).tick(now))
+            .unwrap()
+            .attempted,
+        0
+    );
+
+    config.tls.acme.renewal.hold_mode = fluxheim_config::AcmeHoldMode::Elective;
+    let repair = inventory.plan(&config, now);
+    assert!(repair[0].due_now);
+    assert!(rt.block_on(crate::acme_ari::due_decision(
+        &repair[0],
+        now,
+        true,
+        async { panic!("ARI cannot defer trust repair") }
+    )));
+    let start = std::time::Instant::now();
+    let mut worker = crate::BackgroundRenewals::new(&config);
+    for (secs, expected) in [(0, 1), (30, 0), (3600, 0), (7199, 0), (7200, 1), (7230, 0)] {
+        let elapsed = Duration::from_secs(secs);
+        let run = rt
+            .block_on(worker.tick_with_clock(now + elapsed, || start + elapsed))
+            .unwrap();
+        assert_eq!(run.attempted, expected);
+        assert_eq!(run.failed.len(), expected);
+        if expected != 0 {
+            // Fixture terms are intentionally not accepted; never contact a CA.
+            assert!(run.failed[0].error.contains("terms of service"));
+        }
+        assert_eq!(
+            std::fs::read(&paths.cert_path).unwrap(),
+            test_certificate_pem()
+        );
+    }
+    config.tls.acme.renewal.enabled = false;
+    assert!(inventory.plan(&config, now).is_empty());
+    assert_eq!(
+        rt.block_on(crate::BackgroundRenewals::new(&config).tick(now))
+            .unwrap()
+            .attempted,
+        0
+    );
+    std::fs::remove_file(roots).unwrap();
+    std::fs::remove_dir_all(config.tls.acme.storage.unwrap()).unwrap();
+}
+
+#[test]
 fn missing_signing_bundle_retries_normally_and_recovers_after_repair() {
     let mut config = held_config("acme-trust-backoff");
     config.tls.acme.renewal.renew_after = None;
@@ -388,6 +457,7 @@ fn hold_blocks_execution_even_for_expired_emergency_or_advisory_candidates() {
         now + Duration::from_secs(90 * 86400),
     ] {
         let observations = [CertificateObservation {
+            trust_mismatch: false,
             vhost_name: "example".into(),
             not_before: now - Duration::from_secs(90 * 86400),
             not_after,
@@ -444,6 +514,7 @@ fn elective_hold_skips_only_routine_renewal_without_issuer_advice() {
         let obs: Vec<_> = expiry
             .into_iter()
             .map(|not_after| CertificateObservation {
+                trust_mismatch: false,
                 vhost_name: "example".into(),
                 not_before: now - Duration::from_secs(90 * 86400),
                 not_after,
@@ -468,6 +539,7 @@ fn elective_hold_accepts_due_advice_but_not_an_unavailable_lookup() {
     config.tls.acme.renewal.hold_mode = fluxheim_config::AcmeHoldMode::Elective;
     let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let obs = [CertificateObservation {
+        trust_mismatch: false,
         vhost_name: "example".into(),
         not_before: now - Duration::from_secs(90 * 86400),
         not_after: now + Duration::from_secs(14 * 86400),

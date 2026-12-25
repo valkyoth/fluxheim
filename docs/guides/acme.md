@@ -215,7 +215,7 @@ decision. Choose the policy under `[tls.acme.renewal]`:
 | Goal | Settings | What happens |
 | --- | --- | --- |
 | Normal renewal (default) | `enabled = true`, no `renew_after` | Use the local schedule and issuer renewal information (ARI). |
-| Delay routine renewals | Future `renew_after`, `hold_mode = "elective"` (default) | Missing certificates, entry into the emergency window, or a due issuer-advised renewal can override the date. |
+| Delay routine renewals | Future `renew_after`, `hold_mode = "elective"` (default) | Missing certificates, a signing-root mismatch, entry into the emergency window, or a due issuer-advised renewal can override the date. |
 | Freeze automatic issuance | Future `renew_after`, `hold_mode = "absolute"` | No unforced order or ARI lookup until the deadline. Explicit force still works. A missing certificate can stay missing. |
 | Turn renewal off | `enabled = false` | No background or CLI renewal targets, even with force. Existing certificates stay installed. Re-enable explicitly; no date re-enables renewal. |
 
@@ -251,11 +251,19 @@ it does not create storage, read the private key, contact the CA or renew.
 For example, `target: shop status=missing renewal=off not_after=missing`
 means the vhost is managed but no certificate is installed.
 
-The exit status is nonzero if a selected leaf is missing, invalid, unreadable,
-not yet valid, expired, or expires within seven days (inclusive). All selected
-vhosts are reported even when one fails. A parsed leaf reports its expiry as
-Unix seconds. A successful inventory checks dates only: it does not prove that
-the live listener serves the leaf or that a client trusts the chain.
+With renewal off, the exit status is nonzero if a selected leaf is missing,
+invalid, unreadable, not yet valid, expired, expires within seven days
+(inclusive), or fails chain verification. All selected vhosts are reported
+even when one fails. A parsed leaf reports its expiry as Unix seconds.
+The check uses the configured signing roots, not a particular client's
+trust store. It does not prove which certificate the live listener serves.
+
+With renewal on or off, `status=trust-mismatch` exits nonzero. Check that
+`served_ca_bundle_file` contains the intended signing roots. An unforced
+repair is due on observation unless renewal is off or absolutely held.
+The background worker waits `retry_max_secs` after a failed repair, even
+in the emergency window. Check the [rotation procedure](certificate-renewal.md#retry-policy)
+before manually requesting another order.
 
 Other scheduling considerations:
 - Both the routine lead time (`renew_before_secs`) and the seven-day emergency

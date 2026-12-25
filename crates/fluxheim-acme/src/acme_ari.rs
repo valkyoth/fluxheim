@@ -96,6 +96,11 @@ pub(super) async fn due_decision(
     lookup_allowed: bool,
     advisory: impl std::future::Future<Output = bool>,
 ) -> bool {
+    // An absolute hold is checked before this loop. ARI cannot postpone a
+    // repair, even if its cached window belongs to a different trust policy.
+    if item.trust_mismatch {
+        return item.due_now;
+    }
     if item.emergency_at <= now {
         return true;
     }
