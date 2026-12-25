@@ -4,6 +4,13 @@
 it from the latest published release, v1.8.3. No 1.9.0 release tag or published
 archives exist yet.
 
+**ACME upgrade required before startup:** If you use managed certificates,
+stop the gateway and companion, back up ACME storage, and
+[migrate the existing directories](../docs/guides/acme-recovery.md#managed-name-migration)
+before starting either 1.9.0 binary. The new names use 64 hexadecimal digits
+instead of 16. The gateway can treat unmigrated certificates as missing.
+Renewal, pending-order discard and revocation resolution refuse the old layout.
+
 ## Release Outcome
 
 Fluxheim 1.9.0 adds bounded local diagnostics, request correlation, operational

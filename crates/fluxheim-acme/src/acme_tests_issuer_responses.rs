@@ -11,18 +11,18 @@ struct Issuer(Arc<Mutex<VecDeque<Reply>>>);
 impl Issuer {
     fn push(&self, path: &'static str, response: http::response::Builder, body: Value) {
         let response = response
-            .header("replay-nonce", "nonce")
+            .header("replay-nonce", crate::unique_transaction_id().unwrap())
             .body(BodyWrapper::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         self.0.lock().unwrap().push_back((path, response));
     }
 
-    async fn account(&self, nonce: &str) -> instant_acme::Account {
+    async fn account(&self, replay_endpoint: &str) -> instant_acme::Account {
         self.push(
             "/directory",
             http::Response::builder(),
             json!({
-                "newNonce": nonce,
+                "newNonce": replay_endpoint,
                 "newAccount": "https://acme.example.test/account",
                 "newOrder": "https://acme.example.test/new",
             }),
@@ -43,7 +43,7 @@ impl HttpClient for Issuer {
         if request.method() == http::Method::HEAD {
             assert_eq!(request.uri().path(), "/nonce");
             let response = http::Response::builder()
-                .header("replay-nonce", "nonce")
+                .header("replay-nonce", crate::unique_transaction_id().unwrap())
                 .body(BodyWrapper::from(Vec::<u8>::new()))
                 .unwrap();
             return Box::pin(async move { Ok(response.into()) });
@@ -54,7 +54,25 @@ impl HttpClient for Issuer {
     }
 }
 
-const NONCE: &str = "https://acme.example.test/nonce";
+const REPLAY_ENDPOINT: &str = "https://acme.example.test/nonce";
+
+#[test]
+fn issuer_returns_fresh_replay_values_separate_from_the_endpoint() {
+    runtime().block_on(async {
+        let ca = Issuer::default();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..2 {
+            let request = http::Request::head(REPLAY_ENDPOINT)
+                .body(BodyWrapper::default())
+                .unwrap();
+            let response = ca.request(request).await.unwrap();
+            let value = response.parts.headers["replay-nonce"].to_str().unwrap();
+            assert_eq!(value.len(), 32);
+            assert!(value.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(seen.insert(value.to_owned()));
+        }
+    });
+}
 
 #[test]
 fn invalid_nonce_is_a_request_error_even_without_directory_filter() {
@@ -78,7 +96,7 @@ fn polling_caps_retry_after_before_deadline_arithmetic() {
             "120",
         ] {
             let ca = Issuer::default();
-            let account = ca.account(NONCE).await;
+            let account = ca.account(REPLAY_ENDPOINT).await;
             let order = json!({"status":"pending", "authorizations":[],
                                "finalize":"https://acme.example.test/finalize"});
             ca.push("/order/1", http::Response::builder(), order.clone());
@@ -116,7 +134,7 @@ fn only_confirmed_missing_orders_release_the_reservation() {
             (404, Value::Null, false),
         ] {
             let ca = Issuer::default();
-            let account = ca.account(NONCE).await;
+            let account = ca.account(REPLAY_ENDPOINT).await;
             ca.push("/order/1", http::Response::builder().status(status), body);
             let (storage, item) = fixture();
             let started = AtomicBool::new(true);
@@ -146,7 +164,7 @@ fn valid_authorizations_are_counted_and_scoped_before_skipping_challenges() {
             (1, vec!["other.test"]),
         ] {
             let ca = Issuer::default();
-            let account = ca.account(NONCE).await;
+            let account = ca.account(REPLAY_ENDPOINT).await;
             let (storage, mut item) = fixture();
             item.target.domains = vec!["a.test".into(), "b.test".into()];
             ca.push("/new", http::Response::builder().status(201).header("location", ORDER), json!({

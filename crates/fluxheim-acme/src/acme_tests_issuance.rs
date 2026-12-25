@@ -46,6 +46,51 @@ fn key() -> SecretVec {
 }
 
 #[test]
+fn legacy_storage_blocks_order_and_revocation_operations_before_creating_a_lease() {
+    let (storage, item) = fixture();
+    let dir = item.target.certificate.cert_path.parent().unwrap();
+    let legacy = dir.with_file_name("example-50d858e0985ecc7f");
+    drop(
+        new(&storage, &item, 0)
+            .reserve(ORDER.into(), [1; 32], key(), 0)
+            .unwrap(),
+    );
+    std::fs::remove_file(dir.join(".fluxheim-name")).unwrap();
+    std::fs::rename(dir, &legacy).unwrap();
+
+    let check = |error: AcmeCertificateInstallError| {
+        assert!(
+            error.to_string().contains("requires offline migration"),
+            "{error}"
+        );
+        assert!(!dir.exists());
+        assert!(legacy.join(".issuance.json").is_file());
+        assert!(legacy.join(".issuance.key").is_file());
+    };
+    check(crate::discard_pending_order(&storage, "example").unwrap_err());
+    check(
+        Flight::begin(&storage, &item.target, DIRECTORY.into(), 3600, 1)
+            .err()
+            .unwrap(),
+    );
+    check(
+        crate::resolve_revocation(
+            &storage,
+            "example",
+            &crate::unique_transaction_id().unwrap(),
+            crate::RevocationAction::ConfirmRevoked,
+        )
+        .unwrap_err(),
+    );
+
+    // The operator can still rename the entire directory and resume the order.
+    std::fs::rename(&legacy, dir).unwrap();
+    let restored = resume(&storage, &item, 1);
+    let (secret, _receipt) = restored.into_parts();
+    assert!(secret.with_secret(|bytes| bytes == test_private_key_pem()));
+}
+
+#[test]
 fn reservations_are_exclusive_scoped_and_expire_even_after_a_clock_rollback() {
     let (storage, item) = fixture();
     let flight = new(&storage, &item, 9000);

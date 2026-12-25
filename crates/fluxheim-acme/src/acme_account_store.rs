@@ -62,7 +62,7 @@ pub fn account_credentials_path(storage: &Path, issuer_name: &str) -> AcmeAccoun
 ///
 /// # Blocking
 ///
-/// Waits indefinitely for the issuer lifecycle lock. Async code should use
+/// Retries issuer lifecycle lock contention for up to 10 seconds. Async code should use
 /// `load_account_credentials_async` instead.
 pub fn load_account_credentials(
     storage: &Path,
@@ -349,7 +349,7 @@ impl AccountDeactivationTransaction {
 ///
 /// # Blocking
 ///
-/// Waits indefinitely for the issuer lifecycle lock. Async code should use
+/// Retries issuer lifecycle lock contention for up to 10 seconds. Async code should use
 /// `store_account_credentials_async` instead.
 pub fn store_account_credentials(
     storage: &Path,
@@ -412,7 +412,7 @@ pub(crate) fn store_account_credentials_locked(
 ///
 /// # Blocking
 ///
-/// Waits indefinitely for the issuer lifecycle lock. Async code should use
+/// Retries issuer lifecycle lock contention for up to 10 seconds. Async code should use
 /// `remove_account_credentials_async` instead.
 pub fn remove_account_credentials(
     storage: &Path,

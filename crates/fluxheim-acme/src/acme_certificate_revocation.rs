@@ -531,6 +531,7 @@ pub fn resolve_revocation(
     }
     let paths = managed_certificate_paths(storage, vhost);
     let directory = certificate_directory(&paths)?;
+    reject_legacy_certificate(&directory)?;
     let owner = managed_certificate_owner(&directory)?;
     let _lock =
         AcmeMutationLock::acquire(&directory).map_err(|error| AcmeCertificateInstallError::Io {

@@ -263,6 +263,7 @@ mod client {
     }
 
     fn lock_flight(storage: &Path, dir: &Path) -> Result<AcmeMutationLock, Error> {
+        reject_legacy_certificate(dir)?;
         let lease = dir.join(".issuance");
         ensure_safe_directory(&lease, &managed_certificate_ownership(storage)?)?;
         AcmeMutationLock::try_acquire(&lease)

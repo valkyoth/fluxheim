@@ -489,6 +489,16 @@ mod tests {
         let error = run("other").unwrap_err();
         assert!(error.to_string().contains("unknown ACME vhost"), "{error}");
         assert!(record.is_file());
+        let legacy = slot.with_file_name("example-50d858e0985ecc7f");
+        std::fs::rename(slot, &legacy).unwrap();
+        let error = run("example").unwrap_err();
+        assert!(
+            error.to_string().contains("requires offline migration"),
+            "{error}"
+        );
+        assert!(!slot.exists());
+        assert!(legacy.join(".issuance.json").is_file());
+        std::fs::rename(&legacy, slot).unwrap();
         run("example").unwrap();
         assert!(!record.exists());
     }
