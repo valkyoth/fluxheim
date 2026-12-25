@@ -81,6 +81,7 @@ fallback managed certificate when no global static default is configured.
 | `terms_of_service_url` | Absent | Reviewed HTTPS terms URL; required when accepting |
 | `allow_unadvertised_terms_of_service` | `false` | Explicit exception for an issuer that does not advertise terms; requires acceptance and URL; not permission to ignore mismatched advertised terms |
 | `ca_bundle_file` | Absent | Optional trusted CA bundle for the issuer client; protected path, relative to config base |
+| `served_ca_bundle_file` | System roots | PEM trust roots for checking the site's installed and newly issued certificate chains. This is separate from the issuer API's `ca_bundle_file`. Relative paths resolve against the config base. |
 | `eab` | Absent for custom entries | Optional external-account-binding table |
 
 Built-in entries start with terms unaccepted. Their EAB environment mappings are:
