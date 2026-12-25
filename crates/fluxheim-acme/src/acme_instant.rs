@@ -50,14 +50,22 @@ pub async fn execute_instant_acme_renewal(
         issuer: issuer.name.clone(),
         message: "ACME preflight worker failed".into(),
     })??;
-    renew_with_preparation(
+    let finalize_started = std::sync::atomic::AtomicBool::new(false);
+    let result = renew_with_preparation(
         storage,
         &item.target,
         issuer.served_ca_bundle_file.as_deref(),
         config.tls.acme.renewal.reload_after_renewal,
-        async |ownership| prepare_renewal(config, item, storage, ownership).await,
+        async |ownership| {
+            prepare_renewal(config, item, storage, ownership, &finalize_started).await
+        },
     )
-    .await
+    .await;
+    if finalize_started.load(std::sync::atomic::Ordering::Acquire) {
+        result.map_err(|error| AcmeRenewalError::AfterFinalize(Box::new(error)))
+    } else {
+        result
+    }
 }
 
 pub(super) async fn renew_with_preparation(
@@ -126,6 +134,7 @@ async fn prepare_renewal(
     item: &AcmeRenewalItem,
     storage: &Path,
     ownership: &mut Option<acme_order::Order>,
+    finalize_started: &std::sync::atomic::AtomicBool,
 ) -> Result<PreparedRenewal, AcmeRenewalError> {
     let alpn = item.target.challenge == AcmeChallenge::TlsAlpn01;
     if alpn {
@@ -228,10 +237,16 @@ async fn prepare_renewal(
     }
 
     let retry_policy = instant_acme::RetryPolicy::new().timeout(Duration::from_secs(60));
-    order
+    let status = order
         .poll_ready(&retry_policy)
         .await
         .map_err(|error| order_error(item, error, &published))?;
+    if status != instant_acme::OrderStatus::Ready {
+        return Err(AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: format!("order not ready: {status:?}"),
+        });
+    }
     let published_challenges = published.len().saturating_add(leases.len());
     for lease in leases.drain(..) {
         lease.close().await.map_err(|_| AcmeRenewalError::Client {
@@ -244,6 +259,7 @@ async fn prepare_renewal(
             issuer: item.target.issuer.clone(),
             message: "certificate signing request generation failed".into(),
         })?;
+    finalize_started.store(true, std::sync::atomic::Ordering::Release);
     order
         .finalize_csr(&csr)
         .await
@@ -331,6 +347,7 @@ async fn execute_instant_acme_queue(
 pub(super) enum Completion {
     Success,
     Failure,
+    IssuanceConsumed,
     IssuedChainRejected,
     Deferred,
 }
@@ -340,9 +357,21 @@ pub(super) async fn execute_by_issuer(
     queue: Vec<&AcmeRenewalItem>,
     completed: impl FnMut(&AcmeRenewalItem, Completion),
 ) -> AcmeRenewalRun {
-    run_queues(queue, completed, |item| {
-        execute_instant_acme_renewal(config, item)
-    })
+    execute_by_issuer_with_budget(config, queue, completed, None).await
+}
+
+pub(super) async fn execute_by_issuer_with_budget(
+    config: &Config,
+    queue: Vec<&AcmeRenewalItem>,
+    completed: impl FnMut(&AcmeRenewalItem, Completion),
+    budget: Option<Duration>,
+) -> AcmeRenewalRun {
+    run_queues(
+        queue,
+        completed,
+        |item| execute_instant_acme_renewal(config, item),
+        budget,
+    )
     .await
 }
 
@@ -353,6 +382,7 @@ async fn run_queues<
     queue: Vec<&'a AcmeRenewalItem>,
     mut completed: impl FnMut(&AcmeRenewalItem, Completion),
     attempt: impl Fn(&'a AcmeRenewalItem) -> F,
+    budget: Option<Duration>,
 ) -> AcmeRenewalRun {
     use futures::{StreamExt, stream::FuturesUnordered};
     const MAX_ACTIVE_ISSUERS: usize = 4;
@@ -374,11 +404,20 @@ async fn run_queues<
     let mut pending: std::collections::VecDeque<_> =
         groups.into_iter().map(|g| (g.into_iter(), 0u8)).collect();
     let mut results = FuturesUnordered::new();
+    let started = std::time::Instant::now();
     let renew = |item, remaining| {
         let future = attempt(item);
         async move { (item, remaining, future.await) }
     };
     loop {
+        let over_budget = budget.is_some_and(|limit| started.elapsed() >= limit);
+        if over_budget {
+            for (group, _) in pending.drain(..) {
+                for deferred in group {
+                    completed(deferred, Completion::Deferred);
+                }
+            }
+        }
         while results.len() < MAX_ACTIVE_ISSUERS {
             let Some((mut group, streak)) = pending.pop_front() else {
                 break;
@@ -403,11 +442,24 @@ async fn run_queues<
             Err(AcmeRenewalError::CertificateInstall(
                 AcmeCertificateInstallError::ServedTrust(_),
             )) => Completion::IssuedChainRejected,
+            Err(AcmeRenewalError::AfterFinalize(error))
+                if matches!(
+                    error.as_ref(),
+                    AcmeRenewalError::CertificateInstall(AcmeCertificateInstallError::ServedTrust(
+                        _
+                    ))
+                ) =>
+            {
+                Completion::IssuedChainRejected
+            }
+            Err(AcmeRenewalError::AfterFinalize(_)) => Completion::IssuanceConsumed,
             Err(_) => Completion::Failure,
         };
         run.attempted = run.attempted.saturating_add(1);
         completed(item, completion);
-        if (streak >= 2 || completion == Completion::IssuedChainRejected) && group.len() != 0 {
+        if (streak >= 2 || completion == Completion::IssuedChainRejected || over_budget)
+            && group.len() != 0
+        {
             let reason = if completion == Completion::IssuedChainRejected {
                 "issued chain trust rejection"
             } else {
@@ -474,6 +526,7 @@ fn only_issued_chain_rejection_stops_the_issuer_queue() {
                     _ => AcmeRenewalError::TrustPreflight(trust),
                 }))
             },
+            None,
         ));
     assert_eq!(deferred, ["wrong-root-1", "wrong-root-2"]);
     assert_eq!((run.attempted, run.failed.len()), (7, 7));
@@ -528,6 +581,7 @@ fn rotate_issuers_and_defer_only_repeated_transport_failures() {
                     }),
                 })
             },
+            None,
         ));
     assert_eq!(&starts.borrow()[..5], ["a", "b", "c", "d", "e"]);
     assert_eq!(run.attempted, 4 * 2 + 5);
@@ -535,4 +589,26 @@ fn rotate_issuers_and_defer_only_repeated_transport_failures() {
     assert_eq!(run.renewed.len(), 1);
     assert_eq!(run.renewed[0].vhost_name, "e-2");
     assert_eq!(run.failed.len(), run.attempted - 1);
+}
+
+#[test]
+fn expired_background_pass_defers_unstarted_renewals() {
+    use crate::tests::{acme_config_with_vhosts, managed_vhost};
+    let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+    let mut deferred = 0;
+    let run = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(run_queues(
+            queue.iter().collect(),
+            |_, completion| {
+                assert!(completion == Completion::Deferred);
+                deferred += 1;
+            },
+            |_| std::future::ready(Err(AcmeRenewalError::MissingStorage)),
+            Some(Duration::ZERO),
+        ));
+    assert_eq!(deferred, queue.len());
+    assert_eq!(run.attempted, 0);
 }

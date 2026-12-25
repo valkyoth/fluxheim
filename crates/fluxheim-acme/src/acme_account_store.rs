@@ -187,7 +187,12 @@ fn read_account_credentials_file(
         .map(Some)
         .map_err(|error| AcmeAccountStoreError::Deserialize {
             path: path.to_path_buf(),
-            message: error.to_string(),
+            message: format!(
+                "invalid JSON ({:?}) at line {}, column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ),
         })
 }
 
@@ -272,6 +277,20 @@ pub(crate) fn try_begin_account_deactivation(
         begin_account_deactivation_locked(active, &directory, lock)?
     };
     Ok(AccountStoreAttempt::Acquired((transaction, credentials)))
+}
+
+#[cfg(feature = "acme-client")]
+pub fn confirm_account_deactivated(
+    storage: &Path,
+    issuer_name: &str,
+) -> Result<(), AcmeAccountStoreError> {
+    match try_begin_account_deactivation(storage, issuer_name, true)? {
+        AccountStoreAttempt::Acquired((transaction, _)) => transaction.complete(),
+        AccountStoreAttempt::Contended => Err(AcmeAccountStoreError::Io {
+            path: account_credentials_path(storage, issuer_name).path,
+            error: io::ErrorKind::WouldBlock.into(),
+        }),
+    }
 }
 
 #[cfg(feature = "acme-client")]

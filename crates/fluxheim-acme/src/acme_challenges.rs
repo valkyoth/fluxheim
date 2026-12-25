@@ -301,7 +301,11 @@ impl AcmeTlsAlpn01ChallengeStore {
                     "ACME TLS-ALPN-01 challenge destination is not a regular file",
                 ));
             }
-            fs::remove_file(path)?;
+            if path == &paths.key_path {
+                crate::acme_secret_file::remove(path, MAX_PRIVATE_KEY_BYTES as u64, None)?;
+            } else {
+                fs::remove_file(path)?;
+            }
             removed = true;
         }
 

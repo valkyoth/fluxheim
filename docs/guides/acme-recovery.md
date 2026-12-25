@@ -297,6 +297,9 @@ copy a backup into active use just because the command failed. Deactivating an
 account is not a substitute for certificate revocation. See
 [accounts and issuers](acme-accounts.md#account-incident-commands) for the
 `account-reconcile` command and what to do if the CA refuses the status read.
+Only after independent issuer confirmation of deactivation, use
+`account-confirm-deactivated --issuer letsencrypt --confirm` to remove pending
+credentials without another CA request. A 401 response is not confirmation.
 
 ## Verify Recovery Separately From Activation
 

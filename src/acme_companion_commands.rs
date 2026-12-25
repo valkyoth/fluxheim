@@ -59,6 +59,15 @@ pub(super) fn run_account_operation(
             }
             return Ok(());
         }
+        "confirm-deactivated" => {
+            let storage = config
+                .tls
+                .acme
+                .storage
+                .as_deref()
+                .ok_or("ACME storage is required")?;
+            fluxheim_acme::confirm_account_deactivated(storage, issuer)?;
+        }
         _ => return Err("unknown ACME account operation".into()),
     }
     println!("acme account {operation}: issuer={issuer} status=ok");

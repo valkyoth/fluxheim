@@ -604,6 +604,31 @@ fn accepted_deactivation_removes_local_credentials() {
 }
 
 #[test]
+fn operator_can_confirm_pending_deactivation_without_ca_request() {
+    let storage = fluxheim_common::test_support::unique_temp_path("account-confirm-deactivated");
+    let credentials: instant_acme::AccountCredentials =
+        serde_json::from_str(test_account_credentials_json()).unwrap();
+    let active = store_account_credentials(&storage, "fixture", &credentials)
+        .unwrap()
+        .path;
+    let transaction =
+        match crate::try_begin_account_deactivation(&storage, "fixture", false).unwrap() {
+            crate::AccountStoreAttempt::Acquired((transaction, _)) => transaction,
+            crate::AccountStoreAttempt::Contended => panic!("account unexpectedly busy"),
+        };
+    transaction.abandon();
+    assert!(!active.exists());
+    crate::confirm_account_deactivated(&storage, "fixture").unwrap();
+    assert!(!active.exists());
+    assert!(
+        crate::load_account_credentials(&storage, "fixture")
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::confirm_account_deactivated(&storage, "fixture").is_err());
+}
+
+#[test]
 fn rejected_deactivation_retains_credentials_until_verified_valid() {
     check_outcome(Outcome::Rejected);
 }

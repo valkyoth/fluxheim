@@ -212,7 +212,7 @@ fn revocation_journal_rejects_unbound_or_unsafe_file_names() {
 fn prepared_revocation_crash_restores_partial_pair() {
     let (storage, paths) = installed_revocation_test_pair("acme-revoke-prepared-crash");
     let quarantine =
-        crate::acme_certificate_install::simulate_prepared_revocation_crash(&paths).unwrap();
+        crate::acme_certificate_install::simulate_prepared_revocation_crash(&paths, false).unwrap();
     assert!(!paths.cert_path.exists());
     assert!(paths.key_path.exists());
 
@@ -235,6 +235,42 @@ fn pair_quarantined_crash_restores_pair_before_remote_contact() {
     assert!(paths.key_path.exists());
     assert!(!certificate.exists());
     assert!(!private_key.exists());
+}
+
+#[test]
+fn compromised_pair_never_restores_before_remote_contact() {
+    let (storage, paths) = installed_revocation_test_pair("acme-compromised-pair-crash");
+    let quarantine =
+        crate::acme_certificate_install::begin_compromised_certificate_quarantine(&paths).unwrap();
+    let (certificate, private_key) = quarantine.abandon();
+
+    assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+    assert!(!paths.cert_path.exists());
+    assert!(!paths.key_path.exists());
+    assert!(certificate.exists());
+    assert!(private_key.exists());
+}
+
+#[test]
+fn compromised_prepared_crash_finishes_quarantine_instead_of_restoring() {
+    let (storage, paths) = installed_revocation_test_pair("acme-compromised-prepared-crash");
+    let certificate =
+        crate::acme_certificate_install::simulate_prepared_revocation_crash(&paths, true).unwrap();
+    assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+    assert!(!paths.cert_path.exists());
+    assert!(!paths.key_path.exists());
+    assert!(certificate.exists());
+    assert!(
+        certificate
+            .with_file_name(
+                certificate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace("fullchain.pem", "privkey.pem")
+            )
+            .exists()
+    );
 }
 
 #[test]

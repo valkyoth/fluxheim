@@ -90,6 +90,14 @@ pub enum AcmeCompanionCommand {
         confirm: bool,
     },
 
+    /// Remove quarantined account credentials after independently confirming deactivation with the issuer.
+    AccountConfirmDeactivated {
+        #[arg(long)]
+        issuer: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+
     /// Revoke the currently installed certificate for an ACME vhost.
     Revoke {
         /// Configured ACME vhost name.
@@ -217,6 +225,18 @@ where
             {
                 let _ = issuer;
                 Err("account reconciliation requires the acme-client feature".into())
+            }
+        }
+        AcmeCompanionCommand::AccountConfirmDeactivated { issuer, confirm } => {
+            if !confirm {
+                return Err("account confirmation requires --confirm".into());
+            }
+            #[cfg(feature = "acme-client")]
+            return run_account_operation(cli.config.as_deref(), &issuer, "confirm-deactivated");
+            #[cfg(not(feature = "acme-client"))]
+            {
+                let _ = issuer;
+                Err("account confirmation requires the acme-client feature".into())
             }
         }
         #[cfg(feature = "acme-client")]

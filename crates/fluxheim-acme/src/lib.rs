@@ -265,6 +265,8 @@ use acme_account_state::{
     reject_pending_account_mutation,
 };
 #[cfg(feature = "acme-client")]
+pub use acme_account_store::confirm_account_deactivated;
+#[cfg(feature = "acme-client")]
 use acme_account_store::{
     AccountBootstrap, AccountDeactivationTransaction, AccountStoreAttempt, PendingAccountBootstrap,
     ensure_safe_account_directory, store_account_credentials_locked, try_begin_account_bootstrap,

@@ -321,37 +321,53 @@ async fn revoke(
         .iter()
         .find(|i| i.name == target.issuer)
         .ok_or_else(|| account_error(&target.issuer, "unknown issuer"))?;
-    let credentials = acme_account_async::load_account_credentials_async(storage, &target.issuer)
-        .await?
-        .filter(|c| matches_directory(c, issuer))
-        .ok_or_else(|| {
-            account_error(
-                &target.issuer,
-                "revocation requires an existing account for this directory",
-            )
-        })?;
-    let status = acme_instant_http::RevocationStatus::default();
-    let builder = status.builder(issuer).await?;
     let compromised = matches!(reason, Some(instant_acme::RevocationReason::KeyCompromise));
+    let load_credentials = || async {
+        acme_account_async::load_account_credentials_async(storage, &target.issuer)
+            .await?
+            .filter(|c| matches_directory(c, issuer))
+            .ok_or_else(|| {
+                account_error(
+                    &target.issuer,
+                    "revocation requires an existing account for this directory",
+                )
+            })
+    };
+    let status = acme_instant_http::RevocationStatus::default();
+    let credentials = if compromised {
+        None
+    } else {
+        Some(load_credentials().await?)
+    };
+    let builder = if compromised {
+        None
+    } else {
+        Some(status.builder(issuer).await?)
+    };
     let pending = transaction.map(str::to_owned);
     let certificate = target.certificate.clone();
-    let issuer = target.issuer.clone();
+    let issuer_name = target.issuer.clone();
     // Early errors restore the pair on this worker. Only RemotePending can
     // cross the await boundary, where cancellation must leave it quarantined.
     let (mut quarantine, leaf) = tokio::task::spawn_blocking(move || {
         let mut quarantine = match pending {
-            Some(id) => acme_certificate_install::open_quarantine(&certificate, Some(&id)),
+            Some(id) => {
+                acme_certificate_install::open_quarantine(&certificate, Some(&id), compromised)
+            }
+            None if compromised => {
+                acme_certificate_install::begin_compromised_certificate_quarantine(&certificate)
+            }
             None => begin_managed_certificate_quarantine(&certificate),
         }
         .map_err(|error| {
             account_error(
-                &issuer,
+                &issuer_name,
                 format!("failed to quarantine certificate before revocation: {error}"),
             )
         })?;
         let certificate_pem = quarantine.read_quarantined_certificate().map_err(|error| {
             account_error(
-                &issuer,
+                &issuer_name,
                 format!("failed to read quarantined certificate: {error}"),
             )
         })?;
@@ -361,12 +377,15 @@ async fn revoke(
             .transpose()
             .map_err(|error| {
                 account_error(
-                    &issuer,
+                    &issuer_name,
                     format!("failed to parse quarantined certificate: {error}"),
                 )
             })?
             .ok_or_else(|| {
-                account_error(&issuer, "quarantined certificate has no leaf certificate")
+                account_error(
+                    &issuer_name,
+                    "quarantined certificate has no leaf certificate",
+                )
             })?;
         if compromised {
             quarantine.mark_compromised()
@@ -375,7 +394,7 @@ async fn revoke(
         }
         .map_err(|error| {
             account_error(
-                &issuer,
+                &issuer_name,
                 format!("failed to persist pending revocation state: {error}"),
             )
         })?;
@@ -383,6 +402,14 @@ async fn revoke(
     })
     .await
     .map_err(|_| account_error(&target.issuer, "ACME quarantine worker failed"))??;
+    let credentials = match credentials {
+        Some(credentials) => credentials,
+        None => load_credentials().await?,
+    };
+    let builder = match builder {
+        Some(builder) => builder,
+        None => status.builder(issuer).await?,
+    };
     let revocation = tokio::time::timeout(ACME_ACCOUNT_OPERATION_TIMEOUT, async {
         let account = builder.from_credentials(credentials).await?;
         account

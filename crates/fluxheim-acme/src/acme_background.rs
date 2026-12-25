@@ -21,6 +21,7 @@ struct Failure {
     count: u32,
     finished: Instant,
     delay: Duration,
+    issuance_consumed: bool,
     not_after: Option<SystemTime>,
 }
 
@@ -116,15 +117,20 @@ impl<'a> BackgroundRenewals<'a> {
             !self.issuer_pauses.contains_key(&item.target.issuer)
                 && self.failures.get(name).is_none_or(|failure| {
                     start.saturating_duration_since(failure.finished)
-                        >= retry_wait(item, now, failure.delay)
+                        >= retry_wait(item, now, failure.delay, failure.issuance_consumed)
                 })
         });
         self.prioritize_deferred(&mut queue);
-        let mut run =
-            acme_ari::execute_due_queue_reporting(config, &queue, now, |item, completion| {
+        let mut run = acme_ari::execute_due_queue_reporting_with_budget(
+            config,
+            &queue,
+            now,
+            |item, completion| {
                 self.record(item, completion, clock());
-            })
-            .await?;
+            },
+            Some(Duration::from_secs(300)),
+        )
+        .await?;
         if !run.renewed.is_empty() {
             // A newly installed certificate may have a much shorter lifetime.
             match acme_storage_async::observe(config).await {
@@ -146,7 +152,7 @@ impl<'a> BackgroundRenewals<'a> {
             if !self.issuer_pauses.contains_key(&item.target.issuer)
                 && let Some(failure) = self.failures.get(&item.target.vhost_name)
             {
-                let wait = retry_wait(&item, now, failure.delay);
+                let wait = retry_wait(&item, now, failure.delay, failure.issuance_consumed);
                 // Already eligible but skipped by ARI or a hold: the elapsed
                 // retry is not another deadline. Keep the normal cadence.
                 if start.saturating_duration_since(failure.finished) < wait {
@@ -188,7 +194,10 @@ impl<'a> BackgroundRenewals<'a> {
             self.issuer_pauses
                 .insert(item.target.issuer.clone(), finished);
         }
-        if completion != Completion::Failure {
+        if !matches!(
+            completion,
+            Completion::Failure | Completion::IssuanceConsumed
+        ) {
             self.failures.remove(name);
             return;
         }
@@ -205,12 +214,21 @@ impl<'a> BackgroundRenewals<'a> {
                     policy.retry_initial_secs,
                     policy.retry_max_secs,
                 ),
+                issuance_consumed: completion == Completion::IssuanceConsumed,
             },
         );
     }
 }
 
-fn retry_wait(item: &AcmeRenewalItem, now: SystemTime, delay: Duration) -> Duration {
+fn retry_wait(
+    item: &AcmeRenewalItem,
+    now: SystemTime,
+    delay: Duration,
+    issuance_consumed: bool,
+) -> Duration {
+    if issuance_consumed {
+        return delay;
+    }
     if item.emergency_at > now {
         return delay;
     }
@@ -228,6 +246,24 @@ fn retry_wait(item: &AcmeRenewalItem, now: SystemTime, delay: Duration) -> Durat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_finalize_failure_is_not_emergency_accelerated() {
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        config.tls.acme.renewal.retry_initial_secs = 7200;
+        config.tls.acme.renewal.retry_max_secs = 7200;
+        let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+        let mut worker = BackgroundRenewals::new(&config);
+        worker.record(&queue[0], Completion::IssuanceConsumed, Instant::now());
+        let failure = worker.failures.get(&queue[0].target.vhost_name).unwrap();
+        assert!(failure.issuance_consumed);
+        assert_eq!(
+            retry_wait(&queue[0], UNIX_EPOCH, failure.delay, true),
+            failure.delay
+        );
+        assert!(retry_wait(&queue[0], UNIX_EPOCH, failure.delay, false) <= EMERGENCY_RETRY_MAX);
+    }
 
     #[test]
     fn wake_at_short_lifetime_deadlines_without_renewing_fresh_leaves() {
@@ -279,14 +315,19 @@ mod tests {
         let emergency = queue[0].emergency_at;
         assert!(!plan_renewal_queue(&config, &obs, emergency)[0].due_now);
         assert_eq!(
-            retry_wait(&queue[0], emergency, Duration::from_secs(3600)),
+            retry_wait(&queue[0], emergency, Duration::from_secs(3600), false),
             Duration::from_secs(800)
         );
         for seconds_left in [900, 60, 1] {
             let near_expiry = obs[0].not_after - Duration::from_secs(seconds_left);
             for (configured, expected) in [(3600, 300), (30, 30)] {
                 assert_eq!(
-                    retry_wait(&queue[0], near_expiry, Duration::from_secs(configured)),
+                    retry_wait(
+                        &queue[0],
+                        near_expiry,
+                        Duration::from_secs(configured),
+                        false
+                    ),
                     Duration::from_secs(expected)
                 );
             }

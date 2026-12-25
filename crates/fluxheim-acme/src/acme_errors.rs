@@ -261,6 +261,7 @@ pub enum AcmeRenewalError {
     },
     TrustPreflight(AcmeCertificateInstallError),
     CertificateInstall(AcmeCertificateInstallError),
+    AfterFinalize(Box<AcmeRenewalError>),
 }
 
 impl fmt::Display for AcmeRenewalError {
@@ -279,6 +280,7 @@ impl fmt::Display for AcmeRenewalError {
                 )
             }
             Self::ExternalAccountBinding(error) => write!(formatter, "{error}"),
+            Self::AfterFinalize(error) => write!(formatter, "{error}"),
             Self::Client { issuer, message } => {
                 write!(formatter, "ACME issuer {issuer:?} failed: {message}")
             }

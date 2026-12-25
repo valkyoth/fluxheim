@@ -103,6 +103,11 @@ fn open_reconciliation_descendant(
 
 #[cfg(unix)]
 fn check_directory(directory: &rustix::fd::OwnedFd, uid: u32) -> io::Result<rustix::fs::Stat> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsFd as _;
+        fluxheim_macos_security::require_non_granting_acl(directory.as_fd())?;
+    }
     let stat = rustix::fs::fstat(directory)?;
     if (stat.st_uid != 0 && stat.st_uid != uid) || stat.st_mode & 0o022 != 0 {
         return Err(io::Error::new(

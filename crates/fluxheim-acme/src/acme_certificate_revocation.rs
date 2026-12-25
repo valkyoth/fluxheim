@@ -58,13 +58,21 @@ pub(crate) struct ManagedCertificateQuarantine {
 pub(crate) fn begin_managed_certificate_quarantine(
     paths: &AcmeCertificatePaths,
 ) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
-    open_quarantine(paths, None)
+    open_quarantine(paths, None, false)
+}
+
+#[cfg(feature = "acme-client")]
+pub(crate) fn begin_compromised_certificate_quarantine(
+    paths: &AcmeCertificatePaths,
+) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
+    open_quarantine(paths, None, true)
 }
 
 #[cfg(feature = "acme-client")]
 pub(crate) fn open_quarantine(
     paths: &AcmeCertificatePaths,
     pending: Option<&str>,
+    compromised: bool,
 ) -> Result<ManagedCertificateQuarantine, AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     let owner = managed_certificate_owner(&directory)?;
@@ -114,7 +122,7 @@ pub(crate) fn open_quarantine(
         error,
     })?;
     let journal = RevocationJournal {
-        key_compromise: false,
+        key_compromise: compromised,
         certificate_name: format!(".revoked-{transaction}-fullchain.pem"),
         private_key_name: format!(".revoked-{transaction}-privkey.pem"),
         transaction,
@@ -196,10 +204,12 @@ impl ManagedCertificateQuarantine {
     }
 
     pub(crate) fn rollback(mut self) -> Result<(), AcmeCertificateInstallError> {
-        if !matches!(
-            self.journal.phase,
-            RevocationPhase::Prepared | RevocationPhase::PairQuarantined
-        ) {
+        if self.journal.key_compromise
+            || !matches!(
+                self.journal.phase,
+                RevocationPhase::Prepared | RevocationPhase::PairQuarantined
+            )
+        {
             return Err(AcmeCertificateInstallError::Transaction(
                 "ACME revocation cannot automatically restore after remote contact".to_owned(),
             ));
@@ -258,10 +268,12 @@ impl Drop for ManagedCertificateQuarantine {
         if !self.active {
             return;
         }
-        if matches!(
-            self.journal.phase,
-            RevocationPhase::Prepared | RevocationPhase::PairQuarantined
-        ) {
+        if !self.journal.key_compromise
+            && matches!(
+                self.journal.phase,
+                RevocationPhase::Prepared | RevocationPhase::PairQuarantined
+            )
+        {
             if let Err(error) = restore_quarantined_pair(
                 &self.directory,
                 &self.paths,
@@ -311,6 +323,12 @@ pub(super) fn recover_interrupted_revocation(
     reject_overlapping_install(directory)?;
     match journal.phase {
         RevocationPhase::Prepared | RevocationPhase::PairQuarantined => {
+            if journal.key_compromise {
+                finish_compromised_quarantine(directory, paths, &journal, directory_fd)?;
+                return Err(AcmeCertificateInstallError::Transaction(
+                    "compromised certificate remains quarantined; retry revocation".into(),
+                ));
+            }
             restore_quarantined_pair(directory, paths, &journal, directory_fd)?;
             clear_revocation_journal(directory, directory_fd)
         }
@@ -333,6 +351,44 @@ pub(super) fn recover_interrupted_revocation(
             Ok(())
         }
     }
+}
+
+fn finish_compromised_quarantine(
+    directory: &Path,
+    paths: &AcmeCertificatePaths,
+    journal: &RevocationJournal,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    for (active, name) in [
+        (&paths.cert_path, &journal.certificate_name),
+        (&paths.key_path, &journal.private_key_name),
+    ] {
+        let quarantined = directory.join(name);
+        let active_exists = certificate_file_exists_regular(directory, active, fd)?;
+        let quarantined_exists = certificate_file_exists_regular(directory, &quarantined, fd)?;
+        match (active_exists, quarantined_exists) {
+            (true, false) => rename_certificate_file(directory, active, &quarantined, fd)?,
+            (false, true) => (),
+            _ => {
+                return Err(AcmeCertificateInstallError::Transaction(
+                    "ambiguous compromised certificate quarantine".into(),
+                ));
+            }
+        }
+    }
+    sync_directory(directory, fd)?;
+    #[cfg(feature = "acme-client")]
+    {
+        let mut pending = journal.clone();
+        pending.phase = RevocationPhase::RemotePending;
+        write_revocation_journal(
+            directory,
+            &pending,
+            managed_certificate_owner(directory)?,
+            fd,
+        )?;
+    }
+    Ok(())
 }
 
 fn purge_key(

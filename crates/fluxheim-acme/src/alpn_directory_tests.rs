@@ -2,6 +2,29 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn write_granting_acl_is_rejected_for_storage_and_alpn() {
+    let root = fluxheim_common::test_support::unique_temp_path("acme-macos-acl");
+    let storage = root.join("storage");
+    let alpn = storage.join(".alpn");
+    fs::create_dir_all(&alpn).unwrap();
+    for path in [&root, &storage, &alpn] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(crate::acme_directory::open_directory_no_symlinks(&storage).is_ok());
+    assert!(directory::check(&storage, false).is_ok());
+    let status = std::process::Command::new("chmod")
+        .arg("+a")
+        .arg("everyone allow add_file")
+        .arg(&alpn)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(crate::acme_directory::open_directory_no_symlinks(&alpn).is_err());
+    assert!(directory::check(&storage, false).is_err());
+}
+
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }

@@ -23,7 +23,7 @@ use fs_ops::open_safe_certificate_directory;
 pub(crate) use fs_ops::reject_existing_symlink_in_path;
 use fs_ops::{
     ManagedCertificateOwnership, certificate_directory, ensure_safe_destination,
-    ensure_safe_directory, managed_certificate_ownership, write_new_file,
+    ensure_safe_directory, managed_certificate_ownership, sync_directory, write_new_file,
 };
 use recovery::{
     CertificateInstallPhase, begin_certificate_install, complete_certificate_install,
@@ -35,7 +35,9 @@ pub(crate) use revocation::simulate_prepared_revocation_crash;
 #[cfg(feature = "acme-client")]
 pub use revocation::{RevocationAction, resolve_revocation};
 #[cfg(feature = "acme-client")]
-pub(crate) use revocation::{begin_managed_certificate_quarantine, open_quarantine};
+pub(crate) use revocation::{
+    begin_compromised_certificate_quarantine, begin_managed_certificate_quarantine, open_quarantine,
+};
 #[cfg(all(feature = "acme-client", test))]
 pub(crate) use revocation_fs::revocation_file_names_valid;
 
@@ -251,6 +253,7 @@ pub(super) fn install_certificate_files(
         lock.record(&directory, &transaction, published, owner, directory_fd)
             .and_then(|()| cleanup_backup(&directory, &cert_backup, directory_fd))
             .and_then(|()| backup::retire_published_key(&key_backup, directory_fd))
+            .and_then(|()| sync_directory(&directory, directory_fd))
             .and_then(|()| complete_certificate_install(&directory, directory_fd))
             .map_err(|_| AcmeCertificateInstallError::PublishedCleanupPending)?;
         Ok(())
@@ -261,7 +264,7 @@ pub(super) fn install_certificate_files(
             recover_interrupted_install(&mut lock, &directory, paths, owner, directory_fd)
         } else {
             cleanup_backup(&directory, &cert_tmp, directory_fd)
-                .and_then(|()| cleanup_backup(&directory, &key_tmp, directory_fd))
+                .and_then(|()| backup::retire_published_key(&key_tmp, directory_fd))
         };
         if let Err(error) = recovery {
             log_acme_certificate_recovery_error(

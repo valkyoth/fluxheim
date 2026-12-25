@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) fn simulate_prepared_revocation_crash(
     paths: &AcmeCertificatePaths,
+    compromised: bool,
 ) -> Result<PathBuf, AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     let owner = managed_certificate_owner(&directory)?;
@@ -21,7 +22,7 @@ pub(crate) fn simulate_prepared_revocation_crash(
         error,
     })?;
     let journal = RevocationJournal {
-        key_compromise: false,
+        key_compromise: compromised,
         certificate_name: format!(".revoked-{transaction}-fullchain.pem"),
         private_key_name: format!(".revoked-{transaction}-privkey.pem"),
         transaction,

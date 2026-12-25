@@ -35,6 +35,16 @@ pub(super) async fn execute_due_queue_reporting(
     now: SystemTime,
     completed: impl FnMut(&AcmeRenewalItem, acme_instant::Completion),
 ) -> Result<AcmeRenewalRun, AcmeRenewalError> {
+    execute_due_queue_reporting_with_budget(config, queue, now, completed, None).await
+}
+
+pub(super) async fn execute_due_queue_reporting_with_budget(
+    config: &Config,
+    queue: &[AcmeRenewalItem],
+    now: SystemTime,
+    completed: impl FnMut(&AcmeRenewalItem, acme_instant::Completion),
+    budget: Option<Duration>,
+) -> Result<AcmeRenewalRun, AcmeRenewalError> {
     let started = std::time::Instant::now();
     let mut due = Vec::new();
     let hold = acme_queue::renewal_deadline(config).filter(|deadline| *deadline > now);
@@ -77,7 +87,7 @@ pub(super) async fn execute_due_queue_reporting(
     if deferred != 0 {
         log::warn!(target: "fluxheim::acme", "elective ACME hold: {deferred} locally due renewals deferred");
     }
-    Ok(acme_instant::execute_by_issuer(config, due, completed).await)
+    Ok(acme_instant::execute_by_issuer_with_budget(config, due, completed, budget).await)
 }
 
 pub(super) async fn due_decision(

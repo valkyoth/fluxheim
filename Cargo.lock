@@ -1134,6 +1134,7 @@ dependencies = [
  "bytes",
  "fluxheim-common",
  "fluxheim-config",
+ "fluxheim-macos-security",
  "fluxheim-windows-security",
  "futures",
  "getrandom 0.4.3",

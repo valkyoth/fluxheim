@@ -58,6 +58,9 @@ x509-parser = { version = "0.18.1", default-features = false, features = ["verif
 fluxheim-windows-security = { path = "../fluxheim-windows-security" }
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+fluxheim-macos-security = { path = "../fluxheim-macos-security" }
+
 [dev-dependencies]
 fluxheim-common = { path = "../fluxheim-common", features = ["test-support"] }
 proptest = "1.12.0"

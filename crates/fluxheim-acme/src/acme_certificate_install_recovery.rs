@@ -176,6 +176,7 @@ pub(super) fn recover_interrupted_install(
                 &cert_tmp,
                 &paths.cert_path,
                 journal.cert_existed,
+                false,
                 directory_fd,
             )?;
             restore_original(
@@ -184,6 +185,7 @@ pub(super) fn recover_interrupted_install(
                 &key_tmp,
                 &paths.key_path,
                 journal.key_existed,
+                true,
                 directory_fd,
             )?;
             sync_directory(directory, directory_fd)?;
@@ -200,7 +202,7 @@ pub(super) fn recover_interrupted_install(
         cleanup_backup(directory, &key_backup, directory_fd)?;
     }
     cleanup_backup(directory, &cert_tmp, directory_fd)?;
-    cleanup_backup(directory, &key_tmp, directory_fd)?;
+    super::backup::retire_published_key(&key_tmp, directory_fd)?;
     cleanup_backup(
         directory,
         &directory.join(format!(".install.{}.journal.tmp", journal.transaction)),
@@ -238,10 +240,27 @@ fn restore_original(
     scratch: &Path,
     destination: &Path,
     existed: bool,
+    secret_key: bool,
     directory_fd: Option<&CertificateDirectoryFd>,
 ) -> Result<(), AcmeCertificateInstallError> {
     if existed {
-        cleanup_backup(directory, scratch, directory_fd)?;
+        if secret_key {
+            super::backup::retire_published_key(scratch, directory_fd)?;
+        } else {
+            cleanup_backup(directory, scratch, directory_fd)?;
+        }
+        if secret_key {
+            if !super::revocation_fs::certificate_file_exists_regular(
+                directory,
+                backup,
+                directory_fd,
+            )? {
+                return Err(AcmeCertificateInstallError::Transaction(
+                    "certificate recovery backup disappeared".into(),
+                ));
+            }
+            super::backup::retire_published_key(destination, directory_fd)?;
+        }
         if !backup_existing_file(directory, backup, scratch, directory_fd)? {
             return Err(AcmeCertificateInstallError::Transaction(
                 "certificate recovery backup disappeared".into(),
@@ -249,7 +268,11 @@ fn restore_original(
         }
         rename_certificate_file(directory, scratch, destination, directory_fd)
     } else {
-        cleanup_backup(directory, destination, directory_fd)
+        if secret_key {
+            super::backup::retire_published_key(destination, directory_fd)
+        } else {
+            cleanup_backup(directory, destination, directory_fd)
+        }
     }
 }
 

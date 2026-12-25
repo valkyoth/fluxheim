@@ -271,6 +271,7 @@ fn publishing_recovery_replays_both_restores_without_consuming_backups() {
             &directory.join(".fullchain.0123456789abcdef0123456789abcdef.tmp"),
             &paths.cert_path,
             true,
+            false,
             directory_fd,
         )
         .unwrap();
@@ -280,6 +281,7 @@ fn publishing_recovery_replays_both_restores_without_consuming_backups() {
                 &key_backup,
                 &directory.join(".privkey.0123456789abcdef0123456789abcdef.tmp"),
                 &paths.key_path,
+                true,
                 true,
                 directory_fd,
             )

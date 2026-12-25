@@ -146,6 +146,7 @@ registration, not as a replacement for the persistent account signing key.
 | `account-rollover --issuer NAME --confirm` | Fails before remote mutation; safe replacement-key journaling is not implemented |
 | `account-deactivate --issuer NAME --confirm` | Quarantines the existing credentials, asks the CA to deactivate the account and removes the pending credentials only on confirmed success |
 | `account-reconcile --issuer NAME --confirm` | Reads the pending account's current status from the CA; changes local credentials only, never resends deactivation |
+| `account-confirm-deactivated --issuer NAME --confirm` | After independent issuer confirmation, removes only quarantined credentials; makes no CA request |
 | `revoke --vhost NAME --confirm` | Certificate operation, not account deactivation; separate quarantine/reload limitations apply |
 
 Pause renewal writers and preserve a private backup before deactivation.
@@ -167,7 +168,10 @@ the credentials; `deactivated` completes local cleanup. A CA can refuse to
 serve a deactivated account: a refusal (including 403 or 404) is not proof of
 either outcome. Keep the credentials quarantined and use the issuer's
 authenticated support channel. If the issuer confirms retirement out of band,
-retire that issuer configuration rather than reactivating a backup. Account
+run `account-confirm-deactivated --issuer letsencrypt --confirm` to retire the
+pending credentials, then retire that issuer configuration. This command trusts
+the operator's external confirmation; a 401 alone is not sufficient evidence.
+It refuses active credentials and does not resend the remote mutation. Account
 deactivation is not certificate revocation.
 
 If the stored credentials do not record the configured directory URL, Fluxheim

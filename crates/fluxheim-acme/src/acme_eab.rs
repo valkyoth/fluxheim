@@ -88,12 +88,10 @@ pub(crate) fn decode_eab_hmac_key(
 
 #[cfg(feature = "acme-client")]
 fn decoded_eab_hmac_key(decoded: Result<Vec<u8>, base64_ng::DecodeError>) -> Option<SecretVec> {
-    match decoded {
-        Ok(decoded) if !decoded.is_empty() && decoded.len() as u64 <= MAX_EAB_SECRET_BYTES => {
-            Some(SecretVec::from_vec(decoded))
-        }
-        _ => None,
-    }
+    let key = SecretVec::from_vec(decoded.ok()?);
+    let valid =
+        key.with_secret(|bytes| !bytes.is_empty() && bytes.len() as u64 <= MAX_EAB_SECRET_BYTES);
+    valid.then_some(key)
 }
 
 fn load_eab_secret(

@@ -18,6 +18,7 @@ pub(super) fn check(storage: &Path, create: bool) -> io::Result<()> {
     let uid = rustix::process::geteuid().as_raw();
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut fd = openat(CWD, "/", flags, Mode::empty())?;
+    check_acl(&fd)?;
     let anchor = fstat(&fd)?;
     // An unmapped owner can have the same displayed UID as unrelated owners.
     // Never derive an ancestor allowlist from the UID returned for "/".
@@ -44,8 +45,20 @@ pub(super) fn check(storage: &Path, create: bool) -> io::Result<()> {
             }
             other => other?,
         };
+        check_acl(&fd)?;
         check_owner(&fstat(&fd)?, uid, private)?;
     }
+    Ok(())
+}
+
+fn check_acl(fd: &rustix::fd::OwnedFd) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsFd as _;
+        fluxheim_macos_security::require_non_granting_acl(fd.as_fd())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = fd;
     Ok(())
 }
 
