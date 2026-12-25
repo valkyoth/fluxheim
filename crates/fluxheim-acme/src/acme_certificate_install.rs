@@ -32,10 +32,12 @@ use recovery::{
     recover_interrupted_install, update_certificate_install_phase,
 };
 use revocation::recover_interrupted_revocation;
-#[cfg(all(feature = "acme-client", test))]
-pub(crate) use revocation::simulate_prepared_revocation_crash;
 #[cfg(feature = "acme-client")]
 pub use revocation::{RevocationAction, resolve_revocation};
+#[cfg(all(feature = "acme-client", test))]
+pub(crate) use revocation::{
+    assert_unconfirmed_receipt, revocation_transaction, simulate_prepared_revocation_crash,
+};
 #[cfg(feature = "acme-client")]
 pub(crate) use revocation::{
     begin_compromised_certificate_quarantine, begin_managed_certificate_quarantine, open_quarantine,

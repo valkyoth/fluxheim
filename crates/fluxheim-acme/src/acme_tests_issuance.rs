@@ -65,6 +65,106 @@ fn reservations_are_exclusive_scoped_and_expire_even_after_a_clock_rollback() {
 }
 
 #[test]
+fn compromise_preserves_only_order_metadata_even_after_an_interrupted_quarantine() {
+    use crate::acme_certificate_install::{
+        begin_compromised_certificate_quarantine, simulate_prepared_revocation_crash,
+    };
+    for interrupted in [false, true] {
+        let (storage, item) = fixture();
+        let paths = install_managed_certificate(
+            &storage,
+            "example",
+            test_certificate_pem(),
+            test_private_key_pem(),
+            &item.target.domains,
+        )
+        .unwrap();
+        let dir = paths.cert_path.parent().unwrap();
+        let (_, pending_key) = crate::acme_key::request(&item.target.domains).unwrap();
+        drop(
+            new(&storage, &item, 0)
+                .reserve(ORDER.into(), [1; 32], pending_key, 0)
+                .unwrap(),
+        );
+        let original = std::fs::read(dir.join(".issuance.json")).unwrap();
+        if interrupted {
+            simulate_prepared_revocation_crash(&paths, true).unwrap();
+            assert!(crate::discard_pending_order(&storage, "example").is_err());
+            assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+        } else {
+            let mut quarantine = begin_compromised_certificate_quarantine(&paths).unwrap();
+            quarantine.mark_remote_pending().unwrap();
+            quarantine.abandon();
+        }
+        let journal = dir.join(".revocation.transaction");
+        let tx = crate::acme_certificate_install::revocation_transaction(&paths, true);
+        let receipt = dir.join(format!(".revocation-order-{tx}.json"));
+        assert_eq!(std::fs::read(&receipt).unwrap(), original);
+        assert!(!paths.key_path.exists());
+        assert!(!dir.join(".issuance.key").exists() && !dir.join(".issuance.json").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&receipt).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let action = if interrupted {
+            crate::RevocationAction::AbandonCompromised
+        } else {
+            crate::RevocationAction::ConfirmRevoked
+        };
+        crate::resolve_revocation(&storage, "example", &tx, action).unwrap();
+        assert!(!journal.exists());
+        assert_eq!(std::fs::read(receipt).unwrap(), original);
+        drop(new(&storage, &item, 1));
+    }
+}
+
+#[test]
+fn blocked_incident_receipt_preserves_metadata_but_does_not_keep_the_key() {
+    let (storage, item) = fixture();
+    let paths = install_managed_certificate(
+        &storage,
+        "example",
+        test_certificate_pem(),
+        test_private_key_pem(),
+        &item.target.domains,
+    )
+    .unwrap();
+    let dir = paths.key_path.parent().unwrap();
+    drop(
+        new(&storage, &item, 0)
+            .reserve(ORDER.into(), [1; 32], key(), 0)
+            .unwrap(),
+    );
+    let original = std::fs::read(dir.join(".issuance.json")).unwrap();
+    crate::acme_certificate_install::simulate_prepared_revocation_crash(&paths, true).unwrap();
+    let tx = crate::acme_certificate_install::revocation_transaction(&paths, false);
+    let receipt = dir.join(format!(".revocation-order-{tx}.json"));
+    std::fs::create_dir(&receipt).unwrap();
+    assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+    assert!(!paths.key_path.exists() && !dir.join(".issuance.key").exists());
+    assert_eq!(std::fs::read(dir.join(".issuance.json")).unwrap(), original);
+    assert!(
+        crate::resolve_revocation(
+            &storage,
+            "example",
+            &tx,
+            crate::RevocationAction::ConfirmRevoked
+        )
+        .is_err()
+    );
+    assert!(dir.join(".revocation.transaction").exists());
+    std::fs::remove_dir(&receipt).unwrap();
+    recover_managed_certificate_transaction(&storage, "example").unwrap();
+    assert_eq!(std::fs::read(receipt).unwrap(), original);
+    assert!(!dir.join(".revocation.transaction").exists());
+    assert!(!dir.join(".issuance.json").exists());
+}
+
+#[test]
 fn changed_target_retires_order_but_domain_reordering_preserves_it() {
     for change in ["domains", "issuer", "directory"] {
         let (storage, mut item) = fixture();
@@ -104,15 +204,9 @@ fn damaged_order_needs_locked_explicit_discard_and_preserves_installed_pair() {
         .reserve(ORDER.into(), [1; 32], key(), 0)
         .unwrap();
     assert!(crate::discard_pending_order(&storage, "example").is_err());
+    let wrong_origin = pending.fixture_record_with_url("https://other.example/order/2");
     drop(pending);
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    value["url"] = "https://other.example/order/2".into();
-    for damaged in [
-        serde_json::to_vec(&value).unwrap(),
-        b"broken".to_vec(),
-        vec![0; 8193],
-    ] {
+    for damaged in [wrong_origin, b"broken".to_vec(), vec![0; 8193]] {
         std::fs::write(&record, damaged).unwrap();
         let error = Flight::begin(&storage, &item.target, DIRECTORY.into(), 3600, 1)
             .err()
@@ -195,7 +289,7 @@ fn manual_publication_supersedes_a_late_download() {
 struct Ca {
     directory: PathBuf,
     calls: Arc<Mutex<Vec<String>>>,
-    refuse: bool,
+    refusal: Option<&'static str>,
     resume_state: Option<&'static str>,
 }
 
@@ -230,6 +324,17 @@ impl instant_acme::HttpClient for Ca {
                     assert!(ca.directory.join(".issuance.json").is_file());
                     assert!(ca.directory.join(".issuance.key").is_file());
                     calls.push(path);
+                    if let Some(reason) = ca.refusal {
+                        if reason == "timeout" {
+                            return Err(instant_acme::Error::Timeout(None));
+                        }
+                        let problem = serde_json::json!({
+                            "type": format!("urn:ietf:params:acme:error:{reason}"), "status": 400
+                        });
+                        return Ok(response.status(400)
+                            .body(instant_acme::BodyWrapper::from(serde_json::to_vec(&problem).unwrap()))
+                            .unwrap().into());
+                    }
                     if ca.resume_state == Some("ready") {
                         use x509_parser::prelude::{FromDer, X509CertificationRequest};
                         let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -246,9 +351,7 @@ impl instant_acme::HttpClient for Ca {
                                 br#"{"status":"valid","authorizations":[],"finalize":"https://acme.example.test/finalize","certificate":"https://acme.example.test/cert"}"#.to_vec()
                             )).unwrap().into());
                     }
-                    if !ca.refuse { return Err(instant_acme::Error::Timeout(None)); }
-                    response = response.status(400);
-                    br#"{"type":"urn:ietf:params:acme:error:badCSR","status":400}"#.to_vec()
+                    return Err(instant_acme::Error::Timeout(None));
                 }
                 (http::Method::POST, "/order/1" | "/cert") => {
                     let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -286,6 +389,61 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn resumed_finalize_only_releases_permanent_request_refusals() {
+    runtime().block_on(async {
+        for (reason, release) in [
+            ("badCSR", true),
+            ("badPublicKey", true),
+            ("rejectedIdentifier", true),
+            ("unsupportedIdentifier", true),
+            ("orderNotReady", false),
+            ("rateLimited", false),
+            ("badNonce", false),
+            ("unauthorized", false),
+            ("malformed", false),
+            ("timeout", false),
+        ] {
+            let (storage, item) = fixture();
+            let dir = item.target.certificate.cert_path.parent().unwrap();
+            let ca = Ca {
+                directory: dir.to_owned(),
+                calls: Default::default(),
+                refusal: Some(reason),
+                resume_state: Some("ready"),
+            };
+            let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))
+                .from_credentials(test_account_credentials())
+                .await
+                .unwrap();
+            drop(
+                new(&storage, &item, 0)
+                    .reserve(ORDER.into(), account_binding(&account), key(), 0)
+                    .unwrap(),
+            );
+            let started = AtomicBool::new(true);
+            let result = resume_order(&item, &account, resume(&storage, &item, 1), &started).await;
+            assert!(result.is_err());
+            assert_eq!(started.load(Ordering::Acquire), !release, "{reason}");
+            // instant-acme retries badNonce twice on the same order.
+            let mut expected = vec!["/order/1", "/finalize"];
+            if reason == "badNonce" {
+                expected.extend(["/finalize", "/finalize"]);
+            }
+            assert_eq!(*ca.calls.lock().unwrap(), expected, "{reason}");
+            for name in [".issuance.json", ".issuance.key"] {
+                assert_eq!(dir.join(name).exists(), !release, "{reason}");
+            }
+            if release {
+                drop(new(&storage, &item, 2));
+            } else {
+                let pending = resume(&storage, &item, 3599);
+                assert_eq!(pending.url(&account).unwrap(), ORDER);
+            }
+        }
+    });
+}
+
+#[test]
 fn restart_before_submission_uses_ca_state_and_never_opens_a_second_order() {
     runtime().block_on(async {
         for state in ["ready", "invalid", "pending", "processing"] {
@@ -300,7 +458,7 @@ fn restart_before_submission_uses_ca_state_and_never_opens_a_second_order() {
             let ca = Ca {
                 directory: directory.clone(),
                 calls: Default::default(),
-                refuse: false,
+                refusal: None,
                 resume_state: Some(state),
             };
             let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))
@@ -360,7 +518,7 @@ fn finalize_reserves_before_post_and_only_definite_refusal_releases_it() {
             let ca = Ca {
                 directory: directory.clone(),
                 calls: Default::default(),
-                refuse,
+                refusal: refuse.then_some("badCSR"),
                 resume_state: None,
             };
             let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))
@@ -412,7 +570,7 @@ fn retry_download_after_restart_preserves_key_and_rechecks_signing_roots() {
         let ca = Ca {
             directory: directory.clone(),
             calls: Default::default(),
-            refuse: false,
+            refusal: None,
             resume_state: None,
         };
         let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))

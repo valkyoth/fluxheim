@@ -358,10 +358,8 @@ fn check_outcome_with(outcome: Outcome, cli: bool) {
         let result = runtime.block_on(crate::revoke_with_reason(&config, "example", reason));
         if matches!(outcome, Outcome::CompromisedDenied) {
             assert!(result.unwrap_err().to_string().contains("quarantined"));
-            let journal =
-                std::fs::read(paths.cert_path.with_file_name(".revocation.transaction")).unwrap();
-            let record: serde_json::Value = serde_json::from_slice(&journal).unwrap();
-            let id = record["transaction"].as_str().unwrap();
+            let transaction = crate::acme_certificate_install::revocation_transaction(&paths, true);
+            let id = transaction.as_str();
             assert!(
                 crate::resolve_revocation(
                     &storage,

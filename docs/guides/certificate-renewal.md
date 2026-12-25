@@ -1010,8 +1010,11 @@ the key, names and current signing roots. Background and CLI renewals,
 including forced renewals, share this reservation on the same storage.
 
 Successful publication clears the reservation. A failed connection before
-submission or a definite refusal such as `badCSR` releases it for ordinary
-retry. Otherwise a new order is allowed only after `retry_max_secs` from
+the first submission or a definite refusal such as `badCSR` releases it for
+ordinary retry. On resumed finalization, only a definitive key, CSR or
+identifier rejection releases it early. A timeout or `orderNotReady` can
+mean an earlier request succeeded, so Fluxheim checks that same order again.
+Otherwise a new order is allowed only after `retry_max_secs` from
 reservation (one hour in this example, 24 hours by default). This deadline
 uses the system clock and survives restarts. A deadline farther ahead than
 the configured maximum is shortened on disk when read. A changed target

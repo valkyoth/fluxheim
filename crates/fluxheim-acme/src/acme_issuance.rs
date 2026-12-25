@@ -62,6 +62,38 @@ pub(super) fn check_current(dir: &Path, id: &str) -> Result<(), Error> {
     }
 }
 
+// Preserve the existing private metadata, never the key. A replay after the
+// rename finds no active order and can finish key retirement idempotently.
+pub(super) fn retire_exposed_order(
+    dir: &Path,
+    transaction: &str,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), Error> {
+    // Archive failure must not prolong key exposure. The revocation journal
+    // still blocks reuse and keeps the failed archive operation retryable.
+    let archived = archive_exposed_order(dir, transaction, fd);
+    backup::retire_published_key(&dir.join(KEY), fd)?;
+    sync_directory(dir, fd)?;
+    archived
+}
+
+fn archive_exposed_order(
+    dir: &Path,
+    transaction: &str,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), Error> {
+    let source = dir.join(JOURNAL);
+    if revocation_fs::certificate_file_exists_regular(dir, &source, fd)? {
+        let receipt = dir.join(format!(".revocation-order-{transaction}.json"));
+        log::error!(target: "fluxheim::security",
+            "pending ACME key may also be compromised; transaction={transaction}; check the order with the issuer and revoke any issued certificate");
+        revocation_fs::ensure_certificate_slot_absent(dir, &receipt, fd)?;
+        fs_ops::rename_certificate_file(dir, &source, &receipt, fd)?;
+    }
+    cleanup_backup(dir, &dir.join(TEMP), fd)?;
+    sync_directory(dir, fd)
+}
+
 pub(super) fn clear(dir: &Path, fd: Option<&CertificateDirectoryFd>) -> Result<(), Error> {
     // A crash must not leave a resumable journal referring to a wiped key.
     cleanup_backup(dir, &dir.join(JOURNAL), fd)?;
@@ -109,6 +141,13 @@ mod client {
     }
 
     impl Pending {
+        #[cfg(test)]
+        pub(crate) fn fixture_record_with_url(&self, url: &str) -> Vec<u8> {
+            let mut record = serde_json::to_value(&self.record).unwrap();
+            record["url"] = url.into();
+            serde_json::to_vec(&record).unwrap()
+        }
+
         pub(crate) fn csr(&self, domains: &[String]) -> Result<Vec<u8>, Error> {
             let csr =
                 acme_key::request_with_key(domains, &self.key).map_err(|_| Error::UnsafePath {
@@ -146,8 +185,10 @@ mod client {
         pub(crate) fn discard(self) -> Result<(), Error> {
             let dir = &self.flight.dir;
             let _lock = InstallLock::acquire(dir)?;
+            let fd = directory_fd(dir)?;
+            ensure_no_revocation(dir, fd.as_ref())?;
             check_current(dir, &self.record.id)?;
-            clear(dir, directory_fd(dir)?.as_ref())
+            clear(dir, fd.as_ref())
         }
     }
 
@@ -229,6 +270,16 @@ mod client {
             .ok_or_else(|| Error::Transaction("ACME issuance already in progress".into()))
     }
 
+    // While revocation is in progress, only its recovery path may retire
+    // an order. It may still need the metadata for incident follow-up.
+    fn ensure_no_revocation(dir: &Path, fd: Option<&CertificateDirectoryFd>) -> Result<(), Error> {
+        revocation_fs::ensure_certificate_slot_absent(
+            dir,
+            &dir.join(revocation::REVOCATION_JOURNAL_FILE),
+            fd,
+        )
+    }
+
     /// Forget local recovery state after operator confirmation. Does not
     /// contact the CA, change the installed pair or resolve any revocation.
     pub fn discard_pending_order(
@@ -239,7 +290,9 @@ mod client {
         let _flight = lock_flight(storage, &dir)?;
         let _lock = InstallLock::acquire(&dir)?;
         // Intentionally independent of parsing: the record may be corrupt.
-        clear(&dir, directory_fd(&dir)?.as_ref())
+        let fd = directory_fd(&dir)?;
+        ensure_no_revocation(&dir, fd.as_ref())?;
+        clear(&dir, fd.as_ref())
     }
 
     impl Flight {
@@ -282,6 +335,7 @@ mod client {
             };
             let dir = &flight.dir;
             let fd = directory_fd(dir)?;
+            ensure_no_revocation(dir, fd.as_ref())?;
             let Some(mut record) = read(dir)? else {
                 // A worker may have died before publishing the metadata.
                 backup::retire_published_key(&dir.join(KEY), fd.as_ref())?;

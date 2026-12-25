@@ -12,7 +12,7 @@ fn roots(path: Option<&Path>) -> Result<Vec<CertificateDer<'static>>, Error> {
     let Some(path) = path else {
         let native = rustls_native_certs::load_native_certs();
         if !native.errors.is_empty() {
-            log::warn!(target: "fluxheim::acme", "system certificate roots loaded with {} errors", native.errors.len());
+            log::warn!(target: "fluxheim::acme", "some system certificate roots could not be loaded");
         }
         return Ok(native.certs);
     };

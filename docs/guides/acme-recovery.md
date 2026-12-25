@@ -241,7 +241,20 @@ An already-revoked response confirms revocation. A definite refusal normally
 restores the pair; a key-compromise request that reaches the pending phase
 keeps it quarantined instead. Timeouts and unclear responses are not refusals.
 
-For a **compromised key**, leave traffic isolated. Fix connectivity or the CA
+For a **compromised key**, leave traffic isolated. Check for a second
+certificate: a pending renewal key was stored beside the installed key and
+may also have been exposed. Fluxheim retires the pending key and preserves
+its order metadata as `.revocation-order-<transaction>.json` in the same
+private directory. Keep this file restricted, even after the revocation
+journal is gone. It is an incident record, not a resumable order.
+
+Check the order with the issuer using its trusted account interface. Review
+the CA's issuance history and, for public names, Certificate Transparency
+logs for unexpected certificates, even if there is no local record. Revoke
+any other affected certificates separately. Revoking the installed
+certificate does not revoke a certificate issued for the pending key.
+
+Fix connectivity or the CA
 configuration, then retry the same quarantined certificate using the 32 hex
 characters from the error's `transaction=` field or the matching
 `.revoked-<transaction>-fullchain.pem` filename:

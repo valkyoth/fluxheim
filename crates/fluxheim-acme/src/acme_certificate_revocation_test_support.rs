@@ -1,5 +1,36 @@
 use super::*;
 
+// Use the same bounded file reader and filename validation as recovery.
+pub(crate) fn revocation_transaction(paths: &AcmeCertificatePaths, remote_pending: bool) -> String {
+    let dir = paths.cert_path.parent().unwrap();
+    #[cfg(unix)]
+    let fd = open_safe_certificate_directory(dir).unwrap();
+    #[cfg(unix)]
+    let fd = Some(&fd);
+    #[cfg(not(unix))]
+    let fd = None;
+    let journal = read_revocation_journal(dir, fd).unwrap().unwrap();
+    validate_revocation_journal(dir, &journal).unwrap();
+    if remote_pending {
+        assert_eq!(journal.phase, RevocationPhase::RemotePending);
+    }
+    journal.transaction
+}
+
+pub(crate) fn assert_unconfirmed_receipt(path: &Path, id: &str) {
+    let expected = RevocationJournal {
+        key_compromise: true,
+        transaction: id.to_owned(),
+        certificate_name: format!(".revoked-{id}-fullchain.pem"),
+        private_key_name: format!(".revoked-{id}-privkey.pem"),
+        phase: RevocationPhase::AbandonedCompromised,
+    };
+    assert_eq!(
+        fs::read(path).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+}
+
 #[test]
 fn interrupted_local_retirement_preserves_unconfirmed_receipt() {
     for key_removed in [false, true] {

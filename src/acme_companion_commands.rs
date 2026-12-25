@@ -149,6 +149,11 @@ pub(super) fn run_revoke(
         super::RevokeReason::AffiliationChanged => RevocationReason::AffiliationChanged,
         super::RevokeReason::CessationOfOperation => RevocationReason::CessationOfOperation,
     });
+    if matches!(reason, Some(RevocationReason::KeyCompromise)) {
+        eprintln!(
+            "Check for .revocation-order-<transaction>.json in this site's certificate directory. A pending key may also be exposed; verify issuance with the CA and revoke any affected certificate separately."
+        );
+    }
     let outcome = match transaction {
         Some(tx) if matches!(reason, Some(RevocationReason::KeyCompromise)) => runtime.block_on(
             fluxheim_acme::retry_key_compromise_revocation(&config, vhost, tx),

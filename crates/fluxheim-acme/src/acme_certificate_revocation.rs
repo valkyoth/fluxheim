@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 #[path = "acme_certificate_revocation_test_support.rs"]
 mod test_support;
 #[cfg(all(test, feature = "acme-client"))]
-pub(crate) use test_support::simulate_prepared_revocation_crash;
+pub(crate) use test_support::{
+    assert_unconfirmed_receipt, revocation_transaction, simulate_prepared_revocation_crash,
+};
 pub(super) const REVOCATION_JOURNAL_FILE: &str = ".revocation.transaction";
 const MAX_REVOCATION_JOURNAL_BYTES: u64 = 4096;
 
@@ -156,9 +158,12 @@ pub(crate) fn open_quarantine(
     quarantine.update_phase(RevocationPhase::PairQuarantined)?;
     // A compromised key must leave the active slot before any fallible
     // cleanup. The revocation journal fences installs until retirement.
-    if compromised && issuance::clear(&quarantine.directory, quarantine.directory_fd()).is_err() {
-        log::error!(target: "fluxheim::security",
-            "pending ACME order cleanup failed; continuing compromise quarantine");
+    if compromised {
+        retire_order_after_quarantine(
+            &quarantine.directory,
+            &quarantine.journal,
+            quarantine.directory_fd(),
+        );
     }
     Ok(quarantine)
 }
@@ -392,6 +397,17 @@ fn resume_compromised_quarantine(
     Ok(())
 }
 
+fn retire_order_after_quarantine(
+    directory: &Path,
+    journal: &RevocationJournal,
+    fd: Option<&CertificateDirectoryFd>,
+) {
+    if issuance::retire_exposed_order(directory, &journal.transaction, fd).is_err() {
+        log::error!(target: "fluxheim::security",
+            "pending ACME order cleanup failed; continuing compromise quarantine; transaction={}", journal.transaction);
+    }
+}
+
 fn finish_compromised_quarantine(
     directory: &Path,
     paths: &AcmeCertificatePaths,
@@ -416,6 +432,7 @@ fn finish_compromised_quarantine(
         }
     }
     sync_directory(directory, fd)?;
+    retire_order_after_quarantine(directory, journal, fd);
     #[cfg(feature = "acme-client")]
     {
         let mut pending = journal.clone();
@@ -463,7 +480,7 @@ fn retire_quarantined_key(
     if journal.key_compromise {
         // Also runs after a crash. Never remove the recovery barrier while
         // a pre-compromise order can still be resumed.
-        issuance::clear(directory, fd)?;
+        issuance::retire_exposed_order(directory, &journal.transaction, fd)?;
     }
     if journal.phase == RevocationPhase::AbandonedCompromised {
         // Keep a durable, explicitly unconfirmed record instead of clearing

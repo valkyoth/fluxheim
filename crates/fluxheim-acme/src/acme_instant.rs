@@ -214,10 +214,12 @@ pub(super) async fn resume_order(
                 .map_err(AcmeRenewalError::CertificateInstall)?;
         // A previous submission may have raced this one. Keep the
         // reservation on an ambiguous response and query again next time.
-        order
-            .finalize_csr(&csr)
-            .await
-            .map_err(|e| order_error(item, e, &[]))?;
+        if let Err(error) = order.finalize_csr(&csr).await {
+            if finalize_rejected(&error, Submission::Resumed) {
+                release_order(pending, finalize_started).await?;
+            }
+            return Err(order_error(item, error, &[]));
+        }
         pending
     } else {
         pending
@@ -412,7 +414,7 @@ pub(super) async fn prepare_with_account(
     .map_err(|_| acme_cleanup::order_error(io::Error::other("ACME reservation worker failed")))??;
     finalize_started.store(true, std::sync::atomic::Ordering::Release);
     if let Err(error) = order.finalize_csr(&csr).await {
-        let rejected = finalize_rejected(&error);
+        let rejected = finalize_rejected(&error, Submission::First);
         let error = order_error(item, error, &published);
         // A timeout or lost response might still have consumed an issuance.
         // Only a failed connection or a definite refusal is safe to retry early.
@@ -440,28 +442,30 @@ pub(super) async fn prepare_with_account(
     Ok(prepared(pending, fullchain_pem, published_challenges))
 }
 
-fn finalize_rejected(error: &instant_acme::Error) -> bool {
+enum Submission {
+    First,
+    Resumed,
+}
+
+fn finalize_rejected(error: &instant_acme::Error, submission: Submission) -> bool {
     let instant_acme::Error::Api(problem) = error else {
         return false;
     };
-    problem.status.is_none_or(|s| (400..500).contains(&s))
-        && matches!(
-            problem
-                .r#type
-                .as_deref()
-                .and_then(|t| t.strip_prefix("urn:ietf:params:acme:error:")),
-            Some(
-                "badCSR"
-                    | "badNonce"
-                    | "badPublicKey"
-                    | "malformed"
-                    | "orderNotReady"
-                    | "rejectedIdentifier"
-                    | "unauthorized"
-                    | "unsupportedIdentifier"
-                    | "rateLimited"
-            )
-        )
+    if problem.status.is_some_and(|s| !(400..500).contains(&s)) {
+        return false;
+    }
+    match problem
+        .r#type
+        .as_deref()
+        .and_then(|t| t.strip_prefix("urn:ietf:params:acme:error:"))
+    {
+        Some("badCSR" | "badPublicKey" | "rejectedIdentifier" | "unsupportedIdentifier") => true,
+        // These reject this submission, but say nothing about an earlier one.
+        Some("badNonce" | "malformed" | "orderNotReady" | "unauthorized" | "rateLimited") => {
+            matches!(submission, Submission::First)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(feature = "acme-client")]
@@ -815,7 +819,16 @@ fn finalize_requires_an_unambiguous_refusal_for_early_retry() {
             }))
             .unwrap(),
         );
-        assert_eq!(finalize_rejected(&error), expected);
+        assert_eq!(finalize_rejected(&error, Submission::First), expected);
+        assert_eq!(
+            finalize_rejected(&error, Submission::Resumed),
+            expected && problem == "badCSR"
+        );
     }
-    assert!(!finalize_rejected(&instant_acme::Error::Timeout(None)));
+    for submission in [Submission::First, Submission::Resumed] {
+        assert!(!finalize_rejected(
+            &instant_acme::Error::Timeout(None),
+            submission
+        ));
+    }
 }

@@ -313,10 +313,8 @@ fn compromise_retry_finishes_interrupted_quarantine_before_account_lookup() {
                 .abandon()
                 .0
         };
-        let journal = cert.with_file_name(".revocation.transaction");
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
-        let id = record["transaction"].as_str().unwrap();
+        let transaction = crate::acme_certificate_install::revocation_transaction(&paths, false);
+        let id = transaction.as_str();
         let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
         config.tls.acme.storage = Some(storage.clone());
         let retry = |tx: &str| {
@@ -335,9 +333,10 @@ fn compromise_retry_finishes_interrupted_quarantine_before_account_lookup() {
             assert!(message.contains("usable account"), "{message}");
             assert!(!paths.key_path.exists() && !paths.cert_path.exists());
             assert!(cert.exists());
-            let record: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
-            assert_eq!(record["phase"], "remote-pending");
+            assert_eq!(
+                crate::acme_certificate_install::revocation_transaction(&paths, true),
+                id
+            );
         }
         std::fs::remove_dir_all(storage).unwrap();
     }
@@ -371,17 +370,16 @@ fn unavailable_account_allows_explicit_local_retirement_without_confirming_revoc
             .unwrap_err()
             .to_string();
         let journal = paths.key_path.with_file_name(".revocation.transaction");
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
-        let id = record["transaction"].as_str().unwrap();
+        let transaction = crate::acme_certificate_install::revocation_transaction(&paths, true);
+        let id = transaction.as_str();
         assert!(
             message.contains("quarantined")
                 && message.contains(id)
                 && message.contains("usable account"),
             "{message}"
         );
-        let key = journal.with_file_name(record["private_key_name"].as_str().unwrap());
-        let cert = journal.with_file_name(record["certificate_name"].as_str().unwrap());
+        let key = journal.with_file_name(format!(".revoked-{id}-privkey.pem"));
+        let cert = journal.with_file_name(format!(".revoked-{id}-fullchain.pem"));
         let apply = |tx: &str, action| resolve_revocation(&storage, "example", tx, action);
         assert!(apply(id, ConfirmNotRevoked).is_err());
         assert!(apply(&"0".repeat(32), AbandonCompromised).is_err());
@@ -393,10 +391,7 @@ fn unavailable_account_allows_explicit_local_retirement_without_confirming_revoc
         #[cfg(unix)]
         assert_eq!(witness.metadata().unwrap().len(), 0);
         let receipt = journal.with_file_name(format!(".revocation-unconfirmed-{id}.json"));
-        let retired: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
-        assert_eq!(retired["phase"], "abandoned-compromised");
-        assert_eq!(retired["transaction"], id);
+        crate::acme_certificate_install::assert_unconfirmed_receipt(&receipt, id);
         assert_eq!(std::fs::read(&cert).unwrap(), test_certificate_pem());
         let replacement = rcgen::generate_simple_self_signed(vec!["example.test".into()]).unwrap();
         install_managed_certificate(
