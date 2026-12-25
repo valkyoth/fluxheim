@@ -50,6 +50,7 @@ process. Verify challenge readiness and the served certificate after restart.
 | `accounts/<issuer-segment>/.credentials.bootstrap.pending` | Recoverable registration key and issuer binding | Do not delete to force a new registration |
 | `accounts/<issuer-segment>/.credentials.deactivation.pending` | Quarantined credentials during deactivation | Ambiguous state requires investigation |
 | `certificates/<vhost-segment>/fullchain.pem` and `privkey.pem` | Installed site certificate/key | Treat as one coherent pair |
+| `.issuance.json` and `.issuance.key` in a certificate directory | Pending order, new-order deadline and matching private key | Preserve together with the original account. Protect the pending key like the installed key. |
 | `.install.transaction` and `.revocation.transaction` in a certificate directory | Install/revocation phase records | Preserve with their referenced files; never hand-edit phases |
 | `.reload-generation` in a certificate directory | Latest automatic activation request, a random transaction ID | Preserve with the pair. Its presence does not prove a listener loaded it. |
 | `.fullchain.pem.previous`, `.privkey.pem.previous`, `.revoked-<transaction>-...` files | Recovery/incident material | Not arbitrary cache; private-key material remains sensitive |
@@ -105,6 +106,12 @@ if they take the total time past 180 seconds. A successful install still
 counts toward reload when challenge cleanup fails. Allow for storage latency
 when setting supervisor timeouts. If you interrupt the process, check both
 the on-disk pair and the certificate served by the listener before retrying.
+
+If finalization may have succeeded but the download failed, keep the same
+storage, issuer, account and domain set. During the [reservation interval](certificate-renewal.md#retry-policy)
+the next eligible renewal retrieves the existing order, even after restart.
+If the chain was rejected, check the signing roots before retrying. Do not
+delete the reservation or replace its key to force a new order.
 
 Fluxheim validates issued material before publication: parsing, current leaf
 validity, server-auth use, requested DNS names and private-key match. Installation

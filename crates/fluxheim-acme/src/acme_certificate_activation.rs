@@ -61,6 +61,8 @@ impl InstallLock {
         owner: ManagedCertificateOwner,
         directory_fd: Option<&CertificateDirectoryFd>,
     ) -> Result<(), AcmeCertificateInstallError> {
+        // The published install journal makes this cleanup replayable after a crash.
+        issuance::clear(directory, directory_fd)?;
         let destination = directory.join(GENERATION);
         if phase == CertificateInstallPhase::PublishedReload {
             let temporary = directory.join(".reload-generation.tmp");

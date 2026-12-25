@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 mod test_support;
 #[cfg(all(test, feature = "acme-client"))]
 pub(crate) use test_support::simulate_prepared_revocation_crash;
-const REVOCATION_JOURNAL_FILE: &str = ".revocation.transaction";
+pub(super) const REVOCATION_JOURNAL_FILE: &str = ".revocation.transaction";
 const MAX_REVOCATION_JOURNAL_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -122,6 +122,8 @@ pub(crate) fn open_quarantine(
     )?;
     ensure_existing_regular_file(&directory, &paths.cert_path, directory_fd_ref)?;
     ensure_existing_regular_file(&directory, &paths.key_path, directory_fd_ref)?;
+    // Never let an earlier order publish over a revocation decision.
+    issuance::clear(&directory, directory_fd_ref)?;
 
     let transaction = unique_transaction_id().map_err(|error| AcmeCertificateInstallError::Io {
         path: directory.clone(),

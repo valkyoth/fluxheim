@@ -91,6 +91,7 @@ fn async_challenge_and_certificate_transactions_yield_and_finish() {
                 issued,
                 Some(&test_roots(test_certificate_pem())),
                 false,
+                None,
             ))
             .await
             .unwrap();

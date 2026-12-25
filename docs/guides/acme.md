@@ -261,8 +261,8 @@ trust store. It does not prove which certificate the live listener serves.
 With renewal on or off, `status=trust-mismatch` exits nonzero. Check that
 `served_ca_bundle_file` contains the intended signing roots. An unforced
 repair is due on observation unless renewal is off or absolutely held.
-The background worker waits `retry_max_secs` after a failed repair, even
-in the emergency window. Check the [rotation procedure](certificate-renewal.md#retry-policy)
+Failures before submission use normal backoff, including during trust repair.
+Check the [rotation procedure](certificate-renewal.md#retry-policy)
 before manually requesting another order.
 
 Other scheduling considerations:
@@ -286,14 +286,17 @@ Other scheduling considerations:
   and resets on success. If the certificate is missing or in the emergency
   window, the cooldown is capped at one hour and shortened further for
   short-lived certificates. Expiry alone cannot shorten it below five minutes.
-- If finalization may have consumed an issuance, the first retry for that
-  site waits `retry_max_secs`, even in an emergency. A failed connection
-  before submission or a definite refusal instead uses ordinary backoff.
+- Before finalization, Fluxheim saves the order reference and private key in
+  protected storage. If the reply or download is lost, the next eligible
+  attempt retrieves the same order. The background retrieval delay is capped
+  at five minutes. A new order is blocked for up to `retry_max_secs`, even
+  across restarts. A definite refusal releases that reservation.
 - If an already issued chain fails trust verification, the batch skips the
   remaining sites on that issuer. The background worker pauses that issuer
   for `retry_max_secs`, even in the emergency window, to preserve CA quota.
   An absolute hold still takes precedence.
-  CLI invocations do not share this history. See the [retry example](certificate-renewal.md#retry-policy).
+  CLI invocations share the pending order but not the background issuer pause.
+  See the [retry example](certificate-renewal.md#retry-policy).
 - Background and companion renewals install on disk before attempting activation.
   Set `reload_after_renewal = false` to leave the current listener unchanged.
   See the [reload migration](certificate-renewal.md#reload-migration) for older

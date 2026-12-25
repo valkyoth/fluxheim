@@ -38,6 +38,9 @@ mod account_outcome_contract;
 #[path = "acme_tests_cleanup_contract.rs"]
 mod cleanup_contract;
 #[cfg(feature = "acme-client")]
+#[path = "acme_tests_issuance.rs"]
+mod issuance;
+#[cfg(feature = "acme-client")]
 #[path = "acme_tests_lifecycle.rs"]
 mod lifecycle;
 #[path = "acme_tests_plan.rs"]

@@ -1,8 +1,10 @@
 use super::*;
+use acme_certificate_install::issuance;
 
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(super) struct PreparedRenewal {
+    pub(super) receipt: Option<issuance::Receipt>,
     pub(super) issued: AcmeIssuedCertificate,
     pub(super) published_challenges: usize,
 }
@@ -39,10 +41,14 @@ pub async fn execute_instant_acme_renewal(
         })?;
     let bundle = issuer.served_ca_bundle_file.clone();
     let root = storage.to_owned();
-    let vhost = item.target.vhost_name.clone();
-    tokio::task::spawn_blocking(move || {
+    let target = item.target.clone();
+    let directory = issuer.directory_url.clone();
+    let max_secs = config.tls.acme.renewal.retry_max_secs;
+    let start = tokio::task::spawn_blocking(move || {
         preflight_served_trust(bundle.as_deref()).map_err(AcmeRenewalError::TrustPreflight)?;
-        acme_certificate_install::preflight_storage(&root, &vhost)
+        acme_certificate_install::preflight_storage(&root, &target.vhost_name)
+            .map_err(AcmeRenewalError::CertificateInstall)?;
+        issuance::Flight::begin(&root, &target, directory, max_secs, unix_now()?)
             .map_err(AcmeRenewalError::CertificateInstall)
     })
     .await
@@ -56,8 +62,29 @@ pub async fn execute_instant_acme_renewal(
         &item.target,
         issuer.served_ca_bundle_file.as_deref(),
         config.tls.acme.renewal.reload_after_renewal,
-        async |ownership| {
-            prepare_renewal(config, item, storage, ownership, &finalize_started).await
+        async |ownership| match start {
+            issuance::Start::New(flight) => {
+                prepare_renewal(config, item, storage, ownership, &finalize_started, flight).await
+            }
+            issuance::Start::Resume(pending) => {
+                finalize_started.store(true, std::sync::atomic::Ordering::Release);
+                let credentials =
+                    acme_account_async::load_account_credentials_async(storage, &issuer.name)
+                        .await
+                        .map_err(instant_client_error_to_renewal_error)?
+                        .filter(|c| acme_instant_account::matches_directory(c, issuer))
+                        .ok_or_else(|| AcmeRenewalError::Client {
+                            issuer: issuer.name.clone(),
+                            message: "pending order requires its original ACME account".into(),
+                        })?;
+                let account = bounded_acme_account_builder(issuer)
+                    .await
+                    .map_err(instant_client_error_to_renewal_error)?
+                    .from_credentials(credentials)
+                    .await
+                    .map_err(|e| order_error(item, e, &[]))?;
+                resume_order(item, &account, pending).await
+            }
         },
     )
     .await;
@@ -88,17 +115,22 @@ pub(super) async fn renew_with_preparation(
     // A blocking installer may publish even after its waiter is dropped.
     // Always collect the commit result and clean up even on install failure.
     let result = match prepared {
-        Ok(prepared) => {
-            acme_storage_async::install(storage, target, prepared.issued, served_roots, reload)
-                .await
-                .map(|certificate| AcmeRenewalOutcome {
-                    vhost_name: target.vhost_name.clone(),
-                    issuer: target.issuer.clone(),
-                    certificate,
-                    published_challenges: prepared.published_challenges,
-                    cleanup_pending: false,
-                })
-        }
+        Ok(prepared) => acme_storage_async::install(
+            storage,
+            target,
+            prepared.issued,
+            served_roots,
+            reload,
+            prepared.receipt,
+        )
+        .await
+        .map(|certificate| AcmeRenewalOutcome {
+            vhost_name: target.vhost_name.clone(),
+            issuer: target.issuer.clone(),
+            certificate,
+            published_challenges: prepared.published_challenges,
+            cleanup_pending: false,
+        }),
         Err(error) => Err(error),
     };
     if ownership.is_none() {
@@ -129,12 +161,64 @@ fn order_error(
     }
 }
 
+fn unix_now() -> Result<u64, AcmeRenewalError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| {
+            AcmeRenewalError::CertificateInstall(AcmeCertificateInstallError::Transaction(
+                "invalid ACME clock".into(),
+            ))
+        })
+}
+
+pub(super) async fn resume_order(
+    item: &AcmeRenewalItem,
+    account: &instant_acme::Account,
+    pending: issuance::Pending,
+) -> Result<PreparedRenewal, AcmeRenewalError> {
+    let url = pending
+        .url(account)
+        .map_err(AcmeRenewalError::CertificateInstall)?;
+    // Both calls are POST-as-GET. Never resend a potentially accepted CSR.
+    let mut order = account
+        .order(url)
+        .await
+        .map_err(|e| order_error(item, e, &[]))?;
+    let chain = order
+        .certificate()
+        .await
+        .map_err(|e| order_error(item, e, &[]))?
+        .ok_or_else(|| AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: "ACME certificate is still processing".into(),
+        })?;
+    Ok(prepared(pending, chain.into_bytes(), 0))
+}
+
+fn prepared(
+    pending: issuance::Pending,
+    fullchain_pem: Vec<u8>,
+    published_challenges: usize,
+) -> PreparedRenewal {
+    let (private_key_pem, receipt) = pending.into_parts();
+    PreparedRenewal {
+        receipt: Some(receipt),
+        issued: AcmeIssuedCertificate {
+            fullchain_pem,
+            private_key_pem,
+        },
+        published_challenges,
+    }
+}
+
 async fn prepare_renewal(
     config: &Config,
     item: &AcmeRenewalItem,
     storage: &Path,
     ownership: &mut Option<acme_order::Order>,
     finalize_started: &std::sync::atomic::AtomicBool,
+    flight: issuance::Flight,
 ) -> Result<PreparedRenewal, AcmeRenewalError> {
     let alpn = item.target.challenge == AcmeChallenge::TlsAlpn01;
     if alpn {
@@ -148,6 +232,18 @@ async fn prepare_renewal(
     let account = load_or_create_instant_acme_account(config, &item.target.issuer)
         .await
         .map_err(instant_client_error_to_renewal_error)?;
+    prepare_with_account(&account, item, storage, ownership, finalize_started, flight).await
+}
+
+pub(super) async fn prepare_with_account(
+    account: &instant_acme::Account,
+    item: &AcmeRenewalItem,
+    storage: &Path,
+    ownership: &mut Option<acme_order::Order>,
+    finalize_started: &std::sync::atomic::AtomicBool,
+    flight: issuance::Flight,
+) -> Result<PreparedRenewal, AcmeRenewalError> {
+    let alpn = item.target.challenge == AcmeChallenge::TlsAlpn01;
     *ownership = Some(acme_order::Order::new().map_err(acme_cleanup::order_error)?);
     let mut published = Vec::with_capacity(item.target.domains.len());
     let mut leases = Vec::new();
@@ -259,6 +355,15 @@ async fn prepare_renewal(
             issuer: item.target.issuer.clone(),
             message: "certificate signing request generation failed".into(),
         })?;
+    let url = order.url().to_owned();
+    let binding = issuance::account_binding(account);
+    let pending = tokio::task::spawn_blocking(move || {
+        flight
+            .reserve(url, binding, private_key_pem, unix_now()?)
+            .map_err(AcmeRenewalError::CertificateInstall)
+    })
+    .await
+    .map_err(|_| acme_cleanup::order_error(io::Error::other("ACME reservation worker failed")))??;
     finalize_started.store(true, std::sync::atomic::Ordering::Release);
     if let Err(error) = order.finalize_csr(&csr).await {
         let rejected = finalize_rejected(&error);
@@ -271,6 +376,14 @@ async fn prepare_renewal(
                 AcmeRenewalError::IssuerUnavailable { .. } | AcmeRenewalError::IssuerTrust { .. }
             )
         {
+            tokio::task::spawn_blocking(move || pending.discard())
+                .await
+                .map_err(|_| {
+                    acme_cleanup::order_error(io::Error::other(
+                        "ACME reservation cleanup worker failed",
+                    ))
+                })?
+                .map_err(AcmeRenewalError::CertificateInstall)?;
             finalize_started.store(false, std::sync::atomic::Ordering::Release);
         }
         return Err(error);
@@ -280,13 +393,7 @@ async fn prepare_renewal(
         .await
         .map_err(|error| order_error(item, error, &published))?
         .into_bytes();
-    Ok(PreparedRenewal {
-        issued: AcmeIssuedCertificate {
-            fullchain_pem,
-            private_key_pem,
-        },
-        published_challenges,
-    })
+    Ok(prepared(pending, fullchain_pem, published_challenges))
 }
 
 fn finalize_rejected(error: &instant_acme::Error) -> bool {
@@ -382,7 +489,7 @@ async fn execute_instant_acme_queue(
 pub(super) enum Completion {
     Success,
     Failure,
-    IssuanceConsumed,
+    RetrievalPending,
     IssuedChainRejected,
     Deferred,
     BudgetDeferred,
@@ -484,7 +591,7 @@ async fn run_queues<
             Some(AcmeRenewalError::CertificateInstall(
                 AcmeCertificateInstallError::ServedTrust(_),
             )) => Completion::IssuedChainRejected,
-            Some(_) if after_finalize => Completion::IssuanceConsumed,
+            Some(_) if after_finalize => Completion::RetrievalPending,
             Some(_) => Completion::Failure,
         };
         run.attempted = run.attempted.saturating_add(1);

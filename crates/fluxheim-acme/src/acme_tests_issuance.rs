@@ -1,0 +1,326 @@
+use super::*;
+use crate::acme_certificate_install::issuance::{Flight, Pending, Start, account_binding};
+use crate::acme_instant::{prepare_with_account, renew_with_preparation, resume_order};
+use bytes::Bytes;
+use http_body_util::BodyExt as _;
+use sanitization::SecretVec;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+const DIRECTORY: &str = "https://acme.example.test/directory";
+const ORDER: &str = "https://acme.example.test/order/1";
+
+fn fixture() -> (PathBuf, crate::AcmeRenewalItem) {
+    let storage = fluxheim_common::test_support::unique_temp_path("acme-issuance");
+    let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+    config.tls.acme.storage = Some(storage.clone());
+    let item = plan_renewal_queue(&config, &[], UNIX_EPOCH).remove(0);
+    crate::acme_certificate_install::preflight_storage(&storage, &item.target.vhost_name).unwrap();
+    (storage, item)
+}
+
+fn begin(storage: &Path, item: &crate::AcmeRenewalItem, now: u64) -> Start {
+    Flight::begin(storage, &item.target, DIRECTORY.into(), 3600, now).unwrap()
+}
+
+fn new(storage: &Path, item: &crate::AcmeRenewalItem, now: u64) -> Flight {
+    let Start::New(flight) = begin(storage, item, now) else {
+        panic!("unexpected pending order")
+    };
+    flight
+}
+
+fn resume(storage: &Path, item: &crate::AcmeRenewalItem, now: u64) -> Pending {
+    let Start::Resume(pending) = begin(storage, item, now) else {
+        panic!("duplicate order")
+    };
+    pending
+}
+
+fn key() -> SecretVec {
+    SecretVec::from_slice(test_private_key_pem())
+}
+
+#[test]
+fn reservations_are_exclusive_scoped_and_expire_even_after_a_clock_rollback() {
+    let (storage, mut item) = fixture();
+    let flight = new(&storage, &item, 9000);
+    assert!(Flight::begin(&storage, &item.target, DIRECTORY.into(), 3600, 9000).is_err());
+    assert!(
+        flight
+            .reserve("https://other.example/order/1".into(), [1; 32], key(), 9000)
+            .is_err()
+    );
+    new(&storage, &item, 9000)
+        .reserve(ORDER.into(), [1; 32], key(), 9000)
+        .unwrap();
+    item.target.domains.push("second.example".into());
+    assert!(Flight::begin(&storage, &item.target, DIRECTORY.into(), 3600, 9001).is_err());
+    item.target.domains.pop();
+    for now in [100, 101, 200, 300, 3699] {
+        drop(resume(&storage, &item, now));
+    }
+    drop(new(&storage, &item, 3700));
+    let dir = item.target.certificate.cert_path.parent().unwrap();
+    assert!(!dir.join(".issuance.key").exists());
+    assert!(!dir.join(".issuance.json").exists());
+}
+
+#[test]
+fn incomplete_reservation_blocks_submission_and_does_not_replace_other_files() {
+    let (storage, item) = fixture();
+    let flight = new(&storage, &item, 0);
+    let dir = item.target.certificate.cert_path.parent().unwrap();
+    let path = dir.join(".issuance.key");
+    std::fs::write(&path, b"incomplete").unwrap();
+    assert!(flight.reserve(ORDER.into(), [1; 32], key(), 0).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"incomplete");
+    std::fs::remove_file(&path).unwrap();
+    new(&storage, &item, 0)
+        .reserve(ORDER.into(), [1; 32], key(), 0)
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(Flight::begin(&storage, &item.target, DIRECTORY.into(), 3600, 1).is_err());
+    assert!(dir.join(".issuance.json").is_file());
+    drop(new(&storage, &item, 3600));
+    assert!(!dir.join(".issuance.json").exists());
+}
+
+#[test]
+fn manual_publication_supersedes_a_late_download() {
+    let (storage, item) = fixture();
+    let pending = new(&storage, &item, 100)
+        .reserve(ORDER.into(), [1; 32], key(), 100)
+        .unwrap();
+    let (chain, private) = issued_material_for(&["example.test"]);
+    let paths = install_managed_certificate(
+        &storage,
+        "example",
+        chain.as_bytes(),
+        private.as_bytes(),
+        &item.target.domains,
+    )
+    .unwrap();
+    let (secret, receipt) = pending.into_parts();
+    let result = secret.with_secret(|bytes| {
+        crate::acme_certificate_install::install_for_renewal(
+            &storage,
+            "example",
+            test_certificate_pem(),
+            bytes,
+            &item.target.domains,
+            Some(&test_roots(test_certificate_pem())),
+            crate::acme_certificate_install::Publication {
+                reload: true,
+                order_id: Some(&receipt.id),
+            },
+        )
+    });
+    assert!(matches!(
+        result,
+        Err(AcmeCertificateInstallError::Transaction(_))
+    ));
+    assert_eq!(std::fs::read(paths.cert_path).unwrap(), chain.as_bytes());
+}
+
+#[derive(Clone)]
+struct Ca {
+    directory: PathBuf,
+    calls: Arc<Mutex<Vec<String>>>,
+    refuse: bool,
+}
+
+impl instant_acme::HttpClient for Ca {
+    fn request(
+        &self,
+        request: http::Request<instant_acme::BodyWrapper<Bytes>>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<instant_acme::BytesResponse, instant_acme::Error>,
+                > + Send,
+        >,
+    > {
+        let ca = self.clone();
+        Box::pin(async move {
+            let path = request.uri().path().to_owned();
+            let method = request.method().clone();
+            let body = request.into_body().collect().await.unwrap().to_bytes();
+            let mut response = http::Response::builder().header("replay-nonce", "nonce");
+            let mut calls = ca.calls.lock().unwrap();
+            let ready = br#"{"status":"ready","authorizations":[],"finalize":"https://acme.example.test/finalize"}"#;
+            let data = match (method, path.as_str()) {
+                (http::Method::GET, "/directory") => br#"{"newNonce":"https://acme.example.test/nonce","newAccount":"https://acme.example.test/account","newOrder":"https://acme.example.test/new"}"#.to_vec(),
+                (http::Method::HEAD, "/nonce") => Vec::new(),
+                (http::Method::POST, "/new") => {
+                    response = response.status(201).header("location", ORDER);
+                    calls.push(path);
+                    ready.to_vec()
+                }
+                (http::Method::POST, "/finalize") => {
+                    assert!(ca.directory.join(".issuance.json").is_file());
+                    assert!(ca.directory.join(".issuance.key").is_file());
+                    calls.push(path);
+                    if !ca.refuse { return Err(instant_acme::Error::Timeout(None)); }
+                    response = response.status(400);
+                    br#"{"type":"urn:ietf:params:acme:error:badCSR","status":400}"#.to_vec()
+                }
+                (http::Method::POST, "/order/1" | "/cert") => {
+                    let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(envelope["payload"], "");
+                    calls.push(path.clone());
+                    if path == "/cert" {
+                        if calls.iter().filter(|s| *s == "/cert").count() == 1 {
+                            return Err(instant_acme::Error::Timeout(None));
+                        }
+                        test_certificate_pem().to_vec()
+                    } else if ca.directory.join(".issuance.json").exists() {
+                        br#"{"status":"valid","authorizations":[],"finalize":"https://acme.example.test/finalize","certificate":"https://acme.example.test/cert"}"#.to_vec()
+                    } else { ready.to_vec() }
+                }
+                _ => panic!("unexpected ACME call: {path}"),
+            };
+            Ok(response
+                .body(instant_acme::BodyWrapper::from(data))
+                .unwrap()
+                .into())
+        })
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn finalize_reserves_before_post_and_only_definite_refusal_releases_it() {
+    runtime().block_on(async {
+        for refuse in [true, false] {
+            let (storage, item) = fixture();
+            let directory = item
+                .target
+                .certificate
+                .cert_path
+                .parent()
+                .unwrap()
+                .to_owned();
+            let ca = Ca {
+                directory: directory.clone(),
+                calls: Default::default(),
+                refuse,
+            };
+            let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))
+                .from_credentials(test_account_credentials())
+                .await
+                .unwrap();
+            let started = AtomicBool::new(false);
+            let mut ownership = None;
+            let result = prepare_with_account(
+                &account,
+                &item,
+                &storage,
+                &mut ownership,
+                &started,
+                new(&storage, &item, 1),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(started.load(Ordering::Acquire), !refuse);
+            assert_eq!(directory.join(".issuance.key").exists(), !refuse);
+            assert_eq!(directory.join(".issuance.json").exists(), !refuse);
+            if !refuse {
+                let pending = resume(&storage, &item, 2);
+                assert!(resume_order(&item, &account, pending).await.is_err());
+            }
+            let calls = ca.calls.lock().unwrap();
+            for phase in ["/new", "/finalize"] {
+                assert_eq!(calls.iter().filter(|s| *s == phase).count(), 1);
+            }
+        }
+    });
+}
+
+#[test]
+fn retry_download_after_restart_preserves_key_and_rechecks_signing_roots() {
+    runtime().block_on(async {
+        let (storage, item) = fixture();
+        let directory = item
+            .target
+            .certificate
+            .cert_path
+            .parent()
+            .unwrap()
+            .to_owned();
+        let ca = Ca {
+            directory: directory.clone(),
+            calls: Default::default(),
+            refuse: false,
+        };
+        let account = instant_acme::Account::builder_with_http(Box::new(ca.clone()))
+            .from_credentials(test_account_credentials())
+            .await
+            .unwrap();
+        let pending = new(&storage, &item, 0)
+            .reserve(ORDER.into(), [1; 32], key(), 0)
+            .unwrap();
+        assert!(pending.url(&account).is_err());
+        pending.discard().unwrap();
+        new(&storage, &item, 0)
+            .reserve(ORDER.into(), account_binding(&account), key(), 0)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [".issuance.json", ".issuance.key"] {
+                assert_eq!(
+                    std::fs::metadata(directory.join(file))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600
+                );
+            }
+        }
+        let roots = test_roots(issued_material_for(&["example.test"]).0.as_bytes());
+        for attempt in 1..=3 {
+            let pending = resume(&storage, &item, attempt);
+            let result =
+                renew_with_preparation(&storage, &item.target, Some(&roots), true, async |_| {
+                    resume_order(&item, &account, pending).await
+                })
+                .await;
+            match attempt {
+                1 => assert!(matches!(
+                    result,
+                    Err(AcmeRenewalError::Client { .. })
+                        | Err(AcmeRenewalError::IssuerUnavailable { .. })
+                )),
+                2 => {
+                    assert!(matches!(
+                        result,
+                        Err(AcmeRenewalError::CertificateInstall(
+                            AcmeCertificateInstallError::ServedTrust(_)
+                        ))
+                    ));
+                    std::fs::write(&roots, test_certificate_pem()).unwrap();
+                }
+                _ => {
+                    let paths = result.unwrap().certificate;
+                    assert_eq!(
+                        std::fs::read(paths.cert_path).unwrap(),
+                        test_certificate_pem()
+                    );
+                    assert!(directory.join(".reload-generation").exists());
+                }
+            }
+        }
+        assert_eq!(*ca.calls.lock().unwrap(), ["/order/1", "/cert"].repeat(3));
+        assert!(!directory.join(".issuance.json").exists());
+        assert!(!directory.join(".issuance.key").exists());
+    });
+}

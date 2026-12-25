@@ -6,6 +6,8 @@ pub(crate) mod activation;
 mod backup;
 #[path = "acme_certificate_install_fs.rs"]
 pub(crate) mod fs_ops;
+#[path = "acme_issuance.rs"]
+pub(crate) mod issuance;
 #[path = "acme_certificate_install_recovery.rs"]
 mod recovery;
 #[path = "acme_certificate_revocation.rs"]
@@ -73,8 +75,14 @@ pub fn install_managed_certificate_with_roots(
         private_key_pem,
         expected_domains,
         served_roots,
-        false,
+        Publication::default(),
     )
+}
+
+#[derive(Default)]
+pub(crate) struct Publication<'a> {
+    pub reload: bool,
+    pub order_id: Option<&'a str>,
 }
 
 pub(crate) fn install_for_renewal(
@@ -84,14 +92,20 @@ pub(crate) fn install_for_renewal(
     private_key_pem: &[u8],
     expected_domains: &[String],
     served_roots: Option<&Path>,
-    reload: bool,
+    publication: Publication<'_>,
 ) -> Result<AcmeCertificatePaths, AcmeCertificateInstallError> {
     validate_issued_material(fullchain_pem, private_key_pem, expected_domains)?;
     acme_trust::verify(fullchain_pem, expected_domains, served_roots)?;
 
     let paths = managed_certificate_paths(storage, vhost_name);
     let ownership = managed_certificate_ownership(storage)?;
-    install_certificate_files(&paths, fullchain_pem, private_key_pem, ownership, reload)?;
+    install_certificate_files(
+        &paths,
+        fullchain_pem,
+        private_key_pem,
+        ownership,
+        publication,
+    )?;
     Ok(paths)
 }
 
@@ -165,7 +179,7 @@ pub(super) fn install_certificate_files(
     fullchain_pem: &[u8],
     private_key_pem: &[u8],
     ownership: ManagedCertificateOwnership,
-    reload: bool,
+    publication: Publication<'_>,
 ) -> Result<(), AcmeCertificateInstallError> {
     let directory = certificate_directory(paths)?;
     ensure_safe_directory(&directory, &ownership)?;
@@ -179,6 +193,9 @@ pub(super) fn install_certificate_files(
     let directory_fd: Option<&CertificateDirectoryFd> = None;
     recover_interrupted_revocation(&directory, paths, directory_fd)?;
     recover_interrupted_install(&mut lock, &directory, paths, owner, directory_fd)?;
+    if let Some(id) = publication.order_id {
+        issuance::check_current(&directory, id)?;
+    }
 
     let transaction = unique_transaction_id().map_err(|error| AcmeCertificateInstallError::Io {
         path: directory.clone(),
@@ -236,7 +253,7 @@ pub(super) fn install_certificate_files(
         )?;
         fs_ops::publish_certificate_file(key, &directory, &key_tmp, &paths.key_path, directory_fd)?;
         fs_ops::sync_directory(&directory, directory_fd)?;
-        let published = if reload {
+        let published = if publication.reload {
             CertificateInstallPhase::PublishedReload
         } else {
             CertificateInstallPhase::Published

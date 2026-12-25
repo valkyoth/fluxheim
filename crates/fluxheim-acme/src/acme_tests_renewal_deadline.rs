@@ -32,6 +32,7 @@ fn fixture() -> (
 
 fn prepared() -> PreparedRenewal {
     PreparedRenewal {
+        receipt: None,
         issued: AcmeIssuedCertificate {
             fullchain_pem: test_certificate_pem().to_vec(),
             private_key_pem: SecretVec::from_slice(test_private_key_pem()),

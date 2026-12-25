@@ -50,6 +50,7 @@ pub(super) async fn install(
     issued: AcmeIssuedCertificate,
     served_roots: Option<&Path>,
     reload: bool,
+    receipt: Option<acme_certificate_install::issuance::Receipt>,
 ) -> Result<AcmeCertificatePaths, AcmeRenewalError> {
     let root = storage.to_owned();
     let vhost = target.vhost_name.clone();
@@ -64,7 +65,10 @@ pub(super) async fn install(
                 private_key,
                 &domains,
                 served_roots.as_deref(),
-                reload,
+                acme_certificate_install::Publication {
+                    reload,
+                    order_id: receipt.as_ref().map(|r| r.id.as_str()),
+                },
             )
         })
     })

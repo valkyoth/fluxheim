@@ -989,17 +989,30 @@ and storage as the gateway. A mismatch returns a nonzero exit code even if
 the certificate has months left. For a planned migration, include both
 trusted roots during the transition when appropriate. For a mistaken change,
 correct the bundle: the next observation rechecks it without needing a restart.
-When a repair fails, the background worker waits `retry_max_secs` before
-retrying that site, including for errors before finalization. A failed
+If a repair fails before submission, normal backoff and the emergency
+adjustments below apply, just as for an ordinary renewal. A failed
 replacement does not remove the installed pair. Verify the served chain after
 activation; local status is not a live handshake.
 
-When the CA may have accepted the finalization request, a lost response,
-failed certificate download or installation failure immediately uses the
-full `retry_max_secs` delay for that site (one hour in this example, 24 hours
-by default). Emergency scheduling does not shorten it. Failure to connect
-for finalization or a definite refusal such as `badCSR` uses ordinary backoff.
-Check the installed certificate and issuer status before a manual retry.
+Before submitting a CSR, Fluxheim saves the order reference and a deadline
+in `.issuance.json` and the matching private key in `.issuance.key` beside
+the managed pair. Treat the whole directory and its backups as private key
+material. Do not copy, edit or remove individual files to force a retry.
+
+If the finalization reply or download is lost, the next eligible attempt
+asks the CA for the same order using the original account. It does not submit
+another CSR. Retrieval backs off with a five-minute ceiling, and installation
+still checks the key, names and current signing roots. Background and CLI
+renewals, including forced renewals, share this reservation on the same
+storage. A changed issuer, account or domain set cannot reuse the order.
+
+Successful publication clears the reservation. A failed connection before
+submission or a definite refusal such as `badCSR` releases it for ordinary
+retry. Otherwise a new order is allowed only after `retry_max_secs` from
+reservation (one hour in this example, 24 hours by default). This deadline
+uses the system clock and survives restarts. A deadline farther ahead than
+the configured maximum is shortened on disk when read. If a worker stopped
+just before sending the CSR, a new order may have to wait out this interval.
 
 If Fluxheim cannot verify the chain **after issuance**, the CA may already
 have counted the order against its quota. The batch skips the remaining
@@ -1010,7 +1023,7 @@ prevents the other two from wasting orders. Other issuers continue normally.
 Check the signing roots and chain before retrying manually. A manual retry
 does not lift the issuer pause.
 
-The delay runs from completion of the failed attempt, using monotonic time
+The worker's in-memory backoff runs from completion of the failed attempt, using monotonic time
 without jitter. The worker checks eligibility at the start of a tick.
 An elapsed delay permits a due check, not an immediate order. If renewal is
 no longer due or is on hold, the worker resumes its normal check schedule.
@@ -1031,11 +1044,11 @@ not itself a failed issuance.
 Both retry values must be positive when renewal is enabled, with
 `retry_initial_secs <= retry_max_secs <= 604800` (seven days). If an older
 configuration set a higher maximum while these knobs were inactive, lower it
-before upgrading. Only the current worker remembers per-vhost retry history
-and pauses by configured issuer name. Replacing the worker or restarting the server clears both;
-there is no durable or shared CA-wide rate limit. A graceful stop waits for
+before upgrading. Replacing the worker clears ordinary failure streaks
+and issuer pauses, not pending orders. There is no durable CA-wide rate limit.
+A graceful stop waits for
 the current tick and does not schedule another. External timers and one-shot
-commands do not consult this state; space those invocations independently.
+commands do not consult in-memory delays; space those invocations independently.
 
 ## Atomic Install
 

@@ -6,8 +6,8 @@ use std::time::Instant;
 const EMERGENCY_RETRY_MAX: Duration = Duration::from_secs(3600);
 const MIN_ACCELERATED_RETRY: Duration = Duration::from_secs(300);
 
-/// Retry state belongs to one worker and its immutable configuration. Vhost
-/// names are unique in that configuration; a replacement worker starts cold.
+/// Failure streaks and issuer pauses belong to one worker. The separate
+/// per-site order reservation survives replacement of the worker.
 pub struct BackgroundRenewals<'a> {
     config: &'a Config,
     failures: HashMap<String, Failure>,
@@ -21,7 +21,6 @@ struct Failure {
     count: u32,
     finished: Instant,
     delay: Duration,
-    full_cooldown: bool,
     not_after: Option<SystemTime>,
 }
 
@@ -117,7 +116,7 @@ impl<'a> BackgroundRenewals<'a> {
             !self.issuer_pauses.contains_key(&item.target.issuer)
                 && self.failures.get(name).is_none_or(|failure| {
                     start.saturating_duration_since(failure.finished)
-                        >= retry_wait(item, now, failure.delay, failure.full_cooldown)
+                        >= retry_wait(item, now, failure.delay)
                 })
         });
         self.prioritize_deferred(&mut queue);
@@ -152,7 +151,7 @@ impl<'a> BackgroundRenewals<'a> {
             if !self.issuer_pauses.contains_key(&item.target.issuer)
                 && let Some(failure) = self.failures.get(&item.target.vhost_name)
             {
-                let wait = retry_wait(&item, now, failure.delay, failure.full_cooldown);
+                let wait = retry_wait(&item, now, failure.delay);
                 // Already eligible but skipped by ARI or a hold: the elapsed
                 // retry is not another deadline. Keep the normal cadence.
                 if start.saturating_duration_since(failure.finished) < wait {
@@ -203,41 +202,36 @@ impl<'a> BackgroundRenewals<'a> {
         }
         if !matches!(
             completion,
-            Completion::Failure | Completion::IssuanceConsumed
+            Completion::Failure | Completion::RetrievalPending
         ) {
             self.failures.remove(name);
             return;
         }
         let prior = self.failures.get(name).map_or(0, |failure| failure.count);
         let policy = &self.config.tls.acme.renewal;
-        // A persistent signing-root mismatch must not turn every tick into an order.
-        let full_cooldown = item.trust_mismatch || completion == Completion::IssuanceConsumed;
+        // The durable reservation guards new orders independently of retrieval.
+        let delay =
+            acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs);
         self.failures.insert(
             name.to_owned(),
             Failure {
                 count: prior.saturating_add(1),
                 finished,
                 not_after: item.not_after,
-                delay: if full_cooldown {
-                    Duration::from_secs(policy.retry_max_secs)
+                delay: if completion == Completion::RetrievalPending {
+                    // Leave room for retrieval even with a short, fixed backoff.
+                    delay.min(Duration::from_secs(
+                        (policy.retry_max_secs / 2).clamp(1, 300),
+                    ))
                 } else {
-                    acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs)
+                    delay
                 },
-                full_cooldown,
             },
         );
     }
 }
 
-fn retry_wait(
-    item: &AcmeRenewalItem,
-    now: SystemTime,
-    delay: Duration,
-    full_cooldown: bool,
-) -> Duration {
-    if full_cooldown {
-        return delay;
-    }
+fn retry_wait(item: &AcmeRenewalItem, now: SystemTime, delay: Duration) -> Duration {
     if item.emergency_at > now {
         return delay;
     }
@@ -257,24 +251,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn post_finalize_failure_is_not_emergency_accelerated() {
+    fn pending_retrieval_backs_off_but_never_waits_a_full_day() {
         use crate::tests::{acme_config_with_vhosts, managed_vhost};
-        let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        config.tls.acme.renewal.retry_initial_secs = 30;
+        config.tls.acme.renewal.retry_max_secs = 86400;
         let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
         let mut worker = BackgroundRenewals::new(&config);
-        worker.record(&queue[0], Completion::IssuanceConsumed, Instant::now());
-        let failure = worker.failures.get(&queue[0].target.vhost_name).unwrap();
-        assert!(failure.full_cooldown);
-        assert_eq!(
-            failure.delay.as_secs(),
-            config.tls.acme.renewal.retry_max_secs
-        );
-        assert!(failure.delay.as_secs() > config.tls.acme.renewal.retry_initial_secs);
-        assert_eq!(
-            retry_wait(&queue[0], UNIX_EPOCH, failure.delay, true),
-            failure.delay
-        );
-        assert!(retry_wait(&queue[0], UNIX_EPOCH, failure.delay, false) <= EMERGENCY_RETRY_MAX);
+        for expected in [30, 60, 120, 240, 300, 300] {
+            worker.record(&queue[0], Completion::RetrievalPending, Instant::now());
+            let failure = worker.failures.get(&queue[0].target.vhost_name).unwrap();
+            assert_eq!(failure.delay.as_secs(), expected);
+        }
+        config.tls.acme.renewal.retry_initial_secs = 60;
+        config.tls.acme.renewal.retry_max_secs = 60;
+        let mut worker = BackgroundRenewals::new(&config);
+        worker.record(&queue[0], Completion::RetrievalPending, Instant::now());
+        assert_eq!(worker.failures["example"].delay.as_secs(), 30);
+        worker.record(&queue[0], Completion::Failure, Instant::now());
+        assert_eq!(worker.failures["example"].delay.as_secs(), 60);
     }
 
     #[test]
@@ -348,19 +343,14 @@ mod tests {
         let emergency = queue[0].emergency_at;
         assert!(!plan_renewal_queue(&config, &obs, emergency)[0].due_now);
         assert_eq!(
-            retry_wait(&queue[0], emergency, Duration::from_secs(3600), false),
+            retry_wait(&queue[0], emergency, Duration::from_secs(3600)),
             Duration::from_secs(800)
         );
         for seconds_left in [900, 60, 1] {
             let near_expiry = obs[0].not_after - Duration::from_secs(seconds_left);
             for (configured, expected) in [(3600, 300), (30, 30)] {
                 assert_eq!(
-                    retry_wait(
-                        &queue[0],
-                        near_expiry,
-                        Duration::from_secs(configured),
-                        false
-                    ),
+                    retry_wait(&queue[0], near_expiry, Duration::from_secs(configured),),
                     Duration::from_secs(expected)
                 );
             }

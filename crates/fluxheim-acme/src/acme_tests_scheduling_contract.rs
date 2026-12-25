@@ -73,7 +73,7 @@ fn background_failure_suppresses_the_next_due_attempt() {
 }
 
 #[test]
-fn trust_repair_respects_absolute_hold_off_and_full_retry_cooldown() {
+fn trust_repair_respects_absolute_hold_off_and_normal_pre_order_backoff() {
     let mut config = held_config("acme-repair");
     config.tls.acme.renewal.retry_initial_secs = 30;
     config.tls.acme.renewal.retry_max_secs = 7200;
@@ -113,7 +113,7 @@ fn trust_repair_respects_absolute_hold_off_and_full_retry_cooldown() {
     )));
     let start = std::time::Instant::now();
     let mut worker = crate::BackgroundRenewals::new(&config);
-    for (secs, expected) in [(0, 1), (30, 0), (3600, 0), (7199, 0), (7200, 1), (7230, 0)] {
+    for (secs, expected) in [(0, 1), (29, 0), (30, 1), (89, 0), (90, 1), (209, 0)] {
         let elapsed = Duration::from_secs(secs);
         let run = rt
             .block_on(worker.tick_with_clock(now + elapsed, || start + elapsed))

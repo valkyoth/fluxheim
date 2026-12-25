@@ -389,6 +389,15 @@ fn validate_acme_directory_response(
     }
 }
 
+pub(super) fn valid_order_url(directory: &str, url: &str) -> bool {
+    url.len() <= 4096
+        && !url.contains('#')
+        && endpoint_authority(directory).is_some_and(|origin| {
+            url.parse::<http::Uri>()
+                .is_ok_and(|uri| same_origin(&origin, &uri))
+        })
+}
+
 fn endpoint_authority(endpoint: &str) -> Option<http::uri::Authority> {
     let uri = endpoint.parse::<http::Uri>().ok()?;
     let authority = uri.authority()?;
