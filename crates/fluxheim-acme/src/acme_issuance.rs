@@ -86,7 +86,7 @@ fn archive_exposed_order(
     if revocation_fs::certificate_file_exists_regular(dir, &source, fd)? {
         let receipt = dir.join(format!(".revocation-order-{transaction}.json"));
         log::error!(target: "fluxheim::security",
-            "pending ACME key may also be compromised; transaction={transaction}; check the order with the issuer and revoke any issued certificate");
+            "pending ACME key may also be compromised; check private revocation order records with the issuer and revoke any issued certificate");
         revocation_fs::ensure_certificate_slot_absent(dir, &receipt, fd)?;
         fs_ops::rename_certificate_file(dir, &source, &receipt, fd)?;
     }

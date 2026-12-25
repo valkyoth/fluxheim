@@ -541,19 +541,18 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0_u8; 64];
-            let bytes = stream.read(&mut buffer).unwrap();
-            assert_eq!(&buffer[..bytes], b"reload-certificates\n");
+            let mut buffer = [0_u8; b"reload-certificates\n".len()];
+            stream.read_exact(&mut buffer).unwrap();
+            assert_eq!(&buffer, b"reload-certificates\n");
             stream
                 .write_all(&[b'x'; super::MAX_CERTIFICATE_RELOAD_RESPONSE_BYTES as usize])
                 .unwrap();
-            // A client that has consumed its bound may close before the excess byte.
-            if let Err(error) = stream.write_all(b"x") {
-                assert!(matches!(
-                    error.kind(),
-                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-                ));
-            }
+            // Keep the write side open. The client must stop at its byte limit
+            // without a newline, EOF or a second write racing the client's close.
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            assert_eq!(stream.read(&mut buffer).unwrap(), 0);
         });
 
         let mut config = crate::config::Config::default();
@@ -563,7 +562,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("certificate reload request through"),
+                .contains("invalid or incomplete reload reply"),
             "{error}"
         );
         handle.join().unwrap();
