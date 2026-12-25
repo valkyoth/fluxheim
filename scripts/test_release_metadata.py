@@ -45,6 +45,18 @@ class ReleaseMetadataTests(unittest.TestCase):
         result = self.validate("1.99.1", "1.99.1", "1.99.1")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_older_bootstrap_image_requires_pinned_toolchain_install(self):
+        image = "ARG RUST_IMAGE=docker.io/library/rust:1.100.0-bookworm@sha256:example\n"
+        result = self.validate("1.101.0", "1.101.0", "1.101.0", {
+            "Containerfile": image + "RUN rustup toolchain install 1.101.0 --profile minimal\n",
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.validate("1.101.0", "1.101.0", "1.101.0", {
+            "Containerfile": image + "RUN rustup toolchain install 1.100.0 --profile minimal\n",
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pinned toolchain is not installed", result.stderr)
+
     def test_version_neutral_readme_still_requires_release_link(self):
         result = self.validate("1.99.1", "1.99.1", "1.99.1", {"README.md": "# Fluxheim\n"})
         self.assertNotEqual(result.returncode, 0)

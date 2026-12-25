@@ -11,6 +11,9 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Pin Rust 1.101.0 across the workspace, release helpers, RPM minimum, and
+  container builders. Digest-pinned Rust 1.100.0 container bases bootstrap the
+  1.101.0 compiler until matching official image tags are available.
 - Reject path aliases that select a different route or fallback with 400 before
   proxying or WebSocket takeover. This prevents route-specific authentication,
   header policy and body-limit bypasses; update links that relied on ambiguous

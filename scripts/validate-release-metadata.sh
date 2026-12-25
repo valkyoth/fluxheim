@@ -48,8 +48,10 @@ case "$container_rust_image" in
     "$toolchain_version"-*)
         ;;
     *)
-        echo "release metadata: Containerfile Rust image $container_rust_image does not match toolchain $toolchain_version" >&2
-        exit 1
+        if ! grep -Fxq "RUN rustup toolchain install $toolchain_version --profile minimal" Containerfile; then
+            echo "release metadata: Containerfile Rust image $container_rust_image does not match toolchain $toolchain_version and the pinned toolchain is not installed" >&2
+            exit 1
+        fi
         ;;
 esac
 

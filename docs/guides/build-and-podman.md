@@ -250,10 +250,14 @@ The root `Containerfile` uses `debian:bookworm-slim`, whereas the explicit Debia
 variant uses `debian:trixie-slim`. They are not identical recipes. New packaging
 and publishing work should use the explicit variant files under `containers/`.
 
-The Alpine, Wolfi, SUSE Micro, and PHP-only SUSE BCI variants build with the official Rust
-`1.100.0-alpine3.23` image to keep a musl-linked release binary portable across
-small runtime bases. The Debian variant builds with the official Rust
-`1.100.0-bookworm` image and runs on `debian:trixie-slim`.
+The Alpine, Wolfi, SUSE Micro, and PHP-only SUSE BCI variants bootstrap from
+the digest-pinned official Rust `1.100.0-alpine3.23` image to keep a musl-linked
+release binary portable across small runtime bases. The Debian variant
+bootstraps from the digest-pinned `1.100.0-bookworm` image and runs on
+`debian:trixie-slim`. Each builder installs the pinned Rust 1.101.0 toolchain
+before compiling. The 1.101.0 image tags were unavailable when this toolchain
+update was made; refresh the base digests through the reviewed runtime-refresh
+flow once those images are published.
 
 The builder installs `cmake` for native TLS/compression transitives that may
 compile C code. The runtime runs as UID/GID `65532`; the Containerfiles prepare

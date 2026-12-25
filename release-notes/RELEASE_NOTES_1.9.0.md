@@ -195,7 +195,7 @@ Post-1.8.3 security maintenance:
 - Retain the ACME cryptography fixes for RUSTSEC-2026-0385 and
   RUSTSEC-2026-0387; the development lockfile now selects `ctutils` 0.4.8 and
   `crypto-bigint` 0.7.11.
-- The current toolchain is Rust 1.100.0. Wasmtime and WASI are paired at
+- The current toolchain is Rust 1.101.0. Wasmtime and WASI are paired at
   50.0.4. Use new native, archive and collector evidence for the final
   candidate, not the checksums from earlier qualification runs.
 

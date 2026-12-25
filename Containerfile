@@ -3,6 +3,7 @@ ARG RUNTIME_IMAGE=docker.io/library/debian:bookworm-slim@sha256:7ff6ba31527b9e33
 ARG FLUXHEIM_CONFIG=packaging/container/fluxheim.toml
 
 FROM ${RUST_IMAGE} AS builder
+RUN rustup toolchain install 1.101.0 --profile minimal
 WORKDIR /usr/src/fluxheim
 
 ENV DEBIAN_FRONTEND=noninteractive

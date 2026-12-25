@@ -100,6 +100,9 @@ class BuildGuideTests(unittest.TestCase):
         self.assertGreaterEqual(count, 15)
 
     def test_runtime_base_table_matches_digest_pinned_containerfiles(self):
+        toolchain = re.search(
+            r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M
+        )[1]
         rows = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|", GUIDE, re.M)
         self.assertEqual(len(rows), 5)
         for variant, file, readable_base in rows:
@@ -108,7 +111,9 @@ class BuildGuideTests(unittest.TestCase):
             self.assertIsNotNone(match, variant)
             self.assertEqual(match[1].removeprefix("docker.io/library/"), readable_base)
             self.assertRegex(source, r"ARG RUST_IMAGE=.+@sha256:[a-f0-9]{64}")
+            self.assertIn(f"RUN rustup toolchain install {toolchain} --profile minimal", source)
         root = (ROOT / "Containerfile").read_text()
+        self.assertIn(f"RUN rustup toolchain install {toolchain} --profile minimal", root)
         self.assertIn("debian:bookworm-slim@sha256:", root)
         self.assertIn("root `Containerfile` uses `debian:bookworm-slim`", GUIDE)
         self.assertIn("does\nnot automatically fetch a newer base", GUIDE)

@@ -49,78 +49,6 @@ pub(super) async fn bounded_disk_lookup<T: Send + 'static>(
     Err(NativeDiskCacheLookupError::Saturated)
 }
 
-#[cfg(test)]
-mod admission_tests {
-    use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    #[tokio::test]
-    async fn transient_busy_retries_and_permanent_busy_is_bounded() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&calls);
-        assert_eq!(
-            bounded_disk_lookup(move || {
-                if observed.fetch_add(1, Ordering::SeqCst) < 2 {
-                    Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
-                } else {
-                    Ok(Some(42))
-                }
-            })
-            .await,
-            Ok(Some(42))
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        calls.store(0, Ordering::SeqCst);
-        let observed = Arc::clone(&calls);
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            bounded_disk_lookup::<()>(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result, Err(NativeDiskCacheLookupError::Saturated));
-        assert!((1..=11).contains(&calls.load(Ordering::SeqCst)));
-    }
-
-    #[tokio::test]
-    async fn cancellation_stops_async_retries_and_other_errors_do_not_retry() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&calls);
-        let task = tokio::spawn(bounded_disk_lookup::<()>(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
-            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
-        }));
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while calls.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        calls.store(0, Ordering::SeqCst);
-        let observed = Arc::clone(&calls);
-        assert_eq!(
-            bounded_disk_lookup::<()>(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Err(std::io::Error::other("fixture"))
-            })
-            .await,
-            Err(NativeDiskCacheLookupError::WorkerFailed)
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NativeDiskCacheLookupError {
     Saturated,
@@ -304,5 +232,77 @@ impl NativeProxyMemoryCache {
         };
         self.activity
             .store(crate::native_cache_activity::Tier::Memory, true, evictions);
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn transient_busy_retries_and_permanent_busy_is_bounded() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        assert_eq!(
+            bounded_disk_lookup(move || {
+                if observed.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                } else {
+                    Ok(Some(42))
+                }
+            })
+            .await,
+            Ok(Some(42))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        calls.store(0, Ordering::SeqCst);
+        let observed = Arc::clone(&calls);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            bounded_disk_lookup::<()>(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Err(NativeDiskCacheLookupError::Saturated));
+        assert!((1..=11).contains(&calls.load(Ordering::SeqCst)));
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_async_retries_and_other_errors_do_not_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let task = tokio::spawn(bounded_disk_lookup::<()>(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        calls.store(0, Ordering::SeqCst);
+        let observed = Arc::clone(&calls);
+        assert_eq!(
+            bounded_disk_lookup::<()>(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::Error::other("fixture"))
+            })
+            .await,
+            Err(NativeDiskCacheLookupError::WorkerFailed)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
