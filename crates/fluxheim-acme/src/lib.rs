@@ -329,6 +329,8 @@ mod acme_background;
 #[cfg(feature = "acme-client")]
 pub use acme_background::BackgroundRenewals;
 #[cfg(feature = "acme-client")]
+pub use acme_certificate_install::issuance::discard_pending_order;
+#[cfg(feature = "acme-client")]
 pub use acme_certificate_install::{RevocationAction, resolve_revocation};
 #[cfg(feature = "acme-client")]
 use acme_instant_account::ACME_ACCOUNT_OPERATION_TIMEOUT;

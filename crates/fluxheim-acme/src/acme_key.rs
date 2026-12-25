@@ -18,7 +18,7 @@ impl PublicKeyData for Public<'_> {
     }
 }
 
-pub(super) fn public_key(pem: &str) -> Option<Vec<u8>> {
+fn with_pkcs8<T>(pem: &str, use_key: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
     let body = pem.trim().strip_prefix(BEGIN)?.strip_suffix(END)?;
     let mut encoded = SecretVec::with_capacity(body.len());
     for line in body.lines() {
@@ -28,8 +28,11 @@ pub(super) fn public_key(pem: &str) -> Option<Vec<u8>> {
     let n = encoded
         .with_secret(|b| der.with_secret_mut(|d| base64_ng::STANDARD.decode_slice(b, d)))
         .ok()?;
-    der.with_secret(|bytes| {
-        let pkcs8 = bytes.get(..n)?;
+    der.with_secret(|bytes| use_key(bytes.get(..n)?))
+}
+
+pub(super) fn public_key(pem: &str) -> Option<Vec<u8>> {
+    with_pkcs8(pem, |pkcs8| {
         let rng = SystemRandom::new();
         for (algorithm, identifier) in [
             (
@@ -117,10 +120,38 @@ pub(super) fn generate() -> Result<(Signer, SecretVec), rcgen::Error> {
 
 #[cfg(feature = "acme-client")]
 pub(super) fn request(domains: &[String]) -> Result<(Vec<u8>, SecretVec), rcgen::Error> {
+    let (key, pem) = generate()?;
+    Ok((sign_request(domains, &key)?, pem))
+}
+
+#[cfg(feature = "acme-client")]
+fn sign_request(domains: &[String], key: &Signer) -> Result<Vec<u8>, rcgen::Error> {
     let mut params = rcgen::CertificateParams::new(domains.to_vec())?;
     params.distinguished_name = rcgen::DistinguishedName::new();
-    let (key, pem) = generate()?;
-    Ok((params.serialize_request(&key)?.der().to_vec(), pem))
+    Ok(params.serialize_request(key)?.der().to_vec())
+}
+
+// Rebuild the CSR from the original key, including reservations written
+// before resumable finalization. Never generate a second key for this order.
+#[cfg(feature = "acme-client")]
+pub(super) fn request_with_key(
+    domains: &[String],
+    pem: &SecretVec,
+) -> Result<Vec<u8>, rcgen::Error> {
+    let signer = pem
+        .with_secret(|bytes| {
+            with_pkcs8(std::str::from_utf8(bytes).ok()?, |der| {
+                signature::EcdsaKeyPair::from_pkcs8(
+                    &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+                    der,
+                    &SystemRandom::new(),
+                )
+                .ok()
+                .map(Signer)
+            })
+        })
+        .ok_or(rcgen::Error::RemoteKeyError)?;
+    sign_request(domains, &signer)
 }
 
 #[cfg(all(test, feature = "acme-client"))]

@@ -122,8 +122,9 @@ pub(crate) fn open_quarantine(
     )?;
     ensure_existing_regular_file(&directory, &paths.cert_path, directory_fd_ref)?;
     ensure_existing_regular_file(&directory, &paths.key_path, directory_fd_ref)?;
-    // Never let an earlier order publish over a revocation decision.
-    issuance::clear(&directory, directory_fd_ref)?;
+    if !compromised {
+        issuance::clear(&directory, directory_fd_ref)?;
+    }
 
     let transaction = unique_transaction_id().map_err(|error| AcmeCertificateInstallError::Io {
         path: directory.clone(),
@@ -153,6 +154,12 @@ pub(crate) fn open_quarantine(
     rename_certificate_file(&quarantine.directory, &paths.key_path, &private_key, fd)?;
     sync_directory(&quarantine.directory, fd)?;
     quarantine.update_phase(RevocationPhase::PairQuarantined)?;
+    // A compromised key must leave the active slot before any fallible
+    // cleanup. The revocation journal fences installs until retirement.
+    if compromised && issuance::clear(&quarantine.directory, quarantine.directory_fd()).is_err() {
+        log::error!(target: "fluxheim::security",
+            "pending ACME order cleanup failed; continuing compromise quarantine");
+    }
     Ok(quarantine)
 }
 
@@ -452,6 +459,11 @@ fn retire_quarantined_key(
     } else {
         // A crash may have occurred after unlink and before the directory sync.
         sync_directory(directory, fd)?;
+    }
+    if journal.key_compromise {
+        // Also runs after a crash. Never remove the recovery barrier while
+        // a pre-compromise order can still be resumed.
+        issuance::clear(directory, fd)?;
     }
     if journal.phase == RevocationPhase::AbandonedCompromised {
         // Keep a durable, explicitly unconfirmed record instead of clearing

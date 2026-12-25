@@ -1000,19 +1000,24 @@ the managed pair. Treat the whole directory and its backups as private key
 material. Do not copy, edit or remove individual files to force a retry.
 
 If the finalization reply or download is lost, the next eligible attempt
-asks the CA for the same order using the original account. It does not submit
-another CSR. Retrieval backs off with a five-minute ceiling, and installation
-still checks the key, names and current signing roots. Background and CLI
-renewals, including forced renewals, share this reservation on the same
-storage. A changed issuer, account or domain set cannot reuse the order.
+asks the CA for the same order using the original account. If the CA reports
+`ready`, Fluxheim rebuilds the CSR with the saved private key and submits it
+to that order. This also covers a stop before the original submission.
+Pending and processing orders wait for the CA; valid orders are downloaded.
+An invalid order releases the reservation and returns to ordinary backoff.
+Retrieval backs off with a five-minute ceiling, and installation still checks
+the key, names and current signing roots. Background and CLI renewals,
+including forced renewals, share this reservation on the same storage.
 
 Successful publication clears the reservation. A failed connection before
 submission or a definite refusal such as `badCSR` releases it for ordinary
 retry. Otherwise a new order is allowed only after `retry_max_secs` from
 reservation (one hour in this example, 24 hours by default). This deadline
 uses the system clock and survives restarts. A deadline farther ahead than
-the configured maximum is shortened on disk when read. If a worker stopped
-just before sending the CSR, a new order may have to wait out this interval.
+the configured maximum is shortened on disk when read. A changed target
+can start a different order immediately; see
+[pending order recovery](acme-recovery.md#pending-order-recovery) for the
+consequences of changing the issuer, domain set or account.
 
 If Fluxheim cannot verify the chain **after issuance**, the CA may already
 have counted the order against its quota. The batch skips the remaining

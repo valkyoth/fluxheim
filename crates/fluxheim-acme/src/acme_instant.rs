@@ -83,7 +83,7 @@ pub async fn execute_instant_acme_renewal(
                     .from_credentials(credentials)
                     .await
                     .map_err(|e| order_error(item, e, &[]))?;
-                resume_order(item, &account, pending).await
+                resume_order(item, &account, pending, &finalize_started).await
             }
         },
     )
@@ -172,22 +172,68 @@ fn unix_now() -> Result<u64, AcmeRenewalError> {
         })
 }
 
+async fn release_order(
+    pending: issuance::Pending,
+    finalize_started: &std::sync::atomic::AtomicBool,
+) -> Result<(), AcmeRenewalError> {
+    tokio::task::spawn_blocking(move || pending.discard())
+        .await
+        .map_err(|_| {
+            acme_cleanup::order_error(io::Error::other("ACME reservation cleanup worker failed"))
+        })?
+        .map_err(AcmeRenewalError::CertificateInstall)?;
+    finalize_started.store(false, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
 pub(super) async fn resume_order(
     item: &AcmeRenewalItem,
     account: &instant_acme::Account,
     pending: issuance::Pending,
+    finalize_started: &std::sync::atomic::AtomicBool,
 ) -> Result<PreparedRenewal, AcmeRenewalError> {
+    use instant_acme::OrderStatus;
     let url = pending
         .url(account)
         .map_err(AcmeRenewalError::CertificateInstall)?;
-    // Both calls are POST-as-GET. Never resend a potentially accepted CSR.
+    // The CA's current state is authoritative even if we crashed between
+    // reserving the order and sending the first finalize request.
     let mut order = account
         .order(url)
         .await
         .map_err(|e| order_error(item, e, &[]))?;
-    let chain = order
-        .certificate()
-        .await
+    let pending = if order.state().status == OrderStatus::Ready {
+        let domains = item.target.domains.clone();
+        let (pending, csr) =
+            tokio::task::spawn_blocking(move || pending.csr(&domains).map(|csr| (pending, csr)))
+                .await
+                .map_err(|_| AcmeRenewalError::Client {
+                    issuer: item.target.issuer.clone(),
+                    message: "pending order signing worker failed".into(),
+                })?
+                .map_err(AcmeRenewalError::CertificateInstall)?;
+        // A previous submission may have raced this one. Keep the
+        // reservation on an ambiguous response and query again next time.
+        order
+            .finalize_csr(&csr)
+            .await
+            .map_err(|e| order_error(item, e, &[]))?;
+        pending
+    } else {
+        pending
+    };
+    let result = match order.state().status {
+        OrderStatus::Valid | OrderStatus::Processing => order.certificate().await,
+        OrderStatus::Invalid | OrderStatus::Pending | OrderStatus::Ready => Ok(None),
+    };
+    if order.state().status == OrderStatus::Invalid {
+        release_order(pending, finalize_started).await?;
+        return Err(AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: "issuer marked the pending ACME order invalid".into(),
+        });
+    }
+    let chain = result
         .map_err(|e| order_error(item, e, &[]))?
         .ok_or_else(|| AcmeRenewalError::Client {
             issuer: item.target.issuer.clone(),
@@ -376,21 +422,19 @@ pub(super) async fn prepare_with_account(
                 AcmeRenewalError::IssuerUnavailable { .. } | AcmeRenewalError::IssuerTrust { .. }
             )
         {
-            tokio::task::spawn_blocking(move || pending.discard())
-                .await
-                .map_err(|_| {
-                    acme_cleanup::order_error(io::Error::other(
-                        "ACME reservation cleanup worker failed",
-                    ))
-                })?
-                .map_err(AcmeRenewalError::CertificateInstall)?;
-            finalize_started.store(false, std::sync::atomic::Ordering::Release);
+            release_order(pending, finalize_started).await?;
         }
         return Err(error);
     }
-    let fullchain_pem = order
-        .poll_certificate(&retry_policy)
-        .await
+    let result = order.poll_certificate(&retry_policy).await;
+    if order.state().status == instant_acme::OrderStatus::Invalid {
+        release_order(pending, finalize_started).await?;
+        return Err(AcmeRenewalError::Client {
+            issuer: item.target.issuer.clone(),
+            message: "issuer marked the ACME order invalid".into(),
+        });
+    }
+    let fullchain_pem = result
         .map_err(|error| order_error(item, error, &published))?
         .into_bytes();
     Ok(prepared(pending, fullchain_pem, published_challenges))

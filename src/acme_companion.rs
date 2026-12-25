@@ -98,6 +98,16 @@ pub enum AcmeCompanionCommand {
         confirm: bool,
     },
 
+    /// Forget a local pending order and its key after checking the issuer's status.
+    #[cfg(feature = "acme-client")]
+    DiscardPendingOrder {
+        #[arg(long)]
+        vhost: String,
+        /// Confirm loss of retrieval state. This does not cancel the order at the CA.
+        #[arg(long)]
+        confirm: bool,
+    },
+
     /// Revoke the currently installed certificate for an ACME vhost.
     Revoke {
         /// Configured ACME vhost name.
@@ -251,6 +261,13 @@ where
             }
         }
         #[cfg(feature = "acme-client")]
+        AcmeCompanionCommand::DiscardPendingOrder { vhost, confirm } => {
+            if !confirm {
+                return Err("discarding a pending order requires --confirm".into());
+            }
+            commands::discard_pending_order(cli.config.as_deref(), &vhost)
+        }
+        #[cfg(feature = "acme-client")]
         AcmeCompanionCommand::RevokeReconcile {
             vhost,
             transaction,
@@ -386,6 +403,7 @@ mod tests {
         let revoke = run_from_args(["fluxheim-acme", "revoke", "--vhost", "example"]).unwrap_err();
         assert!(revoke.to_string().contains("requires --confirm"));
         for mut args in [
+            vec!["fluxheim-acme", "discard-pending-order"],
             vec!["fluxheim-acme", "revoke", "--reason", "key-compromise"],
             vec![
                 "fluxheim-acme",
@@ -411,6 +429,68 @@ mod tests {
                     .contains("requires --confirm")
             );
         }
+    }
+
+    #[cfg(feature = "acme-client")]
+    #[test]
+    fn discard_pending_order_only_clears_the_named_managed_target() {
+        let dir = tempfile::tempdir_in(fluxheim_common::test_support::test_root()).unwrap();
+        let root = dir.path().join("storage");
+        let config = dir.path().join("fluxheim.toml");
+        std::fs::write(
+            &config,
+            format!(
+                r#"
+            [server]
+            default_vhost = "example"
+            [tls]
+            enabled = true
+            [tls.acme]
+            enabled = true
+            storage = {}
+            contact_email = "test@example.test"
+            default_issuer = "fixture"
+            automation = "external"
+            [tls.acme.renewal]
+            reload_after_renewal = false
+            [[tls.acme.issuers]]
+            name = "fixture"
+            directory_url = "https://acme.example.test/directory"
+            terms_of_service_agreed = true
+            terms_of_service_url = "https://acme.example.test/terms"
+            [[vhosts]]
+            name = "example"
+            hosts = ["example.test"]
+            [vhosts.tls]
+            enabled = true
+            [vhosts.tls.acme]
+            enabled = true
+        "#,
+                toml::Value::String(root.to_str().unwrap().into())
+            ),
+        )
+        .unwrap();
+        let paths = fluxheim_acme::managed_certificate_paths(&root, "example");
+        let slot = paths.cert_path.parent().unwrap();
+        fluxheim_acme::recover_managed_certificate_transaction(&root, "example").unwrap();
+        let record = slot.join(".issuance.json");
+        std::fs::write(&record, "corrupt").unwrap();
+        let run = |vhost| {
+            run_from_args([
+                "fluxheim-acme",
+                "--config",
+                config.to_str().unwrap(),
+                "discard-pending-order",
+                "--vhost",
+                vhost,
+                "--confirm",
+            ])
+        };
+        let error = run("other").unwrap_err();
+        assert!(error.to_string().contains("unknown ACME vhost"), "{error}");
+        assert!(record.is_file());
+        run("example").unwrap();
+        assert!(!record.exists());
     }
 
     #[cfg(feature = "acme-client")]

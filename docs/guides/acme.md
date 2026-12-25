@@ -288,9 +288,12 @@ Other scheduling considerations:
   short-lived certificates. Expiry alone cannot shorten it below five minutes.
 - Before finalization, Fluxheim saves the order reference and private key in
   protected storage. If the reply or download is lost, the next eligible
-  attempt retrieves the same order. The background retrieval delay is capped
-  at five minutes. A new order is blocked for up to `retry_max_secs`, even
-  across restarts. A definite refusal releases that reservation.
+  attempt checks that same order. Only a CA status of `ready` permits
+  finalization with the saved key. The background retry delay for a pending
+  order is capped at five minutes. The reservation survives restarts for up
+  to `retry_max_secs`. An invalid order is retired for normal retry.
+  See [pending order recovery](acme-recovery.md#pending-order-recovery)
+  before replacing an account or changing the target.
 - If an already issued chain fails trust verification, the batch skips the
   remaining sites on that issuer. The background worker pauses that issuer
   for `retry_max_secs`, even in the emergency window, to preserve CA quota.

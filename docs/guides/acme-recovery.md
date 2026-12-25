@@ -98,6 +98,33 @@ affected target/issuer names. Do not include account JSON, private keys or EAB
 values in a support report. Run tooling as the same service identity with the
 same protected mounts/configuration, rather than making state world-readable.
 
+## Pending Order Recovery
+
+After an interruption, normally keep the same storage, issuer, account and
+domain set. During the [reservation interval](certificate-renewal.md#retry-policy)
+the next eligible renewal checks the existing order with the CA. If the CA
+still reports `ready`, Fluxheim finalizes that order with its original key.
+If the chain was rejected, check the signing roots before retrying.
+
+Changing the configured issuer name, directory URL or domain set retires
+the old reservation and its key on the next attempt. Reordering the same
+names does not. This does **not** cancel the order at the CA. Avoid switching
+back and forth: each new order can consume quota.
+
+If you replaced the account at the same issuer, or the pending order record
+is damaged, stop renewal writers and check the order with the CA first.
+If you accept losing the ability to retrieve that certificate, run:
+
+```sh
+fluxheim-acme --config /etc/fluxheim/fluxheim.toml discard-pending-order --vhost example --confirm
+```
+
+Use the configured vhost name. This local command removes only pending order
+state and its key. It refuses to interrupt an active order. It does not remove
+the installed pair, resolve a revocation or contact the CA. Resume normal
+renewal afterwards. If cleanup fails, correct storage permissions or layout
+before retrying; do not replace the key by hand.
+
 ## Install Recovery
 
 The 180-second renewal deadline ends when the issuer returns the certificate.
@@ -106,12 +133,6 @@ if they take the total time past 180 seconds. A successful install still
 counts toward reload when challenge cleanup fails. Allow for storage latency
 when setting supervisor timeouts. If you interrupt the process, check both
 the on-disk pair and the certificate served by the listener before retrying.
-
-If finalization may have succeeded but the download failed, keep the same
-storage, issuer, account and domain set. During the [reservation interval](certificate-renewal.md#retry-policy)
-the next eligible renewal retrieves the existing order, even after restart.
-If the chain was rejected, check the signing roots before retrying. Do not
-delete the reservation or replace its key to force a new order.
 
 Fluxheim validates issued material before publication: parsing, current leaf
 validity, server-auth use, requested DNS names and private-key match. Installation

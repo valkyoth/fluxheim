@@ -75,6 +75,24 @@ pub(super) fn run_account_operation(
 }
 
 #[cfg(feature = "acme-client")]
+pub(super) fn discard_pending_order(
+    config_path: Option<&std::path::Path>,
+    vhost: &str,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let config = load_validated_config(config_path)?;
+    require_named_target(fluxheim_acme::managed_acme_targets(&config), vhost)?;
+    let storage = config
+        .tls
+        .acme
+        .storage
+        .as_deref()
+        .ok_or("missing ACME storage")?;
+    fluxheim_acme::discard_pending_order(storage, vhost)?;
+    println!("acme pending order: vhost={vhost} local=cleared issuer=unchanged");
+    Ok(())
+}
+
+#[cfg(feature = "acme-client")]
 pub(super) fn resolve_revocation(
     config_path: Option<&std::path::Path>,
     vhost: &str,

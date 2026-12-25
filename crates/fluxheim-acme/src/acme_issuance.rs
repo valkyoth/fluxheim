@@ -34,13 +34,22 @@ fn read(dir: &Path) -> Result<Option<Record>, Error> {
     let mut bytes = Vec::new();
     file.take(MAX_RECORD as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| Error::Io { path, error })?;
+        .map_err(|error| Error::Io {
+            path: path.clone(),
+            error,
+        })?;
+    let damaged = || Error::UnsafePath {
+        path: path.clone(),
+        message:
+            "invalid ACME pending order record; check CA status before using discard-pending-order"
+                .into(),
+    };
     if bytes.len() > MAX_RECORD {
-        return Err(invalid());
+        return Err(damaged());
     }
-    let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
     if record.id.len() != 32 || !record.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(invalid());
+        return Err(damaged());
     }
     Ok(Some(record))
 }
@@ -62,6 +71,8 @@ pub(super) fn clear(dir: &Path, fd: Option<&CertificateDirectoryFd>) -> Result<(
     sync_directory(dir, fd)
 }
 
+#[cfg(feature = "acme-client")]
+pub use client::discard_pending_order;
 #[cfg(feature = "acme-client")]
 pub(crate) use client::{Flight, Pending, Receipt, Start, account_binding};
 
@@ -98,6 +109,21 @@ mod client {
     }
 
     impl Pending {
+        pub(crate) fn csr(&self, domains: &[String]) -> Result<Vec<u8>, Error> {
+            let csr =
+                acme_key::request_with_key(domains, &self.key).map_err(|_| Error::UnsafePath {
+                    path: self.flight.dir.join(KEY),
+                    message: "cannot sign request with pending ACME key".into(),
+                })?;
+            // A manual install or quarantine can supersede an order while
+            // the issuer is answering the status request.
+            let dir = &self.flight.dir;
+            let _lock = InstallLock::acquire(dir)?;
+            self.flight.check_pair(directory_fd(dir)?.as_ref())?;
+            check_current(dir, &self.record.id)?;
+            Ok(csr)
+        }
+
         pub(crate) fn into_parts(self) -> (SecretVec, Receipt) {
             (
                 self.key,
@@ -111,7 +137,7 @@ mod client {
         pub(crate) fn url(&self, account: &instant_acme::Account) -> Result<String, Error> {
             if self.record.account != account_binding(account) {
                 return Err(Error::Transaction(
-                    "pending ACME order belongs to another account".into(),
+                    "pending ACME order belongs to another account; check CA status before using discard-pending-order".into(),
                 ));
             }
             Ok(self.record.url.clone())
@@ -195,7 +221,41 @@ mod client {
         Ok(key)
     }
 
+    fn lock_flight(storage: &Path, dir: &Path) -> Result<AcmeMutationLock, Error> {
+        let lease = dir.join(".issuance");
+        ensure_safe_directory(&lease, &managed_certificate_ownership(storage)?)?;
+        AcmeMutationLock::try_acquire(&lease)
+            .map_err(|error| Error::Io { path: lease, error })?
+            .ok_or_else(|| Error::Transaction("ACME issuance already in progress".into()))
+    }
+
+    /// Forget local recovery state after operator confirmation. Does not
+    /// contact the CA, change the installed pair or resolve any revocation.
+    pub fn discard_pending_order(
+        storage: &Path,
+        vhost: &str,
+    ) -> Result<(), AcmeCertificateInstallError> {
+        let dir = certificate_directory(&managed_certificate_paths(storage, vhost))?;
+        let _flight = lock_flight(storage, &dir)?;
+        let _lock = InstallLock::acquire(&dir)?;
+        // Intentionally independent of parsing: the record may be corrupt.
+        clear(&dir, directory_fd(&dir)?.as_ref())
+    }
+
     impl Flight {
+        fn check_pair(&self, fd: Option<&CertificateDirectoryFd>) -> Result<(), Error> {
+            for name in [
+                recovery::INSTALL_JOURNAL_FILE,
+                revocation::REVOCATION_JOURNAL_FILE,
+            ] {
+                backup::ensure_backup_slot_is_empty(&self.dir, &self.dir.join(name), fd)?;
+            }
+            if installed(&self.dir)? != self.installed {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+
         pub(crate) fn begin(
             storage: &Path,
             target: &AcmeRenewalTarget,
@@ -205,11 +265,7 @@ mod client {
         ) -> Result<Start, Error> {
             let dir =
                 certificate_directory(&managed_certificate_paths(storage, &target.vhost_name))?;
-            let lease = dir.join(".issuance");
-            ensure_safe_directory(&lease, &managed_certificate_ownership(storage)?)?;
-            let lock = AcmeMutationLock::try_acquire(&lease)
-                .map_err(|error| Error::Io { path: lease, error })?
-                .ok_or_else(|| Error::Transaction("ACME issuance already in progress".into()))?;
+            let lock = lock_flight(storage, &dir)?;
             let mut domains = target.domains.clone();
             domains.sort_unstable();
             let binding =
@@ -231,6 +287,17 @@ mod client {
                 backup::retire_published_key(&dir.join(KEY), fd.as_ref())?;
                 return Ok(Start::New(flight));
             };
+            if record.scope != flight.scope {
+                log::warn!(target: "fluxheim::acme", "ACME target changed; retiring incompatible pending order");
+                clear(dir, fd.as_ref())?;
+                return Ok(Start::New(flight));
+            }
+            if !acme_instant_http::valid_order_url(&flight.directory_url, &record.url) {
+                return Err(Error::UnsafePath {
+                    path: dir.join(JOURNAL),
+                    message: "invalid ACME pending order URL".into(),
+                });
+            }
             if record.retry_after <= now {
                 clear(dir, fd.as_ref())?;
                 return Ok(Start::New(flight));
@@ -240,13 +307,6 @@ mod client {
                 // Persist the clamp so the deadline cannot slide on every restart.
                 record.retry_after = latest;
                 write(dir, &record, fd.as_ref())?;
-            }
-            if record.scope != flight.scope
-                || !acme_instant_http::valid_order_url(&flight.directory_url, &record.url)
-            {
-                return Err(Error::Transaction(
-                    "pending ACME order does not match the configured target".into(),
-                ));
             }
             let key = read_key(dir)?;
             Ok(Start::Resume(Pending {
@@ -267,16 +327,10 @@ mod client {
             let _lock = InstallLock::acquire(dir)?;
             let fd = directory_fd(dir)?;
             let fd = fd.as_ref();
-            for name in [
-                recovery::INSTALL_JOURNAL_FILE,
-                revocation::REVOCATION_JOURNAL_FILE,
-                KEY,
-            ] {
-                backup::ensure_backup_slot_is_empty(dir, &dir.join(name), fd)?;
-            }
+            self.check_pair(fd)?;
+            backup::ensure_backup_slot_is_empty(dir, &dir.join(KEY), fd)?;
             if !acme_instant_http::valid_order_url(&self.directory_url, &url)
                 || read(dir)?.is_some()
-                || installed(dir)? != self.installed
             {
                 return Err(invalid());
             }

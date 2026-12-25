@@ -238,6 +238,29 @@ fn pair_quarantined_crash_restores_pair_before_remote_contact() {
 }
 
 #[test]
+fn pending_key_cleanup_failure_cannot_prevent_compromise_quarantine() {
+    let (storage, paths) = installed_revocation_test_pair("acme-compromised-cleanup");
+    let dir = paths.cert_path.parent().unwrap();
+    let blocked = dir.join(".issuance.key");
+    std::fs::create_dir(&blocked).unwrap();
+    let journal = dir.join(".revocation.transaction");
+    let mut quarantine =
+        crate::acme_certificate_install::begin_compromised_certificate_quarantine(&paths).unwrap();
+    assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+    assert!(journal.is_file());
+    quarantine.mark_remote_pending().unwrap();
+    quarantine.mark_remote_confirmed().unwrap();
+    assert!(quarantine.complete().is_err());
+    assert!(journal.is_file());
+    assert!(recover_managed_certificate_transaction(&storage, "example").is_err());
+    assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+    std::fs::remove_dir(blocked).unwrap();
+    recover_managed_certificate_transaction(&storage, "example").unwrap();
+    assert!(!journal.exists());
+    assert!(!paths.cert_path.exists() && !paths.key_path.exists());
+}
+
+#[test]
 fn compromised_pair_never_restores_before_remote_contact() {
     let (storage, paths) = installed_revocation_test_pair("acme-compromised-pair-crash");
     let quarantine =
