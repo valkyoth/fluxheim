@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn interrupted_local_retirement_preserves_unconfirmed_receipt() {
+    for key_removed in [false, true] {
+        let storage = fluxheim_common::test_support::unique_temp_path("acme-abandon-recovery");
+        let paths = managed_certificate_paths(&storage, "example");
+        let dir = paths.key_path.parent().unwrap();
+        let ownership = super::super::fs_ops::managed_certificate_ownership(&storage).unwrap();
+        super::super::fs_ops::ensure_safe_directory(dir, &ownership).unwrap();
+        #[cfg(unix)]
+        let fd = open_safe_certificate_directory(dir).unwrap();
+        #[cfg(unix)]
+        let fd = Some(&fd);
+        #[cfg(not(unix))]
+        let fd = None;
+        let owner = ownership.file_owner();
+        drop(write_new_file(dir, &paths.cert_path, b"fixture", 0o644, owner, fd).unwrap());
+        drop(write_new_file(dir, &paths.key_path, b"fixture", 0o600, owner, fd).unwrap());
+        let mut quarantine = begin_compromised_certificate_quarantine(&paths).unwrap();
+        quarantine.mark_remote_pending().unwrap();
+        quarantine
+            .update_phase(RevocationPhase::AbandonedCompromised)
+            .unwrap();
+        let receipt = unconfirmed_receipt(dir, &quarantine.journal);
+        let (certificate, key) = quarantine.abandon();
+        if key_removed {
+            purge_key(dir, &key, fd).unwrap();
+        }
+        for _ in 0..2 {
+            recover_managed_certificate_transaction(&storage, "example").unwrap();
+            assert!(receipt.is_file() && certificate.is_file());
+            assert!(!key.exists() && !paths.key_path.exists() && !paths.cert_path.exists());
+            assert!(!dir.join(REVOCATION_JOURNAL_FILE).exists());
+        }
+        fs::remove_dir_all(storage).unwrap();
+    }
+}
+
 pub(crate) fn simulate_prepared_revocation_crash(
     paths: &AcmeCertificatePaths,
     compromised: bool,

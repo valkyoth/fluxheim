@@ -126,6 +126,17 @@ pub enum AcmeCompanionCommand {
         confirm: bool,
     },
 
+    /// Retire a compromised key locally without claiming the CA confirmed revocation.
+    #[cfg(feature = "acme-client")]
+    AbandonCompromised {
+        #[arg(long)]
+        vhost: String,
+        #[arg(long)]
+        transaction: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+
     /// Unlink one retired private key, retaining the quarantined certificate.
     #[cfg(feature = "acme-client")]
     PurgeRevokedKey {
@@ -260,6 +271,18 @@ where
             )
         }
         #[cfg(feature = "acme-client")]
+        AcmeCompanionCommand::AbandonCompromised {
+            vhost,
+            transaction,
+            confirm,
+        } => commands::resolve_revocation(
+            cli.config.as_deref(),
+            &vhost,
+            &transaction,
+            fluxheim_acme::RevocationAction::AbandonCompromised,
+            confirm,
+        ),
+        #[cfg(feature = "acme-client")]
         AcmeCompanionCommand::PurgeRevokedKey {
             vhost,
             transaction,
@@ -373,6 +396,12 @@ mod tests {
                 "revoked",
             ],
             vec!["fluxheim-acme", "purge-revoked-key", "--transaction", "id"],
+            vec![
+                "fluxheim-acme",
+                "abandon-compromised",
+                "--transaction",
+                "id",
+            ],
         ] {
             args.extend(["--vhost", "example"]);
             assert!(

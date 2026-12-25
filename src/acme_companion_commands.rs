@@ -94,6 +94,15 @@ pub(super) fn resolve_revocation(
         .as_deref()
         .ok_or("missing ACME storage")?;
     fluxheim_acme::resolve_revocation(storage, vhost, transaction, action)?;
+    if action == fluxheim_acme::RevocationAction::AbandonCompromised {
+        println!(
+            "acme certificate: vhost={vhost} transaction={transaction} local=retired remote=unconfirmed replacement_required=true"
+        );
+        eprintln!(
+            "Keep the listener isolated, verify a replacement and follow up with the issuer."
+        );
+        return Ok(());
+    }
     println!(
         "acme certificate: vhost={vhost} transaction={transaction} local={action:?} status=ok"
     );

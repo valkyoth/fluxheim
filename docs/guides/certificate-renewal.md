@@ -967,12 +967,15 @@ retry_initial_secs = 300
 retry_max_secs = 3600
 ```
 
-In this example, consecutive failures wait at least 5, 10, 20, 40 and then
+In this example, ordinary consecutive failures wait at least 5, 10, 20, 40 and then
 60 minutes outside the emergency window. A successful renewal clears that
 vhost's streak. Each issuer returns to the back of the queue after an attempt.
 Two consecutive failures to connect defer that issuer's remaining targets
 for this pass only. Deferred targets do not count as attempts. The background
 worker tries the longest-deferred eligible targets first on the next pass.
+The worker allows five minutes to start orders per pass, then finishes any
+in progress. Work deferred by that budget brings the next pass forward to
+one second after completion. An issuer outage alone does not trigger this.
 Order polling, response and preparation deadlines do not defer other sites.
 Failed issuance does not replace the installed certificate.
 
@@ -980,6 +983,13 @@ An unreadable or invalid signing bundle at preflight and a rejected HTTPS
 certificate on the CA API use the ordinary per-site delay. In the example
 above, the first retry is eligible after five minutes. These errors do not
 pause other sites using the same issuer.
+
+When the CA may have accepted the finalization request, a lost response,
+failed certificate download or installation failure immediately uses the
+full `retry_max_secs` delay for that site (one hour in this example, 24 hours
+by default). Emergency scheduling does not shorten it. Failure to connect
+for finalization or a definite refusal such as `badCSR` uses ordinary backoff.
+Check the installed certificate and issuer status before a manual retry.
 
 If Fluxheim cannot verify the chain **after issuance**, the CA may already
 have counted the order against its quota. The batch skips the remaining

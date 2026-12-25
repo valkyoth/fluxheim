@@ -222,7 +222,7 @@ fn recovery_checks_both_identities_before_modifying_either_active_file() {
 fn publishing_recovery_replays_both_restores_without_consuming_backups() {
     // Exercise the crash boundary after one or both actual restore operations,
     // before the unchanged Publishing journal is cleared. No CA is contacted.
-    for restored_key in [false, true] {
+    for stop in 0..=3 {
         let storage = fluxheim_common::test_support::unique_temp_path("acme-recovery-retry");
         let paths = managed_certificate_paths(&storage, "example");
         let directory = paths.cert_path.parent().unwrap().to_path_buf();
@@ -275,11 +275,44 @@ fn publishing_recovery_replays_both_restores_without_consuming_backups() {
             directory_fd,
         )
         .unwrap();
-        if restored_key {
+        let scratch = directory.join(".privkey.0123456789abcdef0123456789abcdef.tmp");
+        let rejected = scratch.with_extension("rejected");
+        #[cfg(unix)]
+        let witness = fs::File::open(&paths.key_path).unwrap();
+        if stop == 0 {
+            // If we cannot retain the rejected key, the live name must survive.
+            fs::create_dir(&rejected).unwrap();
+            assert!(
+                restore_original(
+                    &directory,
+                    &key_backup,
+                    &scratch,
+                    &paths.key_path,
+                    true,
+                    true,
+                    directory_fd
+                )
+                .is_err()
+            );
+            assert_eq!(
+                fs::read(&paths.key_path).unwrap(),
+                new.signing_key.serialize_pem().as_bytes()
+            );
+            fs::remove_dir(&rejected).unwrap();
+        } else if stop == 1 || stop == 2 {
+            assert!(backup_existing_file(&directory, &key_backup, &scratch, directory_fd).unwrap());
+            assert!(
+                backup_existing_file(&directory, &paths.key_path, &rejected, directory_fd).unwrap()
+            );
+            if stop == 2 {
+                rename_certificate_file(&directory, &scratch, &paths.key_path, directory_fd)
+                    .unwrap();
+            }
+        } else {
             restore_original(
                 &directory,
                 &key_backup,
-                &directory.join(".privkey.0123456789abcdef0123456789abcdef.tmp"),
+                &scratch,
                 &paths.key_path,
                 true,
                 true,
@@ -301,6 +334,9 @@ fn publishing_recovery_replays_both_restores_without_consuming_backups() {
             let key = fs::read(&paths.key_path).unwrap();
             assert_eq!(cert, old_cert.as_bytes());
             assert_eq!(key, old_key.as_bytes());
+            assert!(!rejected.exists() && !scratch.exists());
+            #[cfg(unix)]
+            assert_eq!(witness.metadata().unwrap().len(), 0);
             validate_issued_material(&cert, &key, &["site.example".into()]).unwrap();
         }
         assert!(!directory.join(INSTALL_JOURNAL_FILE).exists());

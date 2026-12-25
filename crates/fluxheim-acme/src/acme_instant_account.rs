@@ -347,8 +347,7 @@ async fn revoke(
     let pending = transaction.map(str::to_owned);
     let certificate = target.certificate.clone();
     let issuer_name = target.issuer.clone();
-    // Early errors restore the pair on this worker. Only RemotePending can
-    // cross the await boundary, where cancellation must leave it quarantined.
+    // Only non-compromise requests can restore the pair on early errors.
     let (mut quarantine, leaf) = tokio::task::spawn_blocking(move || {
         let mut quarantine = match pending {
             Some(id) => {
@@ -365,50 +364,55 @@ async fn revoke(
                 format!("failed to quarantine certificate before revocation: {error}"),
             )
         })?;
-        let certificate_pem = quarantine.read_quarantined_certificate().map_err(|error| {
-            account_error(
-                &issuer_name,
-                format!("failed to read quarantined certificate: {error}"),
-            )
-        })?;
+        let id = quarantine.transaction().to_owned();
+        let local_error = |message: &str| {
+            if compromised {
+                account_error(
+                    &issuer_name,
+                    format!("certificate quarantined; transaction={id}; {message}"),
+                )
+            } else {
+                account_error(&issuer_name, message)
+            }
+        };
+        let certificate_pem = quarantine
+            .read_quarantined_certificate()
+            .map_err(|_| local_error("failed to read quarantined certificate"))?;
         use rustls::pki_types::pem::PemObject as _;
         let leaf = rustls::pki_types::CertificateDer::pem_slice_iter(&certificate_pem)
             .next()
             .transpose()
-            .map_err(|error| {
-                account_error(
-                    &issuer_name,
-                    format!("failed to parse quarantined certificate: {error}"),
-                )
-            })?
-            .ok_or_else(|| {
-                account_error(
-                    &issuer_name,
-                    "quarantined certificate has no leaf certificate",
-                )
-            })?;
+            .map_err(|_| local_error("failed to parse quarantined certificate"))?
+            .ok_or_else(|| local_error("quarantined certificate has no leaf certificate"))?;
         if compromised {
             quarantine.mark_compromised()
         } else {
             quarantine.mark_remote_pending()
         }
-        .map_err(|error| {
-            account_error(
-                &issuer_name,
-                format!("failed to persist pending revocation state: {error}"),
-            )
-        })?;
+        .map_err(|_| local_error("failed to persist pending revocation state"))?;
         Ok::<_, AcmeInstantClientError>((quarantine, leaf.into_owned()))
     })
     .await
     .map_err(|_| account_error(&target.issuer, "ACME quarantine worker failed"))??;
+    let id = quarantine.transaction().to_owned();
+    let pending_error = |message: &str| {
+        account_error(
+            &target.issuer,
+            format!("certificate remains quarantined; transaction={id}; {message}"),
+        )
+    };
     let credentials = match credentials {
         Some(credentials) => credentials,
-        None => load_credentials().await?,
+        None => load_credentials().await.map_err(|_| {
+            pending_error("revocation requires a usable account for this directory")
+        })?,
     };
     let builder = match builder {
         Some(builder) => builder,
-        None => status.builder(issuer).await?,
+        None => status
+            .builder(issuer)
+            .await
+            .map_err(|_| pending_error("could not initialize issuer client"))?,
     };
     let revocation = tokio::time::timeout(ACME_ACCOUNT_OPERATION_TIMEOUT, async {
         let account = builder.from_credentials(credentials).await?;
@@ -455,11 +459,16 @@ async fn revoke(
     if refused && !compromised {
         tokio::task::spawn_blocking(move || quarantine.restore_after_refusal())
             .await
-            .map_err(|_| account_error(&target.issuer, "revocation rollback worker failed"))?
             .map_err(|_| {
                 account_error(
                     &target.issuer,
-                    "revocation refused; local restoration incomplete",
+                    format!("transaction={id}; revocation rollback worker failed"),
+                )
+            })?
+            .map_err(|_| {
+                account_error(
+                    &target.issuer,
+                    format!("transaction={id}; revocation refused; local restoration incomplete"),
                 )
             })?;
         return Err(account_error(
@@ -472,23 +481,24 @@ async fn revoke(
         return Err(account_error(
             &target.issuer,
             format!(
-                "remote revocation not confirmed: {reason}; certificate remains quarantined at {} and {}; operator resolution is required",
+                "remote revocation not confirmed: {reason}; transaction={id}; certificate remains quarantined at {} and {}; operator resolution is required",
                 certificate.display(),
                 private_key.display()
             ),
         ));
     }
     let issuer = target.issuer.clone();
+    let completion_id = id.clone();
     tokio::task::spawn_blocking(move || {
         quarantine.mark_remote_confirmed().map_err(|error| {
             account_error(
                 &target.issuer,
-                format!("certificate was revoked but confirmation journaling failed: {error}"),
+                format!("transaction={completion_id}; certificate was revoked but confirmation journaling failed: {error}"),
             )
         })?;
         let (quarantined_certificate, quarantined_private_key) = quarantine
             .complete()
-            .map_err(|error| account_error(&target.issuer, acme_diagnostic::bounded(error)))?;
+            .map_err(|error| account_error(&target.issuer, format!("transaction={completion_id}; {}", acme_diagnostic::bounded(error))))?;
         Ok(AcmeRevocationOutcome {
             certificate: target.certificate,
             quarantined_certificate,
@@ -497,7 +507,7 @@ async fn revoke(
         })
     })
     .await
-    .map_err(|_| account_error(&issuer, "ACME revocation completion worker failed"))?
+    .map_err(|_| account_error(&issuer, format!("transaction={id}; ACME revocation completion worker failed")))?
 }
 
 fn account_error(issuer: &str, message: impl Into<String>) -> AcmeInstantClientError {

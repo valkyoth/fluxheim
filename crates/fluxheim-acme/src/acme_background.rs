@@ -185,7 +185,14 @@ impl<'a> BackgroundRenewals<'a> {
 
     fn record(&mut self, item: &AcmeRenewalItem, completion: Completion, finished: Instant) {
         let name = &item.target.vhost_name;
-        if completion == Completion::Deferred {
+        if matches!(
+            completion,
+            Completion::Deferred | Completion::BudgetDeferred
+        ) {
+            if completion == Completion::BudgetDeferred {
+                // This is a continuation, not a retry. Each tick resets next_check.
+                self.next_check = Duration::from_secs(1);
+            }
             self.deferred.entry(name.to_owned()).or_insert(finished);
             return;
         }
@@ -209,11 +216,11 @@ impl<'a> BackgroundRenewals<'a> {
                 count: prior.saturating_add(1),
                 finished,
                 not_after: item.not_after,
-                delay: acme_queue::retry_delay(
-                    prior,
-                    policy.retry_initial_secs,
-                    policy.retry_max_secs,
-                ),
+                delay: if completion == Completion::IssuanceConsumed {
+                    Duration::from_secs(policy.retry_max_secs)
+                } else {
+                    acme_queue::retry_delay(prior, policy.retry_initial_secs, policy.retry_max_secs)
+                },
                 issuance_consumed: completion == Completion::IssuanceConsumed,
             },
         );
@@ -250,19 +257,41 @@ mod tests {
     #[test]
     fn post_finalize_failure_is_not_emergency_accelerated() {
         use crate::tests::{acme_config_with_vhosts, managed_vhost};
-        let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
-        config.tls.acme.renewal.retry_initial_secs = 7200;
-        config.tls.acme.renewal.retry_max_secs = 7200;
+        let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
         let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
         let mut worker = BackgroundRenewals::new(&config);
         worker.record(&queue[0], Completion::IssuanceConsumed, Instant::now());
         let failure = worker.failures.get(&queue[0].target.vhost_name).unwrap();
         assert!(failure.issuance_consumed);
         assert_eq!(
+            failure.delay.as_secs(),
+            config.tls.acme.renewal.retry_max_secs
+        );
+        assert!(failure.delay.as_secs() > config.tls.acme.renewal.retry_initial_secs);
+        assert_eq!(
             retry_wait(&queue[0], UNIX_EPOCH, failure.delay, true),
             failure.delay
         );
         assert!(retry_wait(&queue[0], UNIX_EPOCH, failure.delay, false) <= EMERGENCY_RETRY_MAX);
+    }
+
+    #[test]
+    fn only_budget_deferrals_accelerate_the_next_pass() {
+        use crate::tests::{acme_config_with_vhosts, managed_vhost};
+        let config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        let queue = plan_renewal_queue(&config, &[], UNIX_EPOCH);
+        let mut worker = BackgroundRenewals::new(&config);
+        let now = Instant::now();
+        worker.record(&queue[0], Completion::Deferred, now);
+        assert!(worker.next_check_delay() > Duration::from_secs(1));
+        worker.record(
+            &queue[0],
+            Completion::BudgetDeferred,
+            now + Duration::from_secs(2),
+        );
+        assert_eq!(worker.next_check_delay(), Duration::from_secs(1));
+        assert_eq!(worker.deferred["example"], now);
+        assert!(worker.failures.is_empty());
     }
 
     #[test]

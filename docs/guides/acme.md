@@ -269,13 +269,18 @@ Other scheduling considerations:
 - A batch can renew through up to four issuers concurrently. Work for one
   issuer stays serial. After two consecutive failures to connect, the background
   worker gives the deferred sites priority next pass. A slow order alone does
-  not defer other sites.
+  not defer other sites. After five minutes the background worker stops starting
+  new orders for this pass. If time ran out with work left, it lets active
+  orders finish and schedules another pass one second later.
 - Ordinary failures, including local signing-root preflight and API TLS
   verification errors, affect only that vhost. The delay starts at
   `retry_initial_secs`, doubles after consecutive failures up to `retry_max_secs`,
   and resets on success. If the certificate is missing or in the emergency
   window, the cooldown is capped at one hour and shortened further for
   short-lived certificates. Expiry alone cannot shorten it below five minutes.
+- If finalization may have consumed an issuance, the first retry for that
+  site waits `retry_max_secs`, even in an emergency. A failed connection
+  before submission or a definite refusal instead uses ordinary backoff.
 - If an already issued chain fails trust verification, the batch skips the
   remaining sites on that issuer. The background worker pauses that issuer
   for `retry_max_secs`, even in the emergency window, to preserve CA quota.

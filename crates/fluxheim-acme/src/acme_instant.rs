@@ -260,10 +260,21 @@ async fn prepare_renewal(
             message: "certificate signing request generation failed".into(),
         })?;
     finalize_started.store(true, std::sync::atomic::Ordering::Release);
-    order
-        .finalize_csr(&csr)
-        .await
-        .map_err(|error| order_error(item, error, &published))?;
+    if let Err(error) = order.finalize_csr(&csr).await {
+        let rejected = finalize_rejected(&error);
+        let error = order_error(item, error, &published);
+        // A timeout or lost response might still have consumed an issuance.
+        // Only a failed connection or a definite refusal is safe to retry early.
+        if rejected
+            || matches!(
+                error,
+                AcmeRenewalError::IssuerUnavailable { .. } | AcmeRenewalError::IssuerTrust { .. }
+            )
+        {
+            finalize_started.store(false, std::sync::atomic::Ordering::Release);
+        }
+        return Err(error);
+    }
     let fullchain_pem = order
         .poll_certificate(&retry_policy)
         .await
@@ -276,6 +287,30 @@ async fn prepare_renewal(
         },
         published_challenges,
     })
+}
+
+fn finalize_rejected(error: &instant_acme::Error) -> bool {
+    let instant_acme::Error::Api(problem) = error else {
+        return false;
+    };
+    problem.status.is_none_or(|s| (400..500).contains(&s))
+        && matches!(
+            problem
+                .r#type
+                .as_deref()
+                .and_then(|t| t.strip_prefix("urn:ietf:params:acme:error:")),
+            Some(
+                "badCSR"
+                    | "badNonce"
+                    | "badPublicKey"
+                    | "malformed"
+                    | "orderNotReady"
+                    | "rejectedIdentifier"
+                    | "unauthorized"
+                    | "unsupportedIdentifier"
+                    | "rateLimited"
+            )
+        )
 }
 
 #[cfg(feature = "acme-client")]
@@ -350,6 +385,7 @@ pub(super) enum Completion {
     IssuanceConsumed,
     IssuedChainRejected,
     Deferred,
+    BudgetDeferred,
 }
 
 pub(super) async fn execute_by_issuer(
@@ -412,9 +448,13 @@ async fn run_queues<
     loop {
         let over_budget = budget.is_some_and(|limit| started.elapsed() >= limit);
         if over_budget {
+            let count = pending.iter().map(|(group, _)| group.len()).sum::<usize>();
+            if count != 0 {
+                log::warn!(target: "fluxheim::acme", "deferring {count} ACME renewals after pass time budget expired");
+            }
             for (group, _) in pending.drain(..) {
                 for deferred in group {
-                    completed(deferred, Completion::Deferred);
+                    completed(deferred, Completion::BudgetDeferred);
                 }
             }
         }
@@ -429,37 +469,27 @@ async fn run_queues<
         let Some((item, (group, streak), result)) = results.next().await else {
             break;
         };
-        let unavailable = matches!(result, Err(AcmeRenewalError::IssuerUnavailable { .. }));
-        let streak = if unavailable {
+        let (cause, after_finalize) = match &result {
+            Err(AcmeRenewalError::AfterFinalize(error)) => (Some(error.as_ref()), true),
+            Err(error) => (Some(error), false),
+            Ok(_) => (None, false),
+        };
+        let streak = if matches!(cause, Some(AcmeRenewalError::IssuerUnavailable { .. })) {
             streak.saturating_add(1)
         } else {
             0
         };
-        // Only a rejection at install time has consumed an issuance. Local
-        // preflight and API TLS failures use the normal per-site retry policy.
-        let completion = match &result {
-            Ok(_) => Completion::Success,
-            Err(AcmeRenewalError::CertificateInstall(
+        let completion = match cause {
+            None => Completion::Success,
+            Some(AcmeRenewalError::CertificateInstall(
                 AcmeCertificateInstallError::ServedTrust(_),
             )) => Completion::IssuedChainRejected,
-            Err(AcmeRenewalError::AfterFinalize(error))
-                if matches!(
-                    error.as_ref(),
-                    AcmeRenewalError::CertificateInstall(AcmeCertificateInstallError::ServedTrust(
-                        _
-                    ))
-                ) =>
-            {
-                Completion::IssuedChainRejected
-            }
-            Err(AcmeRenewalError::AfterFinalize(_)) => Completion::IssuanceConsumed,
-            Err(_) => Completion::Failure,
+            Some(_) if after_finalize => Completion::IssuanceConsumed,
+            Some(_) => Completion::Failure,
         };
         run.attempted = run.attempted.saturating_add(1);
         completed(item, completion);
-        if (streak >= 2 || completion == Completion::IssuedChainRejected || over_budget)
-            && group.len() != 0
-        {
+        if (streak >= 2 || completion == Completion::IssuedChainRejected) && group.len() != 0 {
             let reason = if completion == Completion::IssuedChainRejected {
                 "issued chain trust rejection"
             } else {
@@ -575,6 +605,12 @@ fn rotate_issuers_and_defer_only_repeated_transport_failures() {
                         issuer,
                         message: "one site failed".into(),
                     }),
+                    "d-0" | "d-1" => Err(AcmeRenewalError::AfterFinalize(Box::new(
+                        AcmeRenewalError::IssuerUnavailable {
+                            issuer,
+                            message: "poll unavailable",
+                        },
+                    ))),
                     _ => Err(AcmeRenewalError::IssuerUnavailable {
                         issuer,
                         message: "timeout",
@@ -603,7 +639,7 @@ fn expired_background_pass_defers_unstarted_renewals() {
         .block_on(run_queues(
             queue.iter().collect(),
             |_, completion| {
-                assert!(completion == Completion::Deferred);
+                assert!(completion == Completion::BudgetDeferred);
                 deferred += 1;
             },
             |_| std::future::ready(Err(AcmeRenewalError::MissingStorage)),
@@ -611,4 +647,24 @@ fn expired_background_pass_defers_unstarted_renewals() {
         ));
     assert_eq!(deferred, queue.len());
     assert_eq!(run.attempted, 0);
+}
+
+#[test]
+fn finalize_requires_an_unambiguous_refusal_for_early_retry() {
+    for (problem, status, expected) in [
+        ("badCSR", 400, true),
+        ("unauthorized", 403, true),
+        ("serverInternal", 500, false),
+        ("badCSR", 503, false),
+        ("unknown", 400, false),
+    ] {
+        let error = instant_acme::Error::Api(
+            serde_json::from_value(serde_json::json!({
+                "type": format!("urn:ietf:params:acme:error:{problem}"), "status": status
+            }))
+            .unwrap(),
+        );
+        assert_eq!(finalize_rejected(&error), expected);
+    }
+    assert!(!finalize_rejected(&instant_acme::Error::Timeout(None)));
 }

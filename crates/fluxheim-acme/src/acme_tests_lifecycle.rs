@@ -274,6 +274,127 @@ fn compromised_prepared_crash_finishes_quarantine_instead_of_restoring() {
 }
 
 #[test]
+fn compromise_retry_finishes_interrupted_quarantine_before_account_lookup() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for prepared in [true, false] {
+        let (storage, paths) = installed_revocation_test_pair("acme-retry-early");
+        let cert = if prepared {
+            crate::acme_certificate_install::simulate_prepared_revocation_crash(&paths, true)
+                .unwrap()
+        } else {
+            crate::acme_certificate_install::begin_compromised_certificate_quarantine(&paths)
+                .unwrap()
+                .abandon()
+                .0
+        };
+        let journal = cert.with_file_name(".revocation.transaction");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+        let id = record["transaction"].as_str().unwrap();
+        let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        config.tls.acme.storage = Some(storage.clone());
+        let retry = |tx: &str| {
+            runtime.block_on(crate::retry_key_compromise_revocation(
+                &config, "example", tx,
+            ))
+        };
+        assert!(retry(&"0".repeat(32)).is_err());
+        assert_eq!(paths.key_path.exists(), prepared);
+        for _ in 0..2 {
+            let message = retry(id).unwrap_err().to_string();
+            assert!(
+                message.contains("quarantined") && message.contains(id),
+                "{message}"
+            );
+            assert!(message.contains("usable account"), "{message}");
+            assert!(!paths.key_path.exists() && !paths.cert_path.exists());
+            assert!(cert.exists());
+            let record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+            assert_eq!(record["phase"], "remote-pending");
+        }
+        std::fs::remove_dir_all(storage).unwrap();
+    }
+}
+
+#[test]
+fn unavailable_account_allows_explicit_local_retirement_without_confirming_revocation() {
+    use crate::{RevocationAction::*, resolve_revocation};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for wrong_directory in [false, true] {
+        let (storage, paths) = installed_revocation_test_pair("acme-retire-compromise");
+        let mut config = acme_config_with_vhosts(vec![managed_vhost("example")]);
+        config.tls.acme.storage = Some(storage.clone());
+        if wrong_directory {
+            let credentials = serde_json::from_str(test_account_credentials_json()).unwrap();
+            store_account_credentials(&storage, &config.tls.acme.default_issuer, &credentials)
+                .unwrap();
+            for issuer in &mut config.tls.acme.issuers {
+                issuer.directory_url = "https://127.0.0.1:1/different".into();
+            }
+        }
+        let message = runtime
+            .block_on(crate::revoke_with_reason(
+                &config,
+                "example",
+                Some(crate::RevocationReason::KeyCompromise),
+            ))
+            .unwrap_err()
+            .to_string();
+        let journal = paths.key_path.with_file_name(".revocation.transaction");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+        let id = record["transaction"].as_str().unwrap();
+        assert!(
+            message.contains("quarantined")
+                && message.contains(id)
+                && message.contains("usable account"),
+            "{message}"
+        );
+        let key = journal.with_file_name(record["private_key_name"].as_str().unwrap());
+        let cert = journal.with_file_name(record["certificate_name"].as_str().unwrap());
+        let apply = |tx: &str, action| resolve_revocation(&storage, "example", tx, action);
+        assert!(apply(id, ConfirmNotRevoked).is_err());
+        assert!(apply(&"0".repeat(32), AbandonCompromised).is_err());
+        assert!(key.exists() && !paths.key_path.exists());
+        #[cfg(unix)]
+        let witness = std::fs::File::open(&key).unwrap();
+        apply(id, AbandonCompromised).unwrap();
+        assert!(!key.exists() && !journal.exists() && !paths.key_path.exists());
+        #[cfg(unix)]
+        assert_eq!(witness.metadata().unwrap().len(), 0);
+        let receipt = journal.with_file_name(format!(".revocation-unconfirmed-{id}.json"));
+        let retired: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(retired["phase"], "abandoned-compromised");
+        assert_eq!(retired["transaction"], id);
+        assert_eq!(std::fs::read(&cert).unwrap(), test_certificate_pem());
+        let replacement = rcgen::generate_simple_self_signed(vec!["example.test".into()]).unwrap();
+        install_managed_certificate(
+            &storage,
+            "example",
+            replacement.cert.pem().as_bytes(),
+            replacement.signing_key.serialize_pem().as_bytes(),
+            &["example.test".into()],
+        )
+        .unwrap();
+        assert!(apply(id, AbandonCompromised).is_err());
+        assert_eq!(
+            std::fs::read(&paths.cert_path).unwrap(),
+            replacement.cert.pem().as_bytes()
+        );
+        assert!(receipt.exists());
+        std::fs::remove_dir_all(storage).unwrap();
+    }
+}
+
+#[test]
 fn operator_resolution_is_transaction_bound_and_purges_confirmed_keys() {
     use crate::{RevocationAction::*, resolve_revocation};
     for action in [ConfirmRevoked, ConfirmNotRevoked] {
@@ -294,6 +415,7 @@ fn operator_resolution_is_transaction_bound_and_purges_confirmed_keys() {
         assert!(apply("../other", action).is_err());
         assert!(apply(&"0".repeat(32), action).is_err());
         assert!(apply(id, PurgeRetiredKey).is_err());
+        assert!(apply(id, AbandonCompromised).is_err());
         assert!(key.exists());
         apply(id, action).unwrap();
         assert!(apply(id, action).is_err());

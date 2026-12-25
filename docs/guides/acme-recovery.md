@@ -215,18 +215,36 @@ keeps it quarantined instead. Timeouts and unclear responses are not refusals.
 
 For a **compromised key**, leave traffic isolated. Fix connectivity or the CA
 configuration, then retry the same quarantined certificate using the 32 hex
-characters from its `.revoked-<transaction>-fullchain.pem` filename:
+characters from the error's `transaction=` field or the matching
+`.revoked-<transaction>-fullchain.pem` filename:
 
 ```bash
 fluxheim-acme --config /etc/fluxheim/fluxheim.toml revoke --vhost site.example.test --reason key-compromise --transaction "$TX" --confirm
 ```
 
 This sends a new revocation request, not an account lookup or a replacement
-order. It requires the matching pending transaction and empty active slots.
+order. It requires the matching transaction. If an interruption left part of
+a recorded compromise in the active slots, retry completes quarantine before
+loading the account. It refuses to guess between conflicting copies.
 It never restores the pair, even on a definite refusal. New key-compromise
 journals also reject local restoration. Older journals may not record the
 reason; do not restore them if compromise is suspected. An issuer response of
 `alreadyRevoked` counts as confirmation. Check activation separately.
+
+If you cannot recover a usable account and must replace a compromised key
+before the issuer confirms revocation, you can explicitly retire it locally:
+
+```bash
+fluxheim-acme --config /etc/fluxheim/fluxheim.toml abandon-compromised --vhost site.example.test --transaction "$TX" --confirm
+```
+
+This is irreversible. It applies only to a recorded key compromise. It removes
+the managed key, keeps the public certificate and archives the transaction as
+`.revocation-unconfirmed-<transaction>.json` in the certificate directory.
+It allows a replacement but **does not revoke the certificate**, contact the CA,
+or change the certificate in a running listener. The original transaction can
+no longer be retried through Fluxheim. Follow up with the issuer separately.
+Keep traffic isolated until you verify the new key and certificate on the listener.
 
 For `remote-pending`, keep the listener isolated. **Independently verify the
 certificate's status with the issuer** before recording the result locally.
@@ -241,7 +259,8 @@ fluxheim-acme --config /etc/fluxheim/fluxheim.toml revoke-reconcile --vhost site
 This permits replacement. Only use `--outcome not-revoked` to restore a pair
 confirmed valid and safe to use. Never restore a compromised key. Reconciliation
 does not query the CA, repeat revocation or reload the listener. If the outcome
-is unknown, leave the journal intact. Verify the replacement on the listener
+is unknown, leave the journal intact unless intentionally retiring a compromised
+key as described above. Verify the replacement on the listener
 before resuming traffic.
 
 For **all revocation reasons**, confirmation removes the retired private key

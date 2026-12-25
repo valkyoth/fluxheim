@@ -1,4 +1,4 @@
-use super::backup::{backup_existing_file, cleanup_backup};
+use super::backup::{backup_existing_file, cleanup_backup, retire_published_key};
 use super::fs_ops::{
     CertificateDirectoryFd, ManagedCertificateOwner, certificate_metadata_is_link,
     rename_certificate_file, sync_directory, write_new_file,
@@ -196,13 +196,14 @@ pub(super) fn recover_interrupted_install(
     }
     cleanup_backup(directory, &cert_backup, directory_fd)?;
     if journal.phase.published() {
-        super::backup::retire_published_key(&key_backup, directory_fd)?;
+        retire_published_key(&key_backup, directory_fd)?;
     } else {
         // The backup can still be a link to the live key during rollback.
         cleanup_backup(directory, &key_backup, directory_fd)?;
     }
     cleanup_backup(directory, &cert_tmp, directory_fd)?;
-    super::backup::retire_published_key(&key_tmp, directory_fd)?;
+    retire_published_key(&key_tmp, directory_fd)?;
+    retire_published_key(&key_tmp.with_extension("rejected"), directory_fd)?;
     cleanup_backup(
         directory,
         &directory.join(format!(".install.{}.journal.tmp", journal.transaction)),
@@ -245,31 +246,32 @@ fn restore_original(
 ) -> Result<(), AcmeCertificateInstallError> {
     if existed {
         if secret_key {
-            super::backup::retire_published_key(scratch, directory_fd)?;
+            retire_published_key(scratch, directory_fd)?;
         } else {
             cleanup_backup(directory, scratch, directory_fd)?;
-        }
-        if secret_key {
-            if !super::revocation_fs::certificate_file_exists_regular(
-                directory,
-                backup,
-                directory_fd,
-            )? {
-                return Err(AcmeCertificateInstallError::Transaction(
-                    "certificate recovery backup disappeared".into(),
-                ));
-            }
-            super::backup::retire_published_key(destination, directory_fd)?;
         }
         if !backup_existing_file(directory, backup, scratch, directory_fd)? {
             return Err(AcmeCertificateInstallError::Transaction(
                 "certificate recovery backup disappeared".into(),
             ));
         }
-        rename_certificate_file(directory, scratch, destination, directory_fd)
+        if !secret_key {
+            return rename_certificate_file(directory, scratch, destination, directory_fd);
+        }
+        // Keep a handle by name for wiping without first unlinking the live key.
+        // On replay the rejected link may still alias the live key; retirement
+        // unlinks shared names without overwriting their contents.
+        let rejected = scratch.with_extension("rejected");
+        retire_published_key(&rejected, directory_fd)?;
+        if backup_existing_file(directory, destination, &rejected, directory_fd)? {
+            sync_directory(directory, directory_fd)?;
+        }
+        rename_certificate_file(directory, scratch, destination, directory_fd)?;
+        sync_directory(directory, directory_fd)?;
+        retire_published_key(&rejected, directory_fd)
     } else {
         if secret_key {
-            super::backup::retire_published_key(destination, directory_fd)
+            retire_published_key(destination, directory_fd)
         } else {
             cleanup_backup(directory, destination, directory_fd)
         }

@@ -30,6 +30,7 @@ enum RevocationPhase {
     PairQuarantined,
     RemotePending,
     RemoteConfirmed,
+    AbandonedCompromised,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -89,10 +90,15 @@ pub(crate) fn open_quarantine(
                 "pending revocation transaction mismatch".into(),
             )
         };
-        let journal = read_revocation_journal(&directory, directory_fd_ref)?.ok_or_else(invalid)?;
+        let mut journal =
+            read_revocation_journal(&directory, directory_fd_ref)?.ok_or_else(invalid)?;
         validate_revocation_journal(&directory, &journal)?;
         reject_overlapping_install(&directory)?;
-        if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
+        if journal.transaction != transaction {
+            return Err(invalid());
+        }
+        resume_compromised_quarantine(&directory, paths, &mut journal, directory_fd_ref)?;
+        if journal.phase != RevocationPhase::RemotePending {
             return Err(invalid());
         }
         ensure_quarantined_pair(&directory, paths, &journal, directory_fd_ref)?;
@@ -150,6 +156,10 @@ pub(crate) fn open_quarantine(
 
 #[cfg(feature = "acme-client")]
 impl ManagedCertificateQuarantine {
+    pub(crate) fn transaction(&self) -> &str {
+        &self.journal.transaction
+    }
+
     pub(crate) fn read_quarantined_certificate(
         &self,
     ) -> Result<Vec<u8>, AcmeCertificateInstallError> {
@@ -182,7 +192,7 @@ impl ManagedCertificateQuarantine {
                 "ACME revocation cannot complete before remote confirmation".to_owned(),
             ));
         }
-        finish_confirmed(
+        retire_quarantined_key(
             &self.directory,
             &self.paths,
             &self.journal,
@@ -342,15 +352,35 @@ pub(super) fn recover_interrupted_revocation(
                 ),
             })
         }
-        RevocationPhase::RemoteConfirmed => {
-            finish_confirmed(directory, paths, &journal, directory_fd)?;
+        RevocationPhase::RemoteConfirmed | RevocationPhase::AbandonedCompromised => {
+            retire_quarantined_key(directory, paths, &journal, directory_fd)?;
             log::error!(
                 target: "fluxheim::security",
-                "recovered confirmed ACME revocation; replacement certificate is required"
+                "ACME key retired: transaction={} phase={:?}; replacement certificate is required",
+                journal.transaction, journal.phase
             );
             Ok(())
         }
     }
+}
+
+#[cfg(feature = "acme-client")]
+fn resume_compromised_quarantine(
+    directory: &Path,
+    paths: &AcmeCertificatePaths,
+    journal: &mut RevocationJournal,
+    fd: Option<&CertificateDirectoryFd>,
+) -> Result<(), AcmeCertificateInstallError> {
+    if journal.key_compromise
+        && matches!(
+            journal.phase,
+            RevocationPhase::Prepared | RevocationPhase::PairQuarantined
+        )
+    {
+        finish_compromised_quarantine(directory, paths, journal, fd)?;
+        journal.phase = RevocationPhase::RemotePending;
+    }
+    Ok(())
 }
 
 fn finish_compromised_quarantine(
@@ -405,7 +435,7 @@ fn purge_key(
     sync_directory(directory, fd)
 }
 
-fn finish_confirmed(
+fn retire_quarantined_key(
     directory: &Path,
     paths: &AcmeCertificatePaths,
     journal: &RevocationJournal,
@@ -421,7 +451,28 @@ fn finish_confirmed(
         // A crash may have occurred after unlink and before the directory sync.
         sync_directory(directory, fd)?;
     }
-    clear_revocation_journal(directory, fd)
+    if journal.phase == RevocationPhase::AbandonedCompromised {
+        // Keep a durable, explicitly unconfirmed record instead of clearing
+        // the transaction as if the issuer had confirmed revocation.
+        let receipt = unconfirmed_receipt(directory, journal);
+        ensure_certificate_slot_absent(directory, &receipt, fd)?;
+        rename_certificate_file(
+            directory,
+            &directory.join(REVOCATION_JOURNAL_FILE),
+            &receipt,
+            fd,
+        )?;
+        sync_directory(directory, fd)
+    } else {
+        clear_revocation_journal(directory, fd)
+    }
+}
+
+fn unconfirmed_receipt(directory: &Path, journal: &RevocationJournal) -> PathBuf {
+    directory.join(format!(
+        ".revocation-unconfirmed-{}.json",
+        journal.transaction
+    ))
 }
 
 #[cfg(feature = "acme-client")]
@@ -429,6 +480,7 @@ fn finish_confirmed(
 pub enum RevocationAction {
     ConfirmRevoked,
     ConfirmNotRevoked,
+    AbandonCompromised,
     PurgeRetiredKey,
 }
 
@@ -477,7 +529,20 @@ pub fn resolve_revocation(
     let mut journal = journal.ok_or_else(invalid)?;
     reject_overlapping_install(&directory)?;
     validate_revocation_journal(&directory, &journal)?;
-    if journal.phase != RevocationPhase::RemotePending || journal.transaction != transaction {
+    if journal.transaction != transaction {
+        return Err(invalid());
+    }
+    if action == RevocationAction::AbandonCompromised {
+        if !journal.key_compromise {
+            return Err(invalid());
+        }
+        if journal.phase == RevocationPhase::AbandonedCompromised {
+            return recover_interrupted_revocation(&directory, &paths, fd);
+        }
+        ensure_certificate_slot_absent(&directory, &unconfirmed_receipt(&directory, &journal), fd)?;
+    }
+    resume_compromised_quarantine(&directory, &paths, &mut journal, fd)?;
+    if journal.phase != RevocationPhase::RemotePending {
         return Err(invalid());
     }
     if journal.key_compromise && action == RevocationAction::ConfirmNotRevoked {
@@ -486,10 +551,11 @@ pub fn resolve_revocation(
         ));
     }
     ensure_quarantined_pair(&directory, &paths, &journal, fd)?;
-    journal.phase = if action == RevocationAction::ConfirmRevoked {
-        RevocationPhase::RemoteConfirmed
-    } else {
-        RevocationPhase::PairQuarantined
+    journal.phase = match action {
+        RevocationAction::ConfirmRevoked => RevocationPhase::RemoteConfirmed,
+        RevocationAction::ConfirmNotRevoked => RevocationPhase::PairQuarantined,
+        RevocationAction::AbandonCompromised => RevocationPhase::AbandonedCompromised,
+        RevocationAction::PurgeRetiredKey => return Err(invalid()),
     };
     write_revocation_journal(&directory, &journal, owner, fd)?;
     recover_interrupted_revocation(&directory, &paths, fd)
@@ -700,11 +766,13 @@ fn validate_revocation_journal(
     directory: &Path,
     journal: &RevocationJournal,
 ) -> Result<(), AcmeCertificateInstallError> {
-    if revocation_file_names_valid(
-        &journal.transaction,
-        &journal.certificate_name,
-        &journal.private_key_name,
-    ) {
+    if (journal.phase != RevocationPhase::AbandonedCompromised || journal.key_compromise)
+        && revocation_file_names_valid(
+            &journal.transaction,
+            &journal.certificate_name,
+            &journal.private_key_name,
+        )
+    {
         Ok(())
     } else {
         Err(AcmeCertificateInstallError::UnsafePath {
