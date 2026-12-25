@@ -9,4 +9,4 @@ description = "Internal Fluxheim protocol framing helpers."
 
 [dependencies]
 percent-encoding = "2.3.2"
-sanitization = { version = "2.2.1", features = ["alloc"] }
+sanitization = { version = "2.2.2", features = ["alloc"] }

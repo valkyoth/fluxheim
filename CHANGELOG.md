@@ -11,6 +11,8 @@ behavior when the change improves security or project direction.
 
 ### Changed
 
+- Update the sanitization secret-memory dependency to 2.2.2 across the
+  workspace and lockfile.
 - Pin Rust 1.101.0 across the workspace, release helpers, RPM minimum, and
   container builders. Digest-pinned Rust 1.100.0 container bases bootstrap the
   1.101.0 compiler until matching official image tags are available.

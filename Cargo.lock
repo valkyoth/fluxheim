@@ -3087,9 +3087,9 @@ dependencies = [
 
 [[package]]
 name = "sanitization"
-version = "2.2.1"
+version = "2.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1df31a051e54e3a9762c4475dca19f1a2c6cf025cd1861cd1125f82724a6516"
+checksum = "e90a67a249f74230457416605e5fa1066ec76b56a0e5d8c5e777c7ee6e046d63"
 
 [[package]]
 name = "schannel"
