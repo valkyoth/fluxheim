@@ -73,6 +73,19 @@ refuse to start a second lifecycle beside the old directory.
    and the chain actually served for each SNI before restarting timers.
    Do not roll back to an old writer against the renamed storage.
 
+**If both certificate directories exist**, Fluxheim refuses renewal and
+revocation for that certificate, even for a compromised key and even if the
+old directory is empty. Check for leftover short names after every rollback
+or backup restore.
+
+Stop all writers and inspect both directories for private keys, pending
+orders and transaction journals, including hidden files. Confirm which
+certificate you intend to revoke or renew. If the new directory holds the
+correct state, move the old directory intact to a private location outside
+the ACME storage tree, preserving its permissions. Do not merge the
+directories or delete the old one until you have confirmed nothing in it
+is still needed.
+
 New writes bind persistent directories to the configured name in
 `.fluxheim-name`. Preserve this file with the directory. A mismatched
 binding is an error; investigate the mapping instead of deleting the file.
