@@ -106,6 +106,45 @@ fn open_lock_file(directory: &Path) -> io::Result<File> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_lock_open(result: io::Result<File>) -> io::Result<Option<File>> {
+    // Confidential creation holds an exclusive handle until ACL validation
+    // finishes. A concurrent opener can contend before reaching try_lock.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match result {
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn try_open_lock_file(directory: &Path) -> io::Result<Option<File>> {
+    #[cfg(windows)]
+    return windows_lock_open(open_lock_file(directory));
+    #[cfg(not(windows))]
+    open_lock_file(directory).map(Some)
+}
+
+fn acquire_lock_file(
+    timeout: std::time::Duration,
+    shared: bool,
+    mut open: impl FnMut() -> io::Result<Option<File>>,
+) -> io::Result<File> {
+    // Opening and locking share a single deadline. Once opened, keep the
+    // validated handle pinned across all subsequent lock attempts.
+    let mut file = None;
+    wait_for_lock(timeout, || {
+        if file.is_none() {
+            file = open()?;
+        }
+        if let Some(handle) = &file
+            && try_lock(handle, shared)?.is_some()
+        {
+            return Ok(file.take());
+        }
+        Ok(None)
+    })
+}
+
 fn try_lock(file: &File, shared: bool) -> io::Result<Option<()>> {
     let result = if shared {
         file.try_lock_shared()
@@ -121,8 +160,7 @@ fn try_lock(file: &File, shared: bool) -> io::Result<Option<()>> {
 
 impl AcmeCertificateReadLock {
     fn acquire(directory: &Path) -> io::Result<Self> {
-        let file = open_lock_file(directory)?;
-        wait_for_lock(LOCK_WAIT, || try_lock(&file, true))?;
+        let file = acquire_lock_file(LOCK_WAIT, true, || try_open_lock_file(directory))?;
         Ok(Self { file })
     }
 }
@@ -135,13 +173,14 @@ impl Drop for AcmeCertificateReadLock {
 
 impl AcmeMutationLock {
     pub(crate) fn acquire(directory: &Path) -> io::Result<Self> {
-        let file = open_lock_file(directory)?;
-        wait_for_lock(LOCK_WAIT, || try_lock(&file, false))?;
+        let file = acquire_lock_file(LOCK_WAIT, false, || try_open_lock_file(directory))?;
         Ok(Self { file })
     }
 
     pub(crate) fn try_acquire(directory: &Path) -> io::Result<Option<Self>> {
-        let file = open_lock_file(directory)?;
+        let Some(file) = try_open_lock_file(directory)? else {
+            return Ok(None);
+        };
         Ok(try_lock(&file, false)?.map(|()| Self { file }))
     }
 }
@@ -167,6 +206,51 @@ pub(crate) fn unique_transaction_id() -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_sharing_conflicts_retry_within_lock_deadline_only() {
+        let dir = fluxheim_common::test_support::unique_temp_path("acme-open-contention");
+        std::fs::create_dir_all(&dir).unwrap();
+        let busy = || windows_lock_open(Err(io::Error::from_raw_os_error(32)));
+        for shared in [true, false] {
+            let mut attempts = 0;
+            let file = acquire_lock_file(LOCK_WAIT, shared, || {
+                attempts += 1;
+                if attempts == 1 {
+                    busy()
+                } else {
+                    windows_lock_open(open_lock_file(&dir))
+                }
+            })
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert!(AcmeMutationLock::try_acquire(&dir).unwrap().is_none());
+            drop(file);
+            let timeout = std::time::Duration::ZERO;
+            assert_eq!(
+                acquire_lock_file(timeout, shared, busy).unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            let denied = acquire_lock_file(timeout, shared, || {
+                windows_lock_open(Err(io::Error::from_raw_os_error(5)))
+            })
+            .unwrap_err();
+            assert_eq!(denied.raw_os_error(), Some(5));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exclusive_windows_creation_handle_reports_contention_before_locking() {
+        let dir = fluxheim_common::test_support::unique_temp_path("acme-create-sharing");
+        fluxheim_config::fs_trust::create_private_directory_all(&dir).unwrap();
+        let creator =
+            fluxheim_config::fs_trust::create_confidential_file(&dir.join(ACME_MUTATION_LOCK_FILE))
+                .unwrap();
+        assert!(AcmeMutationLock::try_acquire(&dir).unwrap().is_none());
+        drop(creator);
+        assert!(AcmeMutationLock::try_acquire(&dir).unwrap().is_some());
+    }
 
     #[test]
     fn contended_read_and_write_locks_time_out_and_recover() {
